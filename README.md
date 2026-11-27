@@ -1,0 +1,146 @@
+# OneBiz: multi-tenant SaaS platform on .NET, built from open-source parts
+
+A working prototype of the platform layer you need when you turn several independent
+open-source applications into **one SaaS product: one login, one subscription, one UI,
+strict tenant isolation.**
+
+Small businesses get a store, a CRM view of their customers, and a website builder.
+Business features are kept thin on purpose. The platform layer is what this project is about:
+identity, tenants, plans and module entitlements, billing, integration events, isolation.
+
+> **Status:** work in progress. See [Roadmap](#roadmap). Sections marked *planned* are not built yet.
+
+---
+
+## The one thing to look at (planned demo)
+
+1. Sign up "Bakery A" on the **Free** plan. The control plane creates an organization in Keycloak,
+   a tenant record and a dedicated commerce instance.
+2. Log in once and move between the CRM, the store admin and the website builder without logging in again.
+3. Open **Website** and get `403` with an upgrade prompt. Upgrade to **Growth** and the module opens at once,
+   with the tenant's site provisioned in Orchard Core.
+4. Buy something on the storefront. An `order.placed` event updates Customer 360, a commission entry
+   goes to the ledger at the plan's rate, and the owner gets an email.
+5. Switch to "Bakery B". None of A's data is visible. Remove the RLS policy and watch the isolation test fail.
+6. Open the Aspire dashboard to see one trace from the storefront to the ledger, tagged with `tenant_id`.
+
+---
+
+## Architecture
+
+```
+           React + TypeScript shell: app switcher, tenant switcher, unified navigation
+                                   │  HttpOnly cookie
+                                   ▼
+      ┌───────────── OneBiz.Gateway (ASP.NET Core + YARP, BFF) ─────────────┐
+      │ OIDC login → Keycloak · tokens in Redis · silent refresh             │
+      │ tenant resolution · module entitlement check · per-plan rate limits  │
+      └──────┬──────────────────┬────────────────────┬──────────────────────┘
+             │                  │                    │
+    OneBiz.Platform (.NET)   Medusa (Node.js)     Orchard Core (.NET)
+    control plane:           one instance per     multi-tenant sites,
+    tenants, plans,          tenant (silo)        OIDC client,
+    subscriptions,                │               OneBiz.Storefront module
+    entitlements, billing,        │ subscribers
+    Customer 360, reports         ▼
+           ▲──────── RabbitMQ: order.placed, customer.created,
+           │                   subscription.changed, tenant.created
+           ▼
+    PostgreSQL (RLS by tenant_id) · Redis · Keycloak (Organizations) · MailPit
+```
+
+### Three isolation models in one system
+
+| Component | Model | How |
+|---|---|---|
+| Control plane (own code) | **Pool** | shared DB, `tenant_id` on every row, PostgreSQL Row-Level Security plus EF Core query filters |
+| Website builder (Orchard Core) | **Bridge** | one app, separate DB or table prefix per tenant, using Orchard's built-in multi-tenancy |
+| Commerce (Medusa) | **Silo** | one container and database per tenant, provisioned by the control plane |
+
+### Data ownership
+
+| Entity | Source of truth | Consumers |
+|---|---|---|
+| Tenant, Plan, Subscription, Entitlement | Platform | Gateway (cache), Keycloak (claims) |
+| User identity / tenant roles | Keycloak / Platform | Medusa, Orchard (JIT provisioning) |
+| Product, Order, Payment, Customer | Medusa | Platform (Customer 360, reports), Orchard (storefront via Store API) |
+| Page, Content | Orchard Core | n/a |
+| Commission ledger, Invoice | Platform | n/a |
+
+### Plans and entitlements (illustrative)
+
+| Plan | Price / month | Transaction fee | Modules |
+|---|---|---|---|
+| Free | 0 | 1% | CRM, Products & orders, 1 user |
+| Growth | 29 | 0.5% | + Inventory, Website / storefront |
+| Pro | 99 | 0.5% | + Integrations (webhooks), reports |
+| Business | 199 | 0.25% | + Custom roles |
+| Enterprise | custom | custom | + Public API, data import |
+
+---
+
+## Why these open-source projects
+
+| Project | License | Role | Why |
+|---|---|---|---|
+| [Medusa v2](https://github.com/medusajs/medusa) | MIT (core) | Commerce: catalog, orders, payments | Modular headless commerce. Shows a non-.NET app (Node.js) behind a .NET platform. RBAC and SSO are in Medusa's Enterprise edition, so the platform provides them instead |
+| [Orchard Core](https://github.com/OrchardCMS/OrchardCore) | BSD-3-Clause | Website builder / storefront | .NET, built-in multi-tenancy and OIDC client. Extended with our own module, not a fork |
+| [Keycloak](https://www.keycloak.org/) | Apache-2.0 | Identity, SSO | Organizations feature maps to tenants inside a single realm |
+| [YARP](https://github.com/dotnet/yarp) | MIT | Gateway / BFF | Reverse proxy as an ASP.NET Core library, so auth and entitlements stay in C# |
+
+Considered and rejected (license or fit): nopCommerce (GPLv3 plus mandatory "Powered by" notice),
+Smartstore and GrandNode (copyleft), Twenty CRM and Lago (AGPL-3.0 network clause), Odoo (too heavy for a prototype).
+Details: `docs/oss-license-register.md` *(planned)*.
+
+---
+
+## Tech stack
+
+.NET 10 (LTS) · ASP.NET Core Minimal APIs · EF Core + Npgsql · YARP · .NET Aspire · PostgreSQL · Redis ·
+RabbitMQ · Keycloak 26 · Medusa v2 · Orchard Core · React + TypeScript + Vite · xUnit + Testcontainers ·
+GitHub Actions · Trivy · Syft.
+
+## Running locally *(planned)*
+
+Prerequisites: .NET 10 SDK, Docker, Node.js 20+.
+
+```bash
+dotnet run --project src/OneBiz.AppHost
+```
+
+## Repository layout *(planned)*
+
+```
+src/
+  OneBiz.AppHost/          Aspire orchestration
+  OneBiz.ServiceDefaults/  OpenTelemetry, health checks, resilience
+  OneBiz.Platform/         control plane API
+  OneBiz.Gateway/          YARP BFF
+  OneBiz.Contracts/        integration event schemas
+  OneBiz.Storefront/       Orchard Core module
+apps/medusa/               Medusa project + event adapter (subscribers)
+web/shell/                 React shell
+infra/keycloak/            realm export
+tests/                     unit, integration, tenant-isolation tests
+docs/adr/                  architecture decision records
+```
+
+## Roadmap
+
+- [ ] **0. Skeleton:** Aspire AppHost with Postgres, Redis, RabbitMQ, Keycloak, MailPit. ADR-001 boundaries, ADR-002 isolation.
+- [ ] **1. One login:** Keycloak Organizations, BFF with OIDC + PKCE, token refresh, single logout, tenant switcher.
+- [ ] **2. Control plane:** tenants, plans, subscriptions, entitlements, RLS, isolation tests, per-plan rate limits.
+- [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
+- [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
+- [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
+- [ ] **6. React shell:** app switcher, upgrade prompts.
+- [ ] **7. CI, supply chain:** build/test, Trivy, SBOM, license report, threat model.
+
+## What is real, what is mocked
+
+Planned to be real: identity and SSO, tenant isolation, entitlement enforcement, event flow, idempotent consumers.
+Mocked or simplified: payments (Stripe test mode or a fake provider), invoices (no PDF), one or two tenants, no production hardening.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Third-party components keep their own licenses.

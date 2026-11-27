@@ -1,0 +1,28 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+.idea/
+*.DotSettings.user
+TestResults/
+*.trx
+artifacts/
+
+# Node / frontend
+node_modules/
+dist/
+.medusa/
+*.tsbuildinfo
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+appsettings.*.local.json
+*.pfx
+
+# Misc
+*.log
+.DS_Store
