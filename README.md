@@ -97,18 +97,23 @@ Details: `docs/oss-license-register.md` *(planned)*.
 ## Tech stack
 
 .NET 10 (LTS) · ASP.NET Core Minimal APIs · EF Core + Npgsql · YARP · .NET Aspire · PostgreSQL · Redis ·
-RabbitMQ · Keycloak 26 · Medusa v2 · Orchard Core · React + TypeScript + Vite · xUnit + Testcontainers ·
+RabbitMQ + Wolverine · Keycloak 26 · Medusa v2 · Orchard Core · React + TypeScript + Vite · xUnit + Testcontainers ·
 GitHub Actions · Trivy · Syft.
 
-## Running locally *(planned)*
+## Running locally
 
-Prerequisites: .NET 10 SDK, Docker, Node.js 20+.
+Prerequisites: .NET 10 SDK, Docker with the `buildx` plugin (Aspire builds a small network tunnel image),
+Node.js 20+ (from step 3).
 
 ```bash
 dotnet run --project src/OneBiz.AppHost
 ```
 
-## Repository layout *(planned)*
+The console prints the Aspire dashboard URL. It starts PostgreSQL (+ pgAdmin), Redis, RabbitMQ (+ management UI),
+Keycloak with the `onebiz` realm imported from `infra/keycloak/`, MailPit, and the Platform and Gateway services.
+Keycloak is served over HTTPS with the ASP.NET Core dev certificate on `https://localhost:8080`.
+
+## Repository layout
 
 ```
 src/
@@ -117,17 +122,17 @@ src/
   OneBiz.Platform/         control plane API
   OneBiz.Gateway/          YARP BFF
   OneBiz.Contracts/        integration event schemas
-  OneBiz.Storefront/       Orchard Core module
-apps/medusa/               Medusa project + event adapter (subscribers)
-web/shell/                 React shell
+  OneBiz.Storefront/       Orchard Core module (planned)
+apps/medusa/               Medusa project + event adapter (planned)
+web/shell/                 React shell (planned)
 infra/keycloak/            realm export
-tests/                     unit, integration, tenant-isolation tests
+tests/                     unit, integration, tenant-isolation tests (planned)
 docs/adr/                  architecture decision records
 ```
 
 ## Roadmap
 
-- [ ] **0. Skeleton:** Aspire AppHost with Postgres, Redis, RabbitMQ, Keycloak, MailPit. ADR-001 boundaries, ADR-002 isolation.
+- [x] **0. Skeleton:** Aspire AppHost with Postgres, Redis, RabbitMQ, Keycloak, MailPit. [ADR-001](docs/adr/0001-module-boundaries-and-data-ownership.md) boundaries, [ADR-002](docs/adr/0002-tenant-isolation-models.md) isolation.
 - [ ] **1. One login:** Keycloak Organizations, BFF with OIDC + PKCE, token refresh, single logout, tenant switcher.
 - [ ] **2. Control plane:** tenants, plans, subscriptions, entitlements, RLS, isolation tests, per-plan rate limits.
 - [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
@@ -139,7 +144,7 @@ docs/adr/                  architecture decision records
 ## What is real, what is mocked
 
 Planned to be real: identity and SSO, tenant isolation, entitlement enforcement, event flow, idempotent consumers.
-Mocked or simplified: payments (Stripe test mode or a fake provider), invoices (no PDF), one or two tenants, no production hardening.
+Mocked or simplified: payments (a fake provider), invoices (no PDF), one or two tenants, no production hardening.
 
 ## License
 
