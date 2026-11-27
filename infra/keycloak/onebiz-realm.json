@@ -1,0 +1,9 @@
+{
+  "realm": "onebiz",
+  "displayName": "OneBiz",
+  "enabled": true,
+  "organizationsEnabled": true,
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "sslRequired": "none"
+}

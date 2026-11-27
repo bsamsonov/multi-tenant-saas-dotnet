@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Integration event schemas shared between services. No dependencies on purpose. -->
+
+</Project>

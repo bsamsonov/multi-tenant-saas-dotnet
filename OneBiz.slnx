@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OneBiz.AppHost/OneBiz.AppHost.csproj" />
+    <Project Path="src/OneBiz.Contracts/OneBiz.Contracts.csproj" />
+    <Project Path="src/OneBiz.Gateway/OneBiz.Gateway.csproj" />
+    <Project Path="src/OneBiz.Platform/OneBiz.Platform.csproj" />
+    <Project Path="src/OneBiz.ServiceDefaults/OneBiz.ServiceDefaults.csproj" />
+  </Folder>
+</Solution>
