@@ -466,6 +466,11 @@ namespace OneBiz.Platform.Data.Migrations
                         .HasColumnType("character varying(200)")
                         .HasColumnName("name");
 
+                    b.Property<string>("NotificationEmail")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)")
+                        .HasColumnName("notification_email");
+
                     b.Property<string>("ReleaseChannel")
                         .IsRequired()
                         .HasMaxLength(16)
