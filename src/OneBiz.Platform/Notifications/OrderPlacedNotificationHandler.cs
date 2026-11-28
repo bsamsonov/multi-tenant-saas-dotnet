@@ -47,13 +47,19 @@ internal sealed partial class OrderPlacedNotificationService(
         // applies app.tenant_id and RLS restricts the commerce_orders read to this tenant alone.
         tenantContext.Set(message.TenantSlug, message.TenantId);
 
-        var tenant = await db.Tenants
+        // The address lives in a tenant-owned table with forced RLS; the tenant name comes from the catalog.
+        var tenantName = await db.Tenants
             .AsNoTracking()
             .Where(t => t.Id == message.TenantId)
-            .Select(t => new { t.Name, t.NotificationEmail })
+            .Select(t => t.Name)
+            .SingleOrDefaultAsync(cancellationToken);
+        var notificationEmail = await db.TenantNotificationSettings
+            .AsNoTracking()
+            .Where(s => s.TenantId == message.TenantId)
+            .Select(s => s.Email)
             .SingleOrDefaultAsync(cancellationToken);
 
-        if (tenant is null || string.IsNullOrWhiteSpace(tenant.NotificationEmail))
+        if (tenantName is null || string.IsNullOrWhiteSpace(notificationEmail))
         {
             LogMissingNotificationEmail(logger, message.OrderId, message.TenantSlug);
             return;
@@ -71,7 +77,7 @@ internal sealed partial class OrderPlacedNotificationService(
             return;
         }
 
-        var subject = FormattableString.Invariant($"New order #{order.DisplayId} in {tenant.Name}");
+        var subject = FormattableString.Invariant($"New order #{order.DisplayId} in {tenantName}");
         var amount = FormattableString.Invariant($"{order.Total:F2} {order.CurrencyCode.ToUpperInvariant()}");
         var customer = string.IsNullOrWhiteSpace(order.Email) ? "guest" : order.Email;
         var placedAt = order.PlacedAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
@@ -81,7 +87,7 @@ internal sealed partial class OrderPlacedNotificationService(
 
         var body = string.Create(CultureInfo.InvariantCulture,
             $"""
-            A new order has been placed in {tenant.Name}.
+            A new order has been placed in {tenantName}.
 
             Order: #{order.DisplayId}
             Total: {amount}
@@ -90,7 +96,7 @@ internal sealed partial class OrderPlacedNotificationService(
             View order: {orderUrl}
             """);
 
-        await mailer.SendAsync(new OwnerMail(tenant.NotificationEmail, subject, body, messageId), cancellationToken);
+        await mailer.SendAsync(new OwnerMail(notificationEmail, subject, body, messageId), cancellationToken);
         LogOrderNotificationSent(logger, message.OrderId, message.TenantSlug);
     }
 

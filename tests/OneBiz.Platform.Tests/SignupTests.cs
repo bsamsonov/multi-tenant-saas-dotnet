@@ -358,12 +358,16 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         await using var db = _factory.CreateOwnerContext();
-        var tenant = await db.Tenants.SingleAsync(t => t.Slug == slug, Ct);
-        Assert.Equal("owner@acme.test", tenant.NotificationEmail);
+        var email = await db.TenantNotificationSettings.IgnoreQueryFilters()
+            .Join(db.Tenants, s => s.TenantId, t => t.Id, (s, t) => new { t.Slug, s.Email })
+            .Where(x => x.Slug == slug)
+            .Select(x => x.Email)
+            .SingleAsync(Ct);
+        Assert.Equal("owner@acme.test", email);
     }
 
     [Fact]
-    public async Task SignUpLeavesNotificationEmailNullWhenEmailIsNotVerified()
+    public async Task SignUpStoresNoNotificationSettingsWhenEmailIsNotVerified()
     {
         var slug = NewSlug();
         using var client = _factory.CreateClientFor([], email: "unverified@acme.test", emailVerified: false);
@@ -372,8 +376,8 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         await using var db = _factory.CreateOwnerContext();
-        var tenant = await db.Tenants.SingleAsync(t => t.Slug == slug, Ct);
-        Assert.Null(tenant.NotificationEmail);
+        var tenantId = await db.Tenants.Where(t => t.Slug == slug).Select(t => t.Id).SingleAsync(Ct);
+        Assert.False(await db.TenantNotificationSettings.IgnoreQueryFilters().AnyAsync(s => s.TenantId == tenantId, Ct));
     }
 
     private void AssertNoDirectoryCalls()

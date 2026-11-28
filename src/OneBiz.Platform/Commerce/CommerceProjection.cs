@@ -193,9 +193,8 @@ internal sealed partial class CommerceProjection(
         DbContextOutbox<PlatformDbContext>? outbox = null;
         await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
-            // A retry after a transient failure must not reuse tracked entities or envelopes from a rolled-back attempt.
+            // A retry after a transient failure must not reuse tracked entities from a rolled-back attempt.
             db.ChangeTracker.Clear();
-            outbox = null;
 
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             var now = time.GetUtcNow();
@@ -208,10 +207,17 @@ internal sealed partial class CommerceProjection(
 
             if (inserted == 0)
             {
+                // The inbox row can already exist because an earlier attempt committed but its acknowledgment was
+                // lost. Keep that attempt's outbox (it survives any failed attempts in between, because the outbox is
+                // only reset once this attempt owns the event) so the post-commit flush still runs. A duplicate send is
+                // acceptable: delivery is at-least-once and the mail has a deterministic Message-Id.
                 LogDuplicateEvent(logger, message.Type, message.EventId, message.TenantSlug);
                 await transaction.CommitAsync(cancellationToken);
                 return;
             }
+
+            // This attempt owns the event, so every earlier attempt rolled back: drop its envelopes.
+            outbox = null;
 
             // Each attempt gets a fresh outbox enrolled in this DbContext only when the projection emits a message.
             DbContextOutbox<PlatformDbContext> EnrollOutbox() =>
@@ -224,7 +230,8 @@ internal sealed partial class CommerceProjection(
         });
 
         // Flush outside the retry strategy: the envelope is already committed in Wolverine storage,
-        // so a flush failure only delays delivery until the durability agent picks it up.
+        // so a flush failure does not lose it. It stays in durable storage and is recovered by Wolverine's
+        // durability recovery, which may be delayed until the owning node releases it.
         if (outbox is not null)
         {
             try
@@ -256,7 +263,7 @@ internal sealed partial class CommerceProjection(
         ILogger logger, string paymentId, string orderId, string tenantSlug, Guid eventId);
 
     [LoggerMessage(Level = LogLevel.Warning,
-        Message = "Applied commerce event {EventType} ({EventId}) for tenant {TenantSlug}, but flushing the outbox failed; the durability agent will retry")]
+        Message = "Applied commerce event {EventType} ({EventId}) for tenant {TenantSlug}, but flushing the outbox failed; the envelope stays in durable storage and is recovered by Wolverine's durability recovery, possibly after a delay")]
     private static partial void LogOutboxFlushFailed(
         ILogger logger, Exception exception, string eventType, Guid eventId, string tenantSlug);
 }

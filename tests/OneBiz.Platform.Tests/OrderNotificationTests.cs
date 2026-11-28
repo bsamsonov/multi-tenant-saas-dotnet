@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using MimeKit;
+using Npgsql;
 using OneBiz.Contracts;
 using OneBiz.Platform.Commerce;
 using OneBiz.Platform.Data;
@@ -104,6 +105,43 @@ public sealed class OrderNotificationTests : IClassFixture<PlatformApiFactory>, 
     }
 
     [Fact]
+    public async Task LostCommitAcknowledgmentStillSendsExactlyOneMail()
+    {
+        var orderId = $"order_lostack_{Guid.NewGuid():N}";
+        var message = new CommerceOrderPlaced(
+            Guid.CreateVersion7(),
+            "bakery-a",
+            PlatformApiFactory.Now,
+            new CommerceOrderPlacedPayload(orderId, 98, "lostack@example.test", "eur", 11m, null));
+
+        // Force host startup before attaching the interceptor so startup queries are unaffected.
+        using var _ = _factory.CreateClient();
+        var interceptor = new LostCommitAcknowledgmentInterceptor();
+        _factory.TransactionInterceptor = interceptor;
+        try
+        {
+            await _factory.Services.TrackActivity()
+                .ExecuteAndWaitAsync(async Task (context) =>
+                {
+                    await using var scope = _factory.Services.CreateAsyncScope();
+                    var projection = scope.ServiceProvider.GetRequiredService<ICommerceProjection>();
+                    await projection.HandleAsync(message, Ct);
+                });
+        }
+        finally
+        {
+            _factory.TransactionInterceptor = null;
+        }
+
+        Assert.Equal(1, interceptor.Injected);
+        var mail = Assert.Single(_factory.Mailer.Sent);
+        Assert.Equal($"<order-{orderId}.bakery-a@onebiz.test>", mail.MessageId);
+
+        await using var owner = _factory.CreateOwnerContext();
+        Assert.True(await owner.CommerceOrders.IgnoreQueryFilters().AnyAsync(o => o.OrderId == orderId, Ct));
+    }
+
+    [Fact]
     public async Task RolledBackProjectionTransactionDiscardsNotificationEnvelope()
     {
         var eventId = Guid.CreateVersion7();
@@ -116,7 +154,7 @@ public sealed class OrderNotificationTests : IClassFixture<PlatformApiFactory>, 
 
         // Force host startup before attaching the interceptor so startup queries are unaffected.
         using var _ = _factory.CreateClient();
-        var interceptor = new RollbackOnCommitInterceptor();
+        var interceptor = new RollbackOnCommitInterceptor(orderId);
         _factory.TransactionInterceptor = interceptor;
         try
         {
@@ -132,7 +170,7 @@ public sealed class OrderNotificationTests : IClassFixture<PlatformApiFactory>, 
             _factory.TransactionInterceptor = null;
         }
 
-        Assert.True(interceptor.ObservedEnvelopeBeforeRollback);
+        Assert.Equal(1, interceptor.EnvelopesForOrderBeforeRollback);
         Assert.Empty(_factory.Mailer.Sent);
 
         await using var owner = _factory.CreateOwnerContext();
@@ -152,7 +190,6 @@ public sealed class OrderNotificationTests : IClassFixture<PlatformApiFactory>, 
             {
                 Slug = slug,
                 Name = "Silent Bakery",
-                NotificationEmail = null,
                 CreatedAt = PlatformApiFactory.Now,
             };
             tenant.Subscriptions.Add(new Subscription { PlanCode = PlanCatalog.Free, StartedAt = PlatformApiFactory.Now });
@@ -212,15 +249,17 @@ public sealed class OrderNotificationTests : IClassFixture<PlatformApiFactory>, 
     }
 
     [Fact]
-    public async Task SeederBackfillsNullNotificationEmailWithoutOverwritingExistingAddress()
+    public async Task SeederBackfillsMissingNotificationSettingsWithoutOverwritingExistingAddress()
     {
         await using (var owner = _factory.CreateOwnerContext())
         {
-            var bakeryA = await owner.Tenants.SingleAsync(t => t.Slug == "bakery-a", Ct);
-            var bakeryB = await owner.Tenants.SingleAsync(t => t.Slug == "bakery-b", Ct);
-            bakeryA.NotificationEmail = null;
-            bakeryB.NotificationEmail = "custom@bakery-b.test";
-            await owner.SaveChangesAsync(Ct);
+            var bakeryAId = await owner.Tenants.Where(t => t.Slug == "bakery-a").Select(t => t.Id).SingleAsync(Ct);
+            var bakeryBId = await owner.Tenants.Where(t => t.Slug == "bakery-b").Select(t => t.Id).SingleAsync(Ct);
+            await owner.TenantNotificationSettings.IgnoreQueryFilters()
+                .Where(s => s.TenantId == bakeryAId).ExecuteDeleteAsync(Ct);
+            await owner.TenantNotificationSettings.IgnoreQueryFilters()
+                .Where(s => s.TenantId == bakeryBId)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.Email, "custom@bakery-b.test"), Ct);
         }
 
         try
@@ -228,17 +267,17 @@ public sealed class OrderNotificationTests : IClassFixture<PlatformApiFactory>, 
             await using var owner = _factory.CreateOwnerContext();
             await DevDataSeeder.SeedAsync(owner, TimeProvider.System, Ct);
 
-            var reloadedA = await owner.Tenants.AsNoTracking().SingleAsync(t => t.Slug == "bakery-a", Ct);
-            var reloadedB = await owner.Tenants.AsNoTracking().SingleAsync(t => t.Slug == "bakery-b", Ct);
-            Assert.Equal("alice@onebiz.test", reloadedA.NotificationEmail);
-            Assert.Equal("custom@bakery-b.test", reloadedB.NotificationEmail);
+            var settings = await owner.TenantNotificationSettings.IgnoreQueryFilters().AsNoTracking()
+                .Join(owner.Tenants, s => s.TenantId, t => t.Id, (s, t) => new { t.Slug, s.Email })
+                .ToDictionaryAsync(x => x.Slug, x => x.Email, Ct);
+            Assert.Equal("alice@onebiz.test", settings["bakery-a"]);
+            Assert.Equal("custom@bakery-b.test", settings["bakery-b"]);
         }
         finally
         {
             await using var restore = _factory.CreateOwnerContext();
-            var bakeryB = await restore.Tenants.SingleAsync(t => t.Slug == "bakery-b", Ct);
-            bakeryB.NotificationEmail = "alice@onebiz.test";
-            await restore.SaveChangesAsync(Ct);
+            await restore.TenantNotificationSettings.IgnoreQueryFilters()
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.Email, "alice@onebiz.test"), Ct);
         }
     }
 
@@ -278,9 +317,9 @@ public sealed class OrderNotificationTests : IClassFixture<PlatformApiFactory>, 
         return incoming + outgoing;
     }
 
-    private sealed class RollbackOnCommitInterceptor : DbTransactionInterceptor
+    private sealed class RollbackOnCommitInterceptor(string orderId) : DbTransactionInterceptor
     {
-        public bool ObservedEnvelopeBeforeRollback { get; private set; }
+        public long EnvelopesForOrderBeforeRollback { get; private set; } = -1;
 
         public override async ValueTask<InterceptionResult> TransactionCommittingAsync(
             DbTransaction transaction,
@@ -292,13 +331,44 @@ public sealed class OrderNotificationTests : IClassFixture<PlatformApiFactory>, 
             check.Transaction = transaction;
             check.CommandText = """
                 SELECT (
-                    (SELECT count(*) FROM wolverine.wolverine_incoming_envelopes) +
-                    (SELECT count(*) FROM wolverine.wolverine_outgoing_envelopes)
+                    (SELECT count(*) FROM wolverine.wolverine_incoming_envelopes
+                     WHERE position(convert_to(@order_id, 'UTF8') in body) > 0) +
+                    (SELECT count(*) FROM wolverine.wolverine_outgoing_envelopes
+                     WHERE position(convert_to(@order_id, 'UTF8') in body) > 0)
                 )
                 """;
-            var count = Convert.ToInt64(await check.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
-            ObservedEnvelopeBeforeRollback = count > 0;
+            var parameter = check.CreateParameter();
+            parameter.ParameterName = "order_id";
+            parameter.Value = orderId;
+            check.Parameters.Add(parameter);
+            EnvelopesForOrderBeforeRollback = Convert.ToInt64(
+                await check.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
             throw new InvalidOperationException("Simulated commit failure");
+        }
+    }
+
+    /// <summary>
+    /// Lets the first commit succeed, then fails as if the acknowledgment never reached the client,
+    /// which the retrying execution strategy treats as a transient error.
+    /// </summary>
+    private sealed class LostCommitAcknowledgmentInterceptor : DbTransactionInterceptor
+    {
+        private int _remaining = 1;
+
+        public int Injected { get; private set; }
+
+        public override Task TransactionCommittedAsync(
+            DbTransaction transaction,
+            TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Decrement(ref _remaining) == 0)
+            {
+                Injected++;
+                throw new NpgsqlException("simulated lost commit ack", new TimeoutException());
+            }
+
+            return Task.CompletedTask;
         }
     }
 }
