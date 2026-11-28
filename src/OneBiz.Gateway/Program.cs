@@ -14,6 +14,8 @@ builder.AddRedisDistributedCache("redis");
 
 builder.AddBffAuthentication();
 builder.Services.AddModuleEntitlements(builder.Configuration);
+builder.Services.AddSingleton<IEntitlementGenerations, EntitlementGenerations>();
+builder.AddEntitlementMessaging();
 builder.Services.AddTenantPlanRateLimiting(builder.Configuration);
 
 builder.AddPlatformProxy();

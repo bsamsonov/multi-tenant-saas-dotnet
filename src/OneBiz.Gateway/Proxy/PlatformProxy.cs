@@ -1,6 +1,5 @@
 using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Authentication;
-using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Hybrid;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Entitlements;
@@ -79,10 +78,11 @@ internal static class PlatformProxy
         var auth = await http.AuthenticateAsync();
         if (auth.Properties is not null && TenantSelection.Get(auth.Properties) is { } tenant)
         {
-            // Platform already committed the change, so invalidation must finish even if the browser disconnects.
+            // Invalidate before replying for read-your-writes, even if the browser disconnects.
+            // The event also covers other gateway instances and changes made directly on Platform.
             await PlatformEntitlementClient.InvalidateAsync(tenant,
                 http.RequestServices.GetRequiredService<HybridCache>(),
-                http.RequestServices.GetRequiredService<IDistributedCache>(), CancellationToken.None);
+                http.RequestServices.GetRequiredService<IEntitlementGenerations>(), CancellationToken.None);
         }
     }
 

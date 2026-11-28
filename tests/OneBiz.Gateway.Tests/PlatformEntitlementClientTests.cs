@@ -11,6 +11,7 @@ using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using OneBiz.Contracts;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Entitlements;
 using OneBiz.Gateway.Proxy;
@@ -193,7 +194,7 @@ public sealed class PlatformEntitlementClientTests
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var shared = new SharedCache();
+        var shared = new SharedCache(expectedWrites: 1);
         var session = new EntitlementTestSession();
         using var firstNode = CreateProvider(shared);
         using var secondNode = CreateProvider(shared, session);
@@ -229,10 +230,47 @@ public sealed class PlatformEntitlementClientTests
         }
 
         Assert.Equal("free", (await pending).PlanCode);
-        // Wait for both the generation write and the old factory's L2 write.
+        // The generation already changed. Wait for the old factory's background L2 write.
         await shared.WritesCompleted.WaitAsync(TimeSpan.FromSeconds(5), Ct);
         Assert.Equal("growth", (await client.GetAsync("bakery-a", "token", Ct)).PlanCode);
         Assert.Equal(2, handler.Calls);
+    }
+
+    [Fact]
+    public async Task SubscriptionEventEvictsTheOldEntryAndRedeliveryKeepsTheGeneration()
+    {
+        const string tenant = "bakery-a";
+        const string initialKey = "entitlements:0:bakery-a";
+        var shared = new SharedCache(expectedWrites: 1);
+        using var firstNode = CreateProvider(shared);
+        using var secondNode = CreateProvider(shared);
+        using var handler = new PlatformHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://platform.test") };
+        var client = CreateClient(http, firstNode);
+        var cache = secondNode.GetRequiredService<HybridCache>();
+        var generations = secondNode.GetRequiredService<IEntitlementGenerations>();
+        var change = new SubscriptionChanged(Guid.CreateVersion7(), Guid.CreateVersion7(), DateTimeOffset.UtcNow,
+            new SubscriptionChangedPayload(tenant, "growth", "free", Guid.CreateVersion7()));
+
+        Assert.Equal("free", (await client.GetAsync(tenant, "token", Ct)).PlanCode);
+        await shared.WritesCompleted.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.NotNull(await shared.GetAsync(initialKey, Ct));
+        handler.PlanCode = "growth";
+
+        await SubscriptionChangedHandler.Handle(change, cache, generations, Ct);
+        Assert.Equal(change.EventId.ToString("N"), await generations.GetAsync(tenant, Ct));
+        Assert.Null(await shared.GetAsync(initialKey, Ct));
+        Assert.Equal("growth", (await client.GetAsync(tenant, "token", Ct)).PlanCode);
+
+        await SubscriptionChangedHandler.Handle(change, cache, generations, Ct);
+        Assert.Equal(change.EventId.ToString("N"), await generations.GetAsync(tenant, Ct));
+        Assert.Equal("growth", (await client.GetAsync(tenant, "token", Ct)).PlanCode);
+        Assert.Equal(2, handler.Calls);
+
+        var next = change with { EventId = Guid.CreateVersion7(), Payload = change.Payload with { PlanCode = "pro" } };
+        await SubscriptionChangedHandler.Handle(next, cache, generations, Ct);
+        await SubscriptionChangedHandler.Handle(change, cache, generations, Ct);
+        Assert.Equal(next.EventId.ToString("N"), await generations.GetAsync(tenant, Ct));
     }
 
     [Fact]
@@ -246,15 +284,18 @@ public sealed class PlatformEntitlementClientTests
     }
 
     private static PlatformEntitlementClient CreateClient(HttpClient http, IServiceProvider provider) =>
-        new(http, provider.GetRequiredService<HybridCache>(), provider.GetRequiredService<IDistributedCache>(),
+        new(http, provider.GetRequiredService<HybridCache>(), provider.GetRequiredService<IEntitlementGenerations>(),
             Options.Create(new EntitlementOptions()));
 
-    private static ServiceProvider CreateProvider(IDistributedCache? shared = null, EntitlementTestSession? session = null)
+    private static ServiceProvider CreateProvider(SharedCache? shared = null, EntitlementTestSession? session = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHybridCache();
-        services.AddSingleton(shared ?? new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())));
+        services.AddSingleton<IDistributedCache>(shared is null
+            ? new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()))
+            : shared);
+        services.AddSingleton<IEntitlementGenerations>(shared?.Generations ?? new TestGenerations());
 
         session?.Register(services);
         return services.BuildServiceProvider();
@@ -302,7 +343,7 @@ public sealed class PlatformEntitlementClientTests
     }
 
     /// <summary>Exercises HybridCache L2 serialization without needing a Redis server or network sockets.</summary>
-    private sealed class SharedCache : IDistributedCache
+    private sealed class SharedCache(int expectedWrites = 2) : IDistributedCache
     {
         private readonly MemoryDistributedCache _cache = new(Options.Create(new MemoryDistributedCacheOptions()));
         private readonly TaskCompletionSource _writesCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -310,13 +351,15 @@ public sealed class PlatformEntitlementClientTests
 
         public Task WritesCompleted => _writesCompleted.Task;
 
+        public TestGenerations Generations { get; } = new();
+
         public byte[]? Get(string key) => _cache.Get(key);
         public Task<byte[]?> GetAsync(string key, CancellationToken token = default) => _cache.GetAsync(key, token);
         public void Set(string key, byte[] value, DistributedCacheEntryOptions options) => _cache.Set(key, value, options);
         public async Task SetAsync(string key, byte[] value, DistributedCacheEntryOptions options, CancellationToken token = default)
         {
             await _cache.SetAsync(key, value, options, token);
-            if (Interlocked.Increment(ref _writes) == 2)
+            if (Interlocked.Increment(ref _writes) == expectedWrites)
             {
                 _writesCompleted.TrySetResult();
             }
@@ -325,5 +368,31 @@ public sealed class PlatformEntitlementClientTests
         public Task RefreshAsync(string key, CancellationToken token = default) => _cache.RefreshAsync(key, token);
         public void Remove(string key) => _cache.Remove(key);
         public Task RemoveAsync(string key, CancellationToken token = default) => _cache.RemoveAsync(key, token);
+    }
+
+    private sealed class TestGenerations : IEntitlementGenerations
+    {
+        private readonly Dictionary<string, string> _current = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Tenant, Guid EventId), string?> _applied = [];
+
+        public ValueTask<string?> GetAsync(string tenant, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(_current.GetValueOrDefault(tenant));
+
+        public ValueTask<string?> AdvanceAsync(string tenant, Guid? eventId, CancellationToken cancellationToken)
+        {
+            var previous = _current.GetValueOrDefault(tenant);
+            if (eventId is { } id)
+            {
+                if (_applied.TryGetValue((tenant, id), out var obsolete))
+                {
+                    return ValueTask.FromResult(obsolete);
+                }
+
+                _applied.Add((tenant, id), previous);
+            }
+
+            _current[tenant] = (eventId ?? Guid.NewGuid()).ToString("N");
+            return ValueTask.FromResult(previous);
+        }
     }
 }

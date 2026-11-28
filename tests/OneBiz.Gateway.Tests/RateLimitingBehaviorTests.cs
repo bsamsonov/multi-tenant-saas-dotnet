@@ -15,6 +15,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using OneBiz.Gateway.Entitlements;
 using OneBiz.Gateway.Proxy;
 using OneBiz.Gateway.RateLimiting;
+using Wolverine;
 
 namespace OneBiz.Gateway.Tests;
 
@@ -95,9 +96,11 @@ public sealed class RateLimitingBehaviorTests
         {
             builder.UseSetting("hostBuilder:reloadConfigOnChange", "false");
             builder.UseSetting("Oidc:Authority", "https://identity.test");
+            builder.UseSetting("ConnectionStrings:rabbitmq", "amqp://guest:guest@localhost");
             builder.UseSetting("RateLimits:Free", "1");
             builder.ConfigureTestServices(services =>
             {
+                services.DisableAllExternalWolverineTransports();
                 services.RemoveAll<IDistributedCache>();
                 services.AddDistributedMemoryCache();
                 session.Register(services);
