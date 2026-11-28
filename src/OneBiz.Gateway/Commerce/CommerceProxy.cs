@@ -274,8 +274,9 @@ internal static partial class CommerceProxy
 /// token for <c>/admin</c>. Store cookies never reach the gateway origin.
 /// <para>
 /// With <paramref name="sandboxUploads"/> (tenant-uploaded files) every response gets a sandboxing CSP and
-/// <c>nosniff</c>, and is a download unless it is a raster image: an uploaded HTML or SVG would otherwise run script on
-/// the gateway origin with the viewer's OneBiz session.
+/// <c>nosniff</c>, and is a download unless it is a raster image (except <c>304 Not Modified</c>, which carries no
+/// <c>Content-Type</c> and leaves <c>Content-Disposition</c> untouched): an uploaded HTML or SVG would otherwise run
+/// script on the gateway origin with the viewer's OneBiz session.
 /// </para>
 /// <para>
 /// With <paramref name="bindHtmlToTenant"/> (the admin SPA route) the HTML pages of the dashboard are rewritten to carry
@@ -293,8 +294,8 @@ internal sealed class CommerceStoreTransformer(
     bool sandboxUploads = false)
     : HttpTransformer
 {
-    private static readonly string[] ConditionalHeaders =
-        ["If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"];
+    private static readonly string[] ConditionalAndRangeHeaders =
+        ["If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range", "Range"];
 
     private static readonly HashSet<string> InlineImageTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -323,8 +324,8 @@ internal sealed class CommerceStoreTransformer(
         if (bindHtmlToTenant is not null)
         {
             proxyRequest.Headers.Remove("Accept-Encoding");
-            // A 304 would reuse a cached page that was never stamped with the tenant binding; always fetch the page afresh.
-            foreach (var header in ConditionalHeaders)
+            // A 304 or 206 would bypass HTML rewriting and serve a page without the tenant binding; always fetch it in full.
+            foreach (var header in ConditionalAndRangeHeaders)
             {
                 proxyRequest.Headers.Remove(header);
             }
@@ -360,14 +361,17 @@ internal sealed class CommerceStoreTransformer(
             var headers = httpContext.Response.Headers;
             headers.ContentSecurityPolicy = "default-src 'none'; img-src 'self'; sandbox";
             headers.XContentTypeOptions = "nosniff";
-            var mediaType = proxyResponse.Content.Headers.ContentType?.MediaType;
-            if (mediaType is null || !InlineImageTypes.Contains(mediaType))
+            if (proxyResponse.StatusCode != HttpStatusCode.NotModified)
             {
-                headers.ContentDisposition = "attachment";
-            }
-            else
-            {
-                headers.Remove("Content-Disposition");
+                var mediaType = proxyResponse.Content.Headers.ContentType?.MediaType;
+                if (mediaType is null || !InlineImageTypes.Contains(mediaType))
+                {
+                    headers.ContentDisposition = "attachment";
+                }
+                else
+                {
+                    headers.Remove("Content-Disposition");
+                }
             }
         }
 

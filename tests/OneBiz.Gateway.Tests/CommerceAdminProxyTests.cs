@@ -642,6 +642,24 @@ public sealed class CommerceAdminProxyTests
         Assert.Equal(download ? "attachment" : null, disposition);
     }
 
+    [Fact]
+    public async Task NotModifiedUploadKeepsSandboxHeadersWithoutTurningIntoADownload()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient(bound: false);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/apps/commerce/static/not-modified.png");
+        request.Headers.TryAddWithoutValidation("If-None-Match", "\"img-1\"");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.NotModified, response.StatusCode);
+        Assert.Null(response.Content.Headers.ContentType);
+        Assert.Equal("default-src 'none'; img-src 'self'; sandbox", Assert.Single(response.Headers.GetValues("Content-Security-Policy")));
+        Assert.Equal("nosniff", Assert.Single(response.Headers.GetValues("X-Content-Type-Options")));
+        Assert.Null(response.Content.Headers.ContentDisposition);
+        Assert.False(response.Content.Headers.Contains("Content-Disposition"));
+    }
+
     [Theory]
     [InlineData("POST", "/apps/commerce/admin/users/usr_1/reset-password")]
     [InlineData("POST", "/apps/commerce/admin/users/usr_1/auth-providers")]
@@ -695,6 +713,24 @@ public sealed class CommerceAdminProxyTests
         using var response = await client.SendAsync(request, Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("", Assert.Single(response.Headers.GetValues("X-Seen-Conditional")));
+        var html = await response.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("bakery-a", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RangeAndIfRangeHeadersAreNotForwardedForThePage()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/apps/commerce/app/spa");
+        request.Headers.TryAddWithoutValidation("Range", "bytes=0-10");
+        request.Headers.TryAddWithoutValidation("If-Range", "\"v1\"");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("", Assert.Single(response.Headers.GetValues("X-Seen-Range")));
         Assert.Equal("", Assert.Single(response.Headers.GetValues("X-Seen-Conditional")));
         var html = await response.Content.ReadAsStringAsync(Ct);
         Assert.Contains("bakery-a", html, StringComparison.Ordinal);
@@ -874,6 +910,14 @@ public sealed class CommerceAdminProxyTests
             http.Response.Headers["X-Seen-Accept-Encoding"] = http.Request.Headers.AcceptEncoding.ToString();
             http.Response.Headers["X-Seen-Conditional"] = string.Join(
                 ",", ConditionalHeaders.Where(http.Request.Headers.ContainsKey));
+            http.Response.Headers["X-Seen-Range"] = http.Request.Headers.Range.ToString();
+            if (http.Request.Path.Value == "/static/not-modified.png")
+            {
+                http.Response.StatusCode = StatusCodes.Status304NotModified;
+                http.Response.Headers.ETag = "\"img-1\"";
+                return;
+            }
+
             if (http.Request.Path.Value is { } upload && upload.StartsWith("/static/upload.", StringComparison.Ordinal))
             {
                 var (type, content) = upload switch

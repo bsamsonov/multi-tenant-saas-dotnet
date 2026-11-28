@@ -82,6 +82,12 @@ internal sealed class MedusaAdminTokenSource(
     {
         try
         {
+            // Another exchange may have populated the cache between the initial check and registering here.
+            if (cache.TryGetValue(key, out string? cached) && cached is not null)
+            {
+                return cached;
+            }
+
             using var timeout = new CancellationTokenSource(ExchangeTimeout);
             var (token, expiresIn) = await RequestAsync(secret, storeEndpoint, identity, timeout.Token);
             var lifetime = TimeSpan.FromSeconds(expiresIn) - CacheMargin;

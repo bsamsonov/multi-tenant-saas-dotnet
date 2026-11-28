@@ -100,6 +100,28 @@ public sealed class MedusaAdminTokenSourceTests
     }
 
     [Fact]
+    public async Task ExchangeReusesATokenCachedJustBeforeItStarts()
+    {
+        var handler = new ScriptedHandler(_ => Json("""{"token":"from-store","expires_in":900}"""));
+        var cache = new PopulateOnFirstMissCache("from-peer");
+        var options = new CommerceSsoOptions();
+        options.Stores["bakery-a"] = new CommerceSsoStore { Secret = "s3cret-a" };
+        var source = new MedusaAdminTokenSource(
+            new SingleHandlerClientFactory(handler), cache, Options.Create(options));
+
+        var first = await source.GetTokenAsync("bakery-a", Store, Alice, Ct);
+
+        Assert.Equal("from-peer", first);
+        Assert.Empty(handler.Calls);
+
+        // The in-flight entry was still removed in finally, so after eviction a new call reaches the store.
+        source.Invalidate("bakery-a", Alice.Subject);
+        var second = await source.GetTokenAsync("bakery-a", Store, Alice, Ct);
+        Assert.Equal("from-store", second);
+        Assert.Single(handler.Calls);
+    }
+
+    [Fact]
     public async Task AFailingExchangeFailsAllWaitersAndTheNextCallTriesAgain()
     {
         var gate = new TaskCompletionSource();
@@ -391,5 +413,36 @@ public sealed class MedusaAdminTokenSourceTests
                 owner[Key] = this;
             }
         }
+    }
+
+    /// <summary>
+    /// Simulates a concurrent exchange populating the cache right after the first miss, before this call starts its own exchange.
+    /// </summary>
+    private sealed class PopulateOnFirstMissCache(string peerToken) : IMemoryCache
+    {
+        private readonly CapturingMemoryCache _inner = new();
+        private bool _populated;
+
+        public ICacheEntry CreateEntry(object key) => _inner.CreateEntry(key);
+
+        public bool TryGetValue(object key, out object? value)
+        {
+            if (_inner.TryGetValue(key, out value))
+            {
+                return true;
+            }
+
+            if (!_populated)
+            {
+                _populated = true;
+                _inner.Set(key, peerToken);
+            }
+
+            return false;
+        }
+
+        public void Remove(object key) => _inner.Remove(key);
+
+        public void Dispose() => _inner.Dispose();
     }
 }
