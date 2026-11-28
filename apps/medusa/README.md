@@ -44,4 +44,12 @@ existing user with the same email) and returns `{ token, expires_in, user_id }`.
 because the migration service logs in with it. Medusa has no roles in the MIT edition, so every user created this way
 is a full store admin; the gateway lets only `tenant-admin` through.
 
+## File storage
+
+Uploaded files (product images) use the local file provider, configured in `medusa-config.ts`: files go to `static/`
+(served by the store at `/static`, a volume in the AppHost, owned by the `node` user in the image) and their public URL is
+`${MEDUSA_BACKEND_URL}/static/...`, which the gateway forwards (`/apps/commerce/static/**`). `MEDUSA_BACKEND_URL` is
+therefore also read at run time (the Dockerfile sets it from the build argument). The local provider is meant for
+development; a production store would use an object storage provider.
+
 Local build: `npm ci && JWT_SECRET=x COOKIE_SECRET=x MEDUSA_BACKEND_URL=https://localhost:7008/apps/commerce npx medusa build`.

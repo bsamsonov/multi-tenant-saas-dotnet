@@ -1,3 +1,4 @@
+import path from "node:path"
 import { defineConfig, loadEnv } from "@medusajs/framework/utils"
 
 loadEnv(process.env.NODE_ENV || "development", process.cwd())
@@ -20,6 +21,25 @@ module.exports = defineConfig({
       cookieSecret: required("COOKIE_SECRET"),
     },
   },
+  modules: [
+    {
+      resolve: "@medusajs/medusa/file",
+      options: {
+        providers: [
+          {
+            resolve: "@medusajs/medusa/file-local",
+            id: "local",
+            options: {
+              // The directory the store itself serves under /static (a volume in the dev stand, writable by the node user).
+              upload_dir: path.join(process.cwd(), "static"),
+              // Public file URLs go through the gateway (GET /apps/commerce/static/**), not the container's own port.
+              backend_url: process.env.MEDUSA_BACKEND_URL ? `${process.env.MEDUSA_BACKEND_URL}/static` : undefined,
+            },
+          },
+        ],
+      },
+    },
+  ],
   admin: {
     disable: process.env.DISABLE_MEDUSA_ADMIN === "true",
     // The public path behind the gateway: the SPA is served and referenced (assets) under the same path, unchanged.

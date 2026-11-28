@@ -79,6 +79,8 @@ var stores = storeTenants.Select(t =>
         .WithEnvironment("MEDUSA_ADMIN_PASSWORD", adminPassword)
         .WithEnvironment("ONEBIZ_SSO_SECRET", ssoSecret)
         .WithBuildArg("MEDUSA_BACKEND_URL", MedusaBackendUrl)
+        // Uploaded product images (the store's local file provider) survive recreating the container.
+        .WithVolume($"{service}-static", "/app/.medusa/server/static")
         .WaitFor(database)
         .WaitFor(rabbitmq);
     return (t.Tenant, Service: service, Store: store, AdminEmail: adminEmail, AdminPassword: adminPassword, SsoSecret: ssoSecret);
