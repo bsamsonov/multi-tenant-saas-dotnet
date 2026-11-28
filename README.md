@@ -165,6 +165,17 @@ is cached for ten minutes. Override these defaults in `Entitlements` (`Expiratio
 `PlanExpiration`). Successful proxied plan changes invalidate the selected tenant immediately on this
 gateway; other gateways' local copies expire within 30 seconds. Phase 3 adds `subscription.changed` events.
 
+### Rate limits
+
+`/api/platform/**` and `/apps/**` share per-tenant token buckets: Free 60, Growth 300, Pro 1200,
+Business 3000 and Enterprise 10000 requests per minute; callers without a tenant get 30 per user or IP.
+Configure these values in `RateLimits` (for example, `RateLimits:Free`); unknown or unavailable plans use Free.
+Buckets hold one minute's budget and refill every 10 seconds in whole-token chunks (one sixth, rounded down,
+at least one). Plan changes select a fresh bucket once the cached plan updates. Rejections return `429`
+with a problem body and `Retry-After`. BFF, health and static files are excluded.
+Limits are in memory per gateway instance: N instances allow up to N times the budget. Production needs
+a Redis-backed distributed limiter or limiting at the edge.
+
 ## Repository layout
 
 ```
@@ -191,6 +202,7 @@ docs/adr/                  architecture decision records
 - [ ] **2. Control plane:** tenants, plans, subscriptions, entitlements, RLS, isolation tests, per-plan rate limits.
   Done so far: data model, migrations, plan catalog and current-tenant API, RLS with a least-privilege role, isolation tests.
   - [x] **2.3 Entitlements:** plan changes, gateway module policies, cached entitlements and upgrade prompts.
+  - [x] **2.4 Rate limiting per plan:** tenant budgets, token buckets and retry hints on the gateway.
 - [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
