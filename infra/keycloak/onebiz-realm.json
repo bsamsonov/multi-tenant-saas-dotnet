@@ -5,5 +5,83 @@
   "organizationsEnabled": true,
   "registrationAllowed": false,
   "loginWithEmailAllowed": true,
-  "sslRequired": "none"
+  "sslRequired": "external",
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 36000,
+  "clients": [
+    {
+      "clientId": "onebiz-gateway",
+      "name": "OneBiz Gateway (BFF)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${ONEBIZ_GATEWAY_CLIENT_SECRET}",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["${ONEBIZ_GATEWAY_URL}/signin-oidc"],
+      "webOrigins": ["${ONEBIZ_GATEWAY_URL}"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "${ONEBIZ_GATEWAY_URL}/signout-callback-oidc",
+        "backchannel.logout.url": "${ONEBIZ_GATEWAY_BACKCHANNEL_URL}/bff/backchannel-logout",
+        "backchannel.logout.session.required": "true",
+        "backchannel.logout.revoke.offline.tokens": "false"
+      },
+      "frontchannelLogout": false,
+      "defaultClientScopes": ["basic", "profile", "email", "roles", "web-origins", "acr"],
+      "optionalClientScopes": ["organization", "offline_access"],
+      "protocolMappers": [
+        {
+          "name": "platform-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "onebiz-platform",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "email": "alice@onebiz.test",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Owner",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "demo", "temporary": false }]
+    },
+    {
+      "username": "bob",
+      "email": "bob@onebiz.test",
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Staff",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "demo", "temporary": false }]
+    }
+  ],
+  "organizations": [
+    {
+      "name": "Bakery A",
+      "alias": "bakery-a",
+      "enabled": true,
+      "domains": [{ "name": "bakery-a.test", "verified": false }],
+      "members": [{ "username": "alice" }, { "username": "bob" }]
+    },
+    {
+      "name": "Bakery B",
+      "alias": "bakery-b",
+      "enabled": true,
+      "domains": [{ "name": "bakery-b.test", "verified": false }],
+      "members": [{ "username": "alice" }]
+    }
+  ]
 }

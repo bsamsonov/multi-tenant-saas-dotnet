@@ -1,4 +1,8 @@
+using Aspire.Hosting.ApplicationModel;
+
 var builder = DistributedApplication.CreateBuilder(args);
+
+const string Realm = "onebiz";
 
 // Infrastructure
 var postgres = builder.AddPostgres("postgres")
@@ -11,25 +15,48 @@ var redis = builder.AddRedis("redis");
 var rabbitmq = builder.AddRabbitMQ("rabbitmq")
     .WithManagementPlugin();
 
+// Generated once and stored in the AppHost user secrets, shared by Keycloak (realm import) and the gateway.
+var gatewayClientSecret = builder.AddParameter(
+    "gateway-client-secret",
+    new GenerateParameterDefault { MinLength = 32, Special = false },
+    secret: true,
+    persist: true);
+
 // The realm JSON is the source of truth for identity config, so Keycloak has no data volume:
 // every start re-imports infra/keycloak/onebiz-realm.json.
 var keycloak = builder.AddKeycloak("keycloak", port: 8080)
     .WithRealmImport("../../infra/keycloak");
+// Aspire 17 names this endpoint "http", but with the dev certificate it serves HTTPS (container port 8443).
+var keycloakUrl = keycloak.GetEndpoint("http");
 
 var mailpit = builder.AddMailPit("mailpit");
 
 // Services
-var platform = builder.AddDotnetProject("platform", "../OneBiz.Platform/OneBiz.Platform.csproj")
+var platform = builder.AddDotnetProject("platform", "../OneBiz.Platform/OneBiz.Platform.csproj",
+        options => options.LaunchProfileName = "https")
     .WithReference(platformDb).WaitFor(platformDb)
     .WithReference(redis).WaitFor(redis)
     .WithReference(rabbitmq).WaitFor(rabbitmq)
     .WithReference(keycloak).WaitFor(keycloak)
-    .WithReference(mailpit);
+    .WithReference(mailpit)
+    .WithEnvironment("Jwt__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"));
 
-builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gateway.csproj")
+var gateway = builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gateway.csproj",
+        options => options.LaunchProfileName = "https")
     .WithExternalHttpEndpoints()
     .WithReference(platform).WaitFor(platform)
     .WithReference(redis).WaitFor(redis)
-    .WithReference(keycloak).WaitFor(keycloak);
+    .WithReference(keycloak).WaitFor(keycloak)
+    .WithEnvironment("Oidc__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
+    .WithEnvironment("Oidc__ClientSecret", gatewayClientSecret);
+
+// Placeholders in the realm JSON (${ONEBIZ_...}) are resolved by Keycloak at import time.
+// Two gateway URLs: the browser one (localhost) for redirects, and the container-network one
+// that Keycloak itself calls for back-channel logout. The latter is plain HTTP inside the dev network;
+// the logout token is signed, so integrity does not depend on TLS here.
+keycloak
+    .WithEnvironment("ONEBIZ_GATEWAY_CLIENT_SECRET", gatewayClientSecret)
+    .WithEnvironment("ONEBIZ_GATEWAY_URL", gateway.GetEndpoint("https", KnownNetworkIdentifiers.LocalhostNetwork))
+    .WithEnvironment("ONEBIZ_GATEWAY_BACKCHANNEL_URL", gateway.GetEndpoint("http"));
 
 builder.Build().Run();
