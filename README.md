@@ -148,6 +148,23 @@ Schema changes: `dotnet tool restore`, then
 8. When the Keycloak session ends anywhere (logout in another app, admin action), Keycloak calls
    `POST /bff/backchannel-logout` with a signed logout token and the gateway deletes the matching session.
 
+### Plans and module access
+
+The gateway checks named authorization policies on `/apps/{module}/**` placeholder routes;
+`storefront` requires the `website` entitlement. A module outside the current plan returns
+`403 application/problem+json` with the current plan, the first eligible upgrade and its API URL.
+Platform lookup failures deny access (`503` when unavailable).
+
+Tenant admins can call Platform `POST /api/subscription` with `{ "planCode": "growth" }`
+(through the BFF: `POST /api/platform/subscription`, with `X-CSRF: 1`). Changes preserve subscription
+history in one transaction; concurrent changes return `409`. In the demo realm, only `alice` has
+the `tenant-admin` role, shared across her organizations for this POC.
+
+HybridCache keeps entitlements in Redis for five minutes and locally for 30 seconds; the plan catalog
+is cached for ten minutes. Override these defaults in `Entitlements` (`Expiration`, `LocalExpiration`,
+`PlanExpiration`). Successful proxied plan changes invalidate the selected tenant immediately on this
+gateway; other gateways' local copies expire within 30 seconds. Phase 3 adds `subscription.changed` events.
+
 ## Repository layout
 
 ```
@@ -173,6 +190,7 @@ docs/adr/                  architecture decision records
 - [x] **1. One login:** Keycloak Organizations, BFF with OIDC + PKCE, sessions in Redis, token refresh, tenant switcher, RP-initiated and back-channel logout.
 - [ ] **2. Control plane:** tenants, plans, subscriptions, entitlements, RLS, isolation tests, per-plan rate limits.
   Done so far: data model, migrations, plan catalog and current-tenant API, RLS with a least-privilege role, isolation tests.
+  - [x] **2.3 Entitlements:** plan changes, gateway module policies, cached entitlements and upgrade prompts.
 - [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
