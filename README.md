@@ -235,6 +235,12 @@ an `inbox_events` deduplication row in the same database transaction as the `com
 `commerce_customers` read models (all protected by forced RLS). Tenant admins read them via
 `GET /api/commerce/orders` and `GET /api/commerce/customers` (or `/api/platform/commerce/**` through the BFF).
 
+Each new `commerce.payment.captured` event also appends an entry to `commission_entries` in the same
+transaction, rated at the tenant's subscription plan in effect at `captured_at` (`onebiz_app` cannot
+`UPDATE` or `DELETE` ledger rows, and forced RLS isolates tenants). Tenant admins read monthly summaries
+via `GET /api/billing/statement?period=YYYY-MM` (or `/api/platform/billing/statement` through the BFF),
+which returns the active subscription, per-currency totals, and the latest 50 entries for the period.
+
 ### Rate limits
 
 `/api/platform/**` and `/apps/**` (except the static admin SPA under `/apps/commerce/app/**`) share per-tenant token buckets: Free 60, Growth 300, Pro 1200,
