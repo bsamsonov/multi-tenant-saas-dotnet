@@ -141,7 +141,11 @@ Schema changes: `dotnet tool restore`, then
 5. The platform validates the JWT (issuer, audience `onebiz-platform`, signature) and accepts `X-Tenant-Id`
    only if the tenant is in the token's `organization` claim. Otherwise `403`.
 6. Cookie-authenticated calls must send `X-CSRF: 1`; logout requires the session id (`sid`).
-7. When the Keycloak session ends anywhere (logout in another app, admin action), Keycloak calls
+7. Inside the platform the tenant reaches PostgreSQL: an EF Core interceptor sets `app.tenant_id` on every
+   connection, row-level security policies filter tenant-owned tables, and the API connects as `onebiz_app`,
+   a role that is neither the table owner nor a superuser and has no DDL rights. EF Core query filters are a
+   second line of defence. `tests/OneBiz.IsolationTests` proves it; drop the policy and they fail.
+8. When the Keycloak session ends anywhere (logout in another app, admin action), Keycloak calls
    `POST /bff/backchannel-logout` with a signed logout token and the gateway deletes the matching session.
 
 ## Repository layout
@@ -168,7 +172,7 @@ docs/adr/                  architecture decision records
 - [x] **0. Skeleton:** Aspire AppHost with Postgres, Redis, RabbitMQ, Keycloak, MailPit. [ADR-001](docs/adr/0001-module-boundaries-and-data-ownership.md) boundaries, [ADR-002](docs/adr/0002-tenant-isolation-models.md) isolation.
 - [x] **1. One login:** Keycloak Organizations, BFF with OIDC + PKCE, sessions in Redis, token refresh, tenant switcher, RP-initiated and back-channel logout.
 - [ ] **2. Control plane:** tenants, plans, subscriptions, entitlements, RLS, isolation tests, per-plan rate limits.
-  Done so far: data model, migrations, plan catalog and current-tenant API.
+  Done so far: data model, migrations, plan catalog and current-tenant API, RLS with a least-privilege role, isolation tests.
 - [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
