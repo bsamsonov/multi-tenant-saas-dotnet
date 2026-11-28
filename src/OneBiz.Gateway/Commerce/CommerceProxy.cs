@@ -272,9 +272,19 @@ internal static partial class CommerceProxy
 /// CSRF header, tenant header, key, single sign-on secret) is always stripped and never trusted; the gateway adds back
 /// only what the route is entitled to: the tenant's publishable key for <c>/store</c>, or the tenant admin's Medusa
 /// token for <c>/admin</c>. Store cookies never reach the gateway origin.
+/// <para>
+/// With <paramref name="bindHtmlToTenant"/> (the admin SPA route) the HTML pages of the dashboard are rewritten to carry
+/// the tenant binding script (<see cref="CommerceAdminTenantBinding"/>). To be able to rewrite them, <c>Accept-Encoding</c>
+/// is not forwarded on that route: the assets then travel uncompressed between the gateway and the store, which is
+/// acceptable on the dev network.
+/// </para>
 /// </summary>
 internal sealed class CommerceStoreTransformer(
-    Uri destinationUri, string? publishableKey = null, string? bearerToken = null, Action<HttpStatusCode>? onResponse = null)
+    Uri destinationUri,
+    string? publishableKey = null,
+    string? bearerToken = null,
+    Action<HttpStatusCode>? onResponse = null,
+    string? bindHtmlToTenant = null)
     : HttpTransformer
 {
     private const string PublishableKeyHeader = "x-publishable-api-key";
@@ -295,6 +305,11 @@ internal sealed class CommerceStoreTransformer(
         proxyRequest.Headers.Remove(TenantHeader);
         proxyRequest.Headers.Remove(PublishableKeyHeader);
         proxyRequest.Headers.Remove(MedusaAdminTokenSource.SecretHeader);
+        proxyRequest.Headers.Remove(CommerceAdminTenantBinding.HeaderName);
+        if (bindHtmlToTenant is not null)
+        {
+            proxyRequest.Headers.Remove("Accept-Encoding");
+        }
         if (publishableKey is not null)
         {
             proxyRequest.Headers.TryAddWithoutValidation(PublishableKeyHeader, publishableKey);
@@ -321,8 +336,29 @@ internal sealed class CommerceStoreTransformer(
             httpContext.Response.Headers.Remove("Set-Cookie");
         }
 
+        if (copy && proxyResponse is not null && bindHtmlToTenant is not null && IsRewritableHtml(httpContext, proxyResponse))
+        {
+            var html = CommerceAdminTenantBinding.Inject(
+                await proxyResponse.Content.ReadAsStringAsync(cancellationToken), bindHtmlToTenant);
+            var bytes = CommerceAdminTenantBinding.Encode(html);
+            var response = httpContext.Response;
+            response.ContentType = "text/html; charset=utf-8";
+            response.ContentLength = bytes.Length;
+            response.Headers.CacheControl = "no-store";
+            response.Headers.Remove("ETag");
+            response.Headers.Remove("Last-Modified");
+            await response.Body.WriteAsync(bytes, cancellationToken);
+            return false;
+        }
+
         return copy;
     }
+
+    private static bool IsRewritableHtml(HttpContext httpContext, HttpResponseMessage proxyResponse) =>
+        HttpMethods.IsGet(httpContext.Request.Method)
+        && proxyResponse.StatusCode == HttpStatusCode.OK
+        && proxyResponse.Content.Headers.ContentEncoding.Count == 0
+        && string.Equals(proxyResponse.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>Logger category for <see cref="CommerceProxy"/> (static classes cannot be generic type arguments).</summary>

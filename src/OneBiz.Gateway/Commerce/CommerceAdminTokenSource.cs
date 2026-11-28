@@ -35,10 +35,15 @@ internal sealed class CommerceSsoException(string message, Exception? inner = nu
 /// in memory per (tenant, subject). The cache lives shorter than the token (a minute less, at most ten minutes), so a
 /// cached token is never close to expiry when it is forwarded. The token is never written to the shared cache or sent to
 /// the browser: revoking the OneBiz session cuts admin access at once, because the session is the only way to get here.
+/// Registered as a singleton on purpose: the striped locks below must be shared by all requests, otherwise parallel SPA
+/// calls on a cold cache would each call the store (a typed client is transient and would get new locks every time).
 /// </summary>
-internal sealed class MedusaAdminTokenSource(HttpClient http, IMemoryCache cache, IOptions<CommerceSsoOptions> options)
+internal sealed class MedusaAdminTokenSource(
+    IHttpClientFactory httpClientFactory, IMemoryCache cache, IOptions<CommerceSsoOptions> options)
     : ICommerceAdminTokenSource
 {
+    /// <summary>Named client of the single sign-on call; see <see cref="CommerceAdminProxy"/> for how it is configured.</summary>
+    public const string HttpClientName = "commerce-sso";
     public const string SecretHeader = "x-onebiz-sso-secret";
     public const string Path = "/onebiz/sso/token";
 
@@ -97,6 +102,7 @@ internal sealed class MedusaAdminTokenSource(HttpClient http, IMemoryCache cache
 
         try
         {
+            var http = httpClientFactory.CreateClient(HttpClientName);
             using var response = await http.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {

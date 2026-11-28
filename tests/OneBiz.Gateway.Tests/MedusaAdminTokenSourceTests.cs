@@ -2,6 +2,9 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Http.Resilience;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
 using OneBiz.Gateway.Commerce;
@@ -157,7 +160,65 @@ public sealed class MedusaAdminTokenSourceTests
         options.Stores["bakery-a"] = new CommerceSsoStore { Secret = "s3cret-a" };
         options.Stores["bakery-b"] = new CommerceSsoStore { Secret = "s3cret-b" };
         cache = new CapturingMemoryCache();
-        return new MedusaAdminTokenSource(new HttpClient(handler), cache, Options.Create(options));
+        return new MedusaAdminTokenSource(new SingleHandlerClientFactory(handler), cache, Options.Create(options));
+    }
+
+    /// <summary>The registrations of the real gateway for the commerce single sign-on, on top of the ServiceDefaults resilience.</summary>
+    private static ServiceProvider BuildRealContainer(ScriptedHandler handler)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Commerce:Sso:Stores:bakery-a:Secret"] = "s3cret-a",
+        }).Build());
+        // What AddServiceDefaults adds to every client in the gateway.
+        services.ConfigureHttpClientDefaults(http => http.AddStandardResilienceHandler());
+        services.AddCommerceAdminProxy();
+        services.AddHttpClient(MedusaAdminTokenSource.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => handler);
+        return services.BuildServiceProvider();
+    }
+
+    [Fact]
+    public async Task TheSourceIsASingletonSoParallelCallsFromDifferentRequestsReachTheStoreOnce()
+    {
+        var gate = new TaskCompletionSource();
+        var handler = new ScriptedHandler(_ => Json("""{"token":"jwt","expires_in":900}"""), gate.Task);
+        await using var provider = BuildRealContainer(handler);
+
+        var calls = Enumerable.Range(0, 6).Select(_ =>
+        {
+            using var scope = provider.CreateScope();
+            return scope.ServiceProvider.GetRequiredService<ICommerceAdminTokenSource>()
+                .GetTokenAsync("bakery-a", Store, Alice, Ct).AsTask();
+        }).ToArray();
+        gate.SetResult();
+        var tokens = await Task.WhenAll(calls);
+
+        Assert.All(tokens, token => Assert.Equal("jwt", token));
+        Assert.Single(handler.Calls);
+        using var first = provider.CreateScope();
+        using var second = provider.CreateScope();
+        Assert.Same(
+            first.ServiceProvider.GetRequiredService<ICommerceAdminTokenSource>(),
+            second.ServiceProvider.GetRequiredService<ICommerceAdminTokenSource>());
+    }
+
+    [Fact]
+    public async Task AFailingStoreIsCalledExactlyOnceWithoutRetriesOrCircuitBreaking()
+    {
+        var handler = new ScriptedHandler(_ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        await using var provider = BuildRealContainer(handler);
+        var source = provider.GetRequiredService<ICommerceAdminTokenSource>();
+
+        await Assert.ThrowsAsync<CommerceSsoException>(async () => await source.GetTokenAsync("bakery-a", Store, Alice, Ct));
+
+        Assert.Single(handler.Calls);
+    }
+
+    private sealed class SingleHandlerClientFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
     }
 
     private static HttpResponseMessage Json(string json) => new(HttpStatusCode.OK)

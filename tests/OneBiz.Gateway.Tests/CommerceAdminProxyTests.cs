@@ -382,6 +382,7 @@ public sealed class CommerceAdminProxyTests
         {
             c.Request.Method = HttpMethods.Get;
             c.Request.Path = new PathString(rawPath);
+            c.Request.Headers[CommerceAdminTenantBinding.HeaderName] = "bakery-a";
         }, Ct);
 
         Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
@@ -437,6 +438,243 @@ public sealed class CommerceAdminProxyTests
         Assert.Null(CommerceAdminProxy.ToIdentity(new ClaimsPrincipal(), "not-a-jwt"));
     }
 
+    [Fact]
+    public async Task AdminPagesAreBoundToTheSelectedTenantAndNotCached()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/apps/commerce/app/spa");
+        request.Headers.Add("Accept-Encoding", "gzip, br");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(Ct);
+        Assert.StartsWith("<!DOCTYPE html><HEAD lang=\"en\"><script>", body, StringComparison.Ordinal);
+        Assert.Contains("T=\"bakery-a\"", body, StringComparison.Ordinal);
+        Assert.Contains("\"X-OneBiz-Admin-Tenant\"", body, StringComparison.Ordinal);
+        Assert.Contains("</script><title>Admin</title>", body, StringComparison.Ordinal);
+        Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+        Assert.False(response.Headers.Contains("ETag"));
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+        Assert.Equal(Encoding.UTF8.GetByteCount(body), response.Content.Headers.ContentLength);
+        // The body is rewritten, so the store must not compress it.
+        Assert.Equal("", Assert.Single(response.Headers.GetValues("X-Seen-Accept-Encoding")));
+    }
+
+    [Fact]
+    public async Task PageWithoutAHeadTagGetsTheScriptBeforeItsFirstScript()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        var withScript = await client.GetStringAsync("/apps/commerce/app/nohead", Ct);
+        var plain = await client.GetStringAsync("/apps/commerce/app/headless", Ct);
+
+        Assert.StartsWith("<html><body><script>(function(){", withScript, StringComparison.Ordinal);
+        Assert.Contains("</script><script src=\"/a.js\"></script>", withScript, StringComparison.Ordinal);
+        Assert.Equal("<html><body>plain</body></html>", plain);
+    }
+
+    [Fact]
+    public async Task NonHtmlAssetsAreForwardedUntouched()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var response = await client.GetAsync("/apps/commerce/app/assets/y.js", Ct);
+
+        Assert.Equal("<head>console.log(1)", await response.Content.ReadAsStringAsync(Ct));
+        Assert.Equal("\"asset\"", response.Headers.ETag?.Tag);
+        Assert.Contains("immutable", response.Headers.CacheControl?.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("bakery-b")]
+    [InlineData("Bakery-A")]
+    public async Task AdminCallsFromADashboardOfAnotherTenantAreRefusedWithAConflict(string? header)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient(bound: false);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/apps/commerce/admin/products");
+        if (header is not null)
+        {
+            request.Headers.Add(CommerceAdminTenantBinding.HeaderName, header);
+        }
+
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        using var problem = await ReadJsonAsync(response);
+        Assert.Equal("The selected tenant changed; reload the commerce admin", problem.RootElement.GetProperty("title").GetString());
+        Assert.Equal("bakery-a", problem.RootElement.GetProperty("tenant").GetString());
+        Assert.Empty(fixture.Store.Requests);
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    [Fact]
+    public async Task AdminCallOfTheBoundTenantIsForwardedWithoutTheBindingHeader()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var response = await client.GetAsync("/apps/commerce/admin/products", Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = await ReadJsonAsync(response);
+        Assert.False(json.RootElement.GetProperty("hasBindingHeader").GetBoolean());
+    }
+
+    [Fact]
+    public async Task MissingBindingDoesNotChangeAnonymousOrMemberAnswers()
+    {
+        await using (var anonymous = await Fixture.StartAsync(session: false))
+        {
+            using var client = anonymous.CreateClient(bound: false);
+            using var response = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+
+        await using var member = await Fixture.StartAsync(accessToken: MemberToken);
+        using var memberClient = member.CreateClient(bound: false);
+        using var forbidden = await memberClient.GetAsync("/apps/commerce/admin/users/me", Ct);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("POST", "/apps/commerce/admin/api-keys")]
+    [InlineData("DELETE", "/apps/commerce/admin/api-keys/apk_1")]
+    [InlineData("POST", "/apps/commerce/admin/api-keys/apk_1/revoke")]
+    [InlineData("POST", "/apps/commerce/admin/invites")]
+    [InlineData("POST", "/apps/commerce/admin/invites/accept")]
+    [InlineData("PUT", "/apps/commerce/admin/Invites/inv_1")]
+    [InlineData("POST", "/apps/commerce/admin/api%2Dkeys")]
+    [InlineData("POST", "/apps/commerce/admin/api-keys/")]
+    public async Task WritesToApiKeysAndInvitesAreManagedByOneBiz(string method, string path)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(new HttpMethod(method), path);
+        request.Headers.Add("Origin", "http://localhost");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        using var problem = await ReadJsonAsync(response);
+        Assert.Equal("Managed by OneBiz", problem.RootElement.GetProperty("title").GetString());
+        Assert.Empty(fixture.Store.Requests);
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    [Theory]
+    [InlineData("/apps/commerce/admin/api-keys", "/admin/api-keys")]
+    [InlineData("/apps/commerce/admin/invites/inv_1", "/admin/invites/inv_1")]
+    [InlineData("/apps/commerce/admin/api-keys-archive", "/admin/api-keys-archive")]
+    public async Task ReadsOfApiKeysAndInvitesAreForwarded(string path, string upstreamPath)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var response = await client.GetAsync(path, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = await ReadJsonAsync(response);
+        Assert.Equal(upstreamPath, json.RootElement.GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public async Task WritesToOtherAdminResourcesAreNotAffectedByTheCredentialRule()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/apps/commerce/admin/products");
+        request.Headers.Add("Origin", "http://localhost");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task StoreFilesAreServedToAnyMemberWithoutABearerOrCredentials()
+    {
+        await using var fixture = await Fixture.StartAsync(accessToken: MemberToken);
+        using var client = fixture.CreateClient(bound: false);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/apps/commerce/static/1700-rye.png?v=2");
+        request.Headers.Add("Cookie", "__Host-onebiz=session-secret");
+        request.Headers.Add("Authorization", "Bearer browser-jwt");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+        using var json = await ReadJsonAsync(response);
+        Assert.Equal("/static/1700-rye.png", json.RootElement.GetProperty("path").GetString());
+        Assert.Equal("?v=2", json.RootElement.GetProperty("query").GetString());
+        Assert.Equal("", json.RootElement.GetProperty("authorization").GetString());
+        Assert.False(json.RootElement.GetProperty("hasCookie").GetBoolean());
+        Assert.Empty(fixture.Tokens.Requests);
+
+        using var post = await client.PostAsync("/apps/commerce/static/x.png", new StringContent("{}"), Ct);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, post.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/apps/commerce/static/../admin/users")]
+    [InlineData("/apps/commerce/static/%2e%2e/admin")]
+    [InlineData("/apps/commerce/static/..%5cadmin")]
+    [InlineData("/apps/commerce/static/a/%252e%252e/b")]
+    public async Task StoreFilePathsWithDotSegmentsAreRejected(string rawPath)
+    {
+        await using var fixture = await Fixture.StartAsync();
+
+        var context = await fixture.Host.Server.SendAsync(c =>
+        {
+            c.Request.Method = HttpMethods.Get;
+            c.Request.Path = new PathString(rawPath);
+        }, Ct);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task AnonymousStoreFileRequestsAreNotServed()
+    {
+        await using var fixture = await Fixture.StartAsync(session: false);
+        using var client = fixture.CreateClient(bound: false);
+
+        using var response = await client.GetAsync("/apps/commerce/static/x.png", Ct);
+
+        Assert.NotEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public void ManagedPathsAreRecognisedPerSegmentAfterDecoding()
+    {
+        Assert.True(CommerceAdminProxy.IsOneBizManagedPath("/admin/api-keys"));
+        Assert.True(CommerceAdminProxy.IsOneBizManagedPath("/admin/API-Keys/apk_1/revoke"));
+        Assert.True(CommerceAdminProxy.IsOneBizManagedPath("/admin//invites"));
+        Assert.True(CommerceAdminProxy.IsOneBizManagedPath("/admin/%69nvites"));
+        Assert.False(CommerceAdminProxy.IsOneBizManagedPath("/admin/products/api-keys"));
+        Assert.False(CommerceAdminProxy.IsOneBizManagedPath("/admin/invitesx"));
+        Assert.False(CommerceAdminProxy.IsOneBizManagedPath("/admin"));
+    }
+
+    [Fact]
+    public void TheBindingScriptCarriesTheTenantAsAnEscapedJsonString()
+    {
+        var script = CommerceAdminTenantBinding.Script("a\"</script><b");
+
+        Assert.Contains("T=\"a\\u0022\\u003C/script\\u003E\\u003Cb\"", script, StringComparison.Ordinal);
+        Assert.Equal(1, script.Split("</script>").Length - 1);
+    }
+
     private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response) =>
         await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(Ct), cancellationToken: Ct);
 
@@ -458,8 +696,17 @@ public sealed class CommerceAdminProxyTests
 
         public StoreRecorder Store { get; }
 
-        public HttpClient CreateClient() =>
-            Host.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        /// <summary>A browser tab whose dashboard was opened for <c>bakery-a</c>, unless <paramref name="bound"/> is false.</summary>
+        public HttpClient CreateClient(bool bound = true)
+        {
+            var client = Host.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+            if (bound)
+            {
+                client.DefaultRequestHeaders.Add(CommerceAdminTenantBinding.HeaderName, "bakery-a");
+            }
+
+            return client;
+        }
 
         public static async Task<Fixture> StartAsync(
             string? accessToken = null, bool session = true, bool withStore = true, bool fakeTokens = true, bool withEmail = true)
@@ -544,6 +791,31 @@ public sealed class CommerceAdminProxyTests
         app.Map("{**path}", async (HttpContext http) =>
         {
             recorder.Requests.Add($"{http.Request.Method} {http.Request.Path}");
+            http.Response.Headers["X-Seen-Accept-Encoding"] = http.Request.Headers.AcceptEncoding.ToString();
+            if (http.Request.Path.Value is "/apps/commerce/app/spa" or "/apps/commerce/app/nohead" or "/apps/commerce/app/headless")
+            {
+                http.Response.Headers.Append("Set-Cookie", "connect.sid=medusa-cookie; Path=/; HttpOnly");
+                http.Response.Headers.ETag = "\"v1\"";
+                http.Response.Headers.CacheControl = "public, max-age=3600";
+                http.Response.ContentType = "text/html; charset=utf-8";
+                await http.Response.WriteAsync(http.Request.Path.Value switch
+                {
+                    "/apps/commerce/app/spa" => "<!DOCTYPE html><HEAD lang=\"en\"><title>Admin</title><script src=\"/a.js\"></script></HEAD><body></body>",
+                    "/apps/commerce/app/nohead" => "<html><body><script src=\"/a.js\"></script></body></html>",
+                    _ => "<html><body>plain</body></html>",
+                }, http.RequestAborted);
+                return;
+            }
+
+            if (http.Request.Path.Value == "/apps/commerce/app/assets/y.js")
+            {
+                http.Response.Headers.ETag = "\"asset\"";
+                http.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+                http.Response.ContentType = "text/javascript";
+                await http.Response.WriteAsync("<head>console.log(1)", http.RequestAborted);
+                return;
+            }
+
             using var reader = new StreamReader(http.Request.Body, Encoding.UTF8);
             var body = await reader.ReadToEndAsync(http.RequestAborted);
             http.Response.Headers.Append("Set-Cookie", "connect.sid=medusa-cookie; Path=/; HttpOnly");
@@ -561,6 +833,7 @@ public sealed class CommerceAdminProxyTests
                 hasTenantHeader = http.Request.Headers.ContainsKey("X-Tenant-Id"),
                 hasPublishableKey = http.Request.Headers.ContainsKey("x-publishable-api-key"),
                 hasSsoSecret = http.Request.Headers.ContainsKey("x-onebiz-sso-secret"),
+                hasBindingHeader = http.Request.Headers.ContainsKey("X-OneBiz-Admin-Tenant"),
                 body,
             }, http.RequestAborted);
         });

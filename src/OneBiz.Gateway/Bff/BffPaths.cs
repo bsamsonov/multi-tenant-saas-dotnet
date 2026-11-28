@@ -8,6 +8,7 @@ internal static class BffPaths
     public const string CommerceAdmin = "/apps/commerce/admin";
     public const string CommerceAuth = "/apps/commerce/auth";
     public const string CommerceApp = "/apps/commerce/app";
+    public const string CommerceStatic = "/apps/commerce/static";
     public const string Login = "/bff/login";
     public const string Logout = "/bff/logout";
     public const string BackchannelLogout = "/bff/backchannel-logout";

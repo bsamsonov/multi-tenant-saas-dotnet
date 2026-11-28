@@ -2,6 +2,7 @@ using System.Net;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.Extensions.Http.Resilience;
 using Microsoft.IdentityModel.JsonWebTokens;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Bff;
@@ -16,10 +17,15 @@ namespace OneBiz.Gateway.Commerce;
 /// <c>/apps/commerce/app/</c> and gets the admin dashboard without a second login.
 /// <list type="bullet">
 /// <item><c>/apps/commerce/app/**</c> (GET, HEAD) serves the admin SPA from the store under the same path. It is static,
-/// needs no token, and is not rate limited (one page load is dozens of asset requests).</item>
+/// needs no token, and is not rate limited (one page load is dozens of asset requests). Its HTML pages are rewritten to
+/// bind the dashboard to the tenant it was opened for (<see cref="CommerceAdminTenantBinding"/>), and the admin API
+/// below refuses calls from a dashboard bound to another tenant (409).</item>
+/// <item><c>/apps/commerce/static/**</c> (GET, HEAD) serves the store's uploaded files (product images) to the storefront
+/// under the plan policy only: they are public content, no admin role and no token.</item>
 /// <item><c>/apps/commerce/admin/**</c> becomes <c>/admin/**</c> on the store with an <c>Authorization: Bearer</c> that the
 /// gateway obtained from the store's single sign-on endpoint for (tenant, user). The Medusa token never reaches the
-/// browser, so ending the OneBiz session ends admin access. These are fetch calls: status codes, never redirects.</item>
+/// browser, so ending the OneBiz session ends admin access. These are fetch calls: status codes, never redirects.
+/// Writes to API keys and invites are refused (403): they would mint credentials that outlive the OneBiz session.</item>
 /// <item><c>DELETE /apps/commerce/auth/session</c> is the SPA's "log out of Medusa". The only real session is the
 /// OneBiz one (<c>/bff/logout</c>), so it answers 204 without calling the store. Any other Medusa <c>/auth</c> call
 /// (login, providers, MFA) is not offered: 404.</item>
@@ -31,6 +37,7 @@ internal static partial class CommerceAdminProxy
 {
     private static readonly PathString AdminPrefix = new("/admin");
     private static readonly PathString AppPrefix = new(BffPaths.CommerceApp);
+    private static readonly PathString StaticPrefix = new("/static");
 
     public static IServiceCollection AddCommerceAdminProxy(this IServiceCollection services)
     {
@@ -39,8 +46,16 @@ internal static partial class CommerceAdminProxy
             .Validate(CommerceSsoOptions.IsValid, "Commerce:Sso:Stores:<tenant>:Secret must not be empty.")
             .ValidateOnStart();
         services.AddMemoryCache();
-        services.AddHttpClient<ICommerceAdminTokenSource, MedusaAdminTokenSource>(client =>
-            client.Timeout = TimeSpan.FromSeconds(5));
+        // The standard resilience handler that AddServiceDefaults puts on every client is removed here: its circuit
+        // breaker is shared by all tenants' stores, it retries the (non-idempotent) POST on 5xx, and its Polly exceptions
+        // are not mapped to 502. A failed call surfaces as one CommerceSsoException; the browser simply retries.
+        // RemoveAllResilienceHandlers is still flagged as evaluation API (EXTEXP0001).
+#pragma warning disable EXTEXP0001
+        services.AddHttpClient(MedusaAdminTokenSource.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(5))
+            .RemoveAllResilienceHandlers();
+#pragma warning restore EXTEXP0001
+        // A singleton, so the per-user locks that coalesce parallel first calls are shared by all requests.
+        services.AddSingleton<ICommerceAdminTokenSource, MedusaAdminTokenSource>();
         services.AddScoped<IAuthorizationHandler, CommerceAdminHandler>();
         services.AddAuthorizationBuilder().AddPolicy(CommerceAdminRequirement.PolicyName, policy => policy
             .RequireAuthenticatedUser().AddRequirements(new CommerceAdminRequirement()));
@@ -57,6 +72,10 @@ internal static partial class CommerceAdminProxy
             .RequireAuthorization(modulePolicy, CommerceAdminRequirement.PolicyName);
         routes.MapMethods($"{BffPaths.CommerceApp}/{{**rest}}", readMethods, ForwardAppAsync)
             .RequireAuthorization(modulePolicy, CommerceAdminRequirement.PolicyName);
+
+        // Product images of the store (uploaded in the admin): public storefront content, so the plan policy is enough.
+        routes.MapMethods($"{BffPaths.CommerceStatic}/{{**rest}}", readMethods, ForwardStaticAsync)
+            .RequireAuthorization(modulePolicy);
 
         routes.Map($"{BffPaths.CommerceAdmin}/{{**rest}}", ForwardAdminAsync)
             .RequireAuthorization(modulePolicy, CommerceAdminRequirement.PolicyName)
@@ -79,6 +98,17 @@ internal static partial class CommerceAdminProxy
         ForwardAsync(
             http, entitlementsSource, destinationResolver, forwarderClient, forwarder, logger,
             tokenSource: null, BffPaths.CommerceApp, AppPrefix, IsAppPath);
+
+    private static Task ForwardStaticAsync(
+        HttpContext http,
+        IEntitlementSource entitlementsSource,
+        ICommerceDestinationResolver destinationResolver,
+        ICommerceForwarderClient forwarderClient,
+        IHttpForwarder forwarder,
+        ILogger<CommerceProxyLog> logger) =>
+        ForwardAsync(
+            http, entitlementsSource, destinationResolver, forwarderClient, forwarder, logger,
+            tokenSource: null, BffPaths.CommerceStatic, StaticPrefix, IsStaticPath);
 
     private static Task ForwardAdminAsync(
         HttpContext http,
@@ -113,9 +143,26 @@ internal static partial class CommerceAdminProxy
             return;
         }
 
+        var isAdminApi = gatewayPrefix == BffPaths.CommerceAdmin;
+        if (isAdminApi && !CommerceAdminTenantBinding.Matches(http.Request, tenant))
+        {
+            // The dashboard was opened for another tenant than the one selected now (for example in a second tab).
+            await TypedResults.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                title: "The selected tenant changed; reload the commerce admin",
+                extensions: new Dictionary<string, object?> { ["tenant"] = tenant }).ExecuteAsync(http);
+            return;
+        }
+
         if (!TryBuildUpstreamPath(http.Request.Path, gatewayPrefix, upstreamPrefix, out var upstreamPath))
         {
             await InvalidPathAsync(http);
+            return;
+        }
+
+        if (isAdminApi && !IsSafeMethod(http.Request.Method) && IsOneBizManagedPath(upstreamPath.Value!))
+        {
+            await TypedResults.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Managed by OneBiz").ExecuteAsync(http);
             return;
         }
 
@@ -180,7 +227,12 @@ internal static partial class CommerceAdminProxy
 
         await CommerceProxy.SendAsync(
             http, tenant, resolved.Destination, forwarder, forwarderClient,
-            new CommerceStoreTransformer(destinationUri, bearerToken: bearer, onResponse: onResponse), logger);
+            new CommerceStoreTransformer(
+                destinationUri,
+                bearerToken: bearer,
+                onResponse: onResponse,
+                bindHtmlToTenant: gatewayPrefix == BffPaths.CommerceApp ? tenant : null),
+            logger);
     }
 
     private static Task InvalidPathAsync(HttpContext http) => TypedResults.Problem(
@@ -214,6 +266,28 @@ internal static partial class CommerceAdminProxy
     private static bool IsAdminPath(string path) =>
         path.Equals(AdminPrefix.Value, StringComparison.Ordinal)
         || path.StartsWith("/admin/", StringComparison.Ordinal);
+
+    private static bool IsStaticPath(string path) =>
+        path.StartsWith("/static/", StringComparison.Ordinal);
+
+    private static bool IsSafeMethod(string method) =>
+        HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method);
+
+    /// <summary>
+    /// API keys and invites mint credentials that work directly against the store and would outlive the OneBiz session
+    /// (revoking a user's role would not revoke a secret key they created), so they are managed by OneBiz, not in the
+    /// Medusa admin. Reads stay allowed. The path is the upstream path after dot-segment checks; it is compared per segment,
+    /// case-insensitively and after percent-decoding, so encoding or casing cannot slip past the check.
+    /// </summary>
+    internal static bool IsOneBizManagedPath(string upstreamPath)
+    {
+        var segments = Uri.UnescapeDataString(Uri.UnescapeDataString(upstreamPath))
+            .Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return segments.Length >= 2
+            && segments[0].Equals("admin", StringComparison.OrdinalIgnoreCase)
+            && (segments[1].Equals("api-keys", StringComparison.OrdinalIgnoreCase)
+                || segments[1].Equals("invites", StringComparison.OrdinalIgnoreCase));
+    }
 
     private static bool IsAppPath(string path) =>
         path.Equals(AppPrefix.Value, StringComparison.Ordinal)
