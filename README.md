@@ -166,8 +166,16 @@ the `tenant-admin` role, shared across her organizations for this POC.
 HybridCache keeps entitlements in Redis for five minutes and locally for 30 seconds; the plan catalog
 is cached for ten minutes. Override these defaults in `Entitlements` (`Expiration`, `LocalExpiration`,
 `PlanExpiration`). Successful proxied plan changes advance the shared cache generation for the selected
-tenant. Subsequent lookups on any gateway use the new generation. Phase 3 adds versioned
-`subscription.changed` events.
+tenant. Subsequent lookups on any gateway use the new generation. Subscription events also advance it
+when a plan changes directly on Platform.
+
+### Events
+
+Integration events use plain JSON with `event_id` (UUID v7), `tenant_id`, `type`, `occurred_at` (ISO 8601),
+and `payload`. RabbitMQ routes them through the durable topic exchange `onebiz.events` with the event type
+as both the routing key and AMQP type. Platform saves `subscription.changed` in the PostgreSQL outbox in
+the same transaction as the plan change. Wolverine delivers it after commit. Gateway instances compete
+for messages on `gateway.entitlements`, bound to `subscription.*`, and invalidate the shared Redis cache.
 
 ### Rate limits
 
@@ -214,6 +222,7 @@ docs/adr/                  architecture decision records
   - [x] **2.3 Entitlements:** plan changes, gateway module policies, cached entitlements and upgrade prompts.
   - [x] **2.4 Rate limiting per plan:** tenant budgets, token buckets and retry hints on the gateway.
 - [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
+  - [x] **3.1 Event bus:** transactional outbox, `subscription.changed`, and gateway entitlement invalidation.
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
 - [ ] **6. React shell:** app switcher, upgrade prompts.
