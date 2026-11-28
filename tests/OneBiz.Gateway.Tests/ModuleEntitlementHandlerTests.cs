@@ -12,12 +12,15 @@ namespace OneBiz.Gateway.Tests;
 
 public sealed class ModuleEntitlementHandlerTests
 {
+    private static readonly string AccessToken = EntitlementTestSession.CreateAccessToken(
+        """{"organization":["bakery-a"]}""");
+
     [Theory]
     [InlineData("crm", true)]
     [InlineData("website", false)]
     public async Task SessionTenantDeterminesModuleAccess(string module, bool allowed)
     {
-        var session = new EntitlementTestSession();
+        var session = new EntitlementTestSession(accessToken: AccessToken);
         var services = new ServiceCollection();
         session.Register(services);
         using var provider = services.BuildServiceProvider();
@@ -32,7 +35,7 @@ public sealed class ModuleEntitlementHandlerTests
         Assert.Equal(allowed, context.HasSucceeded);
         Assert.Equal(!allowed, context.HasFailed);
         Assert.Equal("bakery-a", source.Tenant);
-        Assert.Equal("access-token", source.Token);
+        Assert.Equal(AccessToken, source.Token);
         Assert.Equal(allowed ? 0 : 1, source.CatalogCalls);
         if (!allowed)
         {
@@ -47,7 +50,7 @@ public sealed class ModuleEntitlementHandlerTests
     [InlineData("bakery-a", false)]
     public async Task MissingTenantOrTokenFailsWithoutLoadingEntitlements(string? tenant, bool withToken)
     {
-        var session = new EntitlementTestSession(tenant, withToken);
+        var session = new EntitlementTestSession(tenant, withToken, AccessToken);
         var services = new ServiceCollection();
         session.Register(services);
         using var provider = services.BuildServiceProvider();
@@ -82,7 +85,7 @@ public sealed class ModuleEntitlementHandlerTests
     [InlineData(HttpStatusCode.InternalServerError, 503)]
     public async Task FailedLookupNeverAllowsAccess(HttpStatusCode? upstreamStatus, int expectedStatus)
     {
-        var session = new EntitlementTestSession();
+        var session = new EntitlementTestSession(accessToken: AccessToken);
         var services = new ServiceCollection();
         session.Register(services);
         using var provider = services.BuildServiceProvider();
@@ -106,7 +109,7 @@ public sealed class ModuleEntitlementHandlerTests
     [InlineData("cancellation")]
     public async Task InvalidResponsesAndResilienceFailuresReturnAServiceUnavailableProblem(string failure)
     {
-        var session = new EntitlementTestSession();
+        var session = new EntitlementTestSession(accessToken: AccessToken);
         var services = new ServiceCollection();
         session.Register(services);
         using var provider = services.BuildServiceProvider();
@@ -136,17 +139,29 @@ public sealed class ModuleEntitlementHandlerTests
         Assert.Equal("Entitlements unavailable", json.RootElement.GetProperty("title").GetString());
     }
 
-    [Fact]
-    public async Task DenialProducesAnUpgradeProblem()
+    [Theory]
+    [InlineData(null, "growth")]
+    [InlineData("http", null)]
+    [InlineData("unexpected", null)]
+    public async Task DenialProducesAnUpgradeProblem(string? catalogFailure, string? expectedUpgrade)
     {
-        var session = new EntitlementTestSession();
+        var session = new EntitlementTestSession(accessToken: AccessToken);
         var services = new ServiceCollection();
         session.Register(services);
         using var provider = services.BuildServiceProvider();
         var http = session.CreateContext(provider);
         var requirement = new ModuleEntitlementRequirement("website");
         var context = new AuthorizationHandlerContext([requirement], http.User, http);
-        await new ModuleEntitlementHandler(new FakeSource()).HandleAsync(context);
+        var source = new FakeSource
+        {
+            CatalogError = catalogFailure switch
+            {
+                "http" => new HttpRequestException(),
+                "unexpected" => new InvalidOperationException(),
+                _ => null,
+            },
+        };
+        await new ModuleEntitlementHandler(source).HandleAsync(context);
         var failure = AuthorizationFailure.Failed(context.FailureReasons);
         var policy = new AuthorizationPolicyBuilder().AddRequirements(requirement).Build();
 
@@ -163,8 +178,9 @@ public sealed class ModuleEntitlementHandlerTests
         Assert.Equal("Module not in plan", problem.GetProperty("title").GetString());
         Assert.Equal("website", problem.GetProperty("module").GetString());
         Assert.Equal("free", problem.GetProperty("currentPlan").GetString());
-        Assert.Equal("growth", problem.GetProperty("upgradeTo").GetString());
+        Assert.Equal(expectedUpgrade, problem.GetProperty("upgradeTo").GetString());
         Assert.Equal("/api/platform/subscription", problem.GetProperty("upgradeUrl").GetString());
+        Assert.Equal(1, source.CatalogCalls);
     }
 
     [Theory]
@@ -190,6 +206,8 @@ public sealed class ModuleEntitlementHandlerTests
     {
         public Exception? Error { get; init; }
 
+        public Exception? CatalogError { get; init; }
+
         public string? Tenant { get; private set; }
 
         public string? Token { get; private set; }
@@ -208,7 +226,9 @@ public sealed class ModuleEntitlementHandlerTests
         public ValueTask<EntitlementPlan[]> GetPlansAsync(string accessToken, CancellationToken cancellationToken)
         {
             CatalogCalls++;
-            return ValueTask.FromResult<EntitlementPlan[]>([new("growth", 2, ["website"])]);
+            return CatalogError is null
+                ? ValueTask.FromResult<EntitlementPlan[]>([new("growth", 2, ["website"])])
+                : ValueTask.FromException<EntitlementPlan[]>(CatalogError);
         }
     }
 }

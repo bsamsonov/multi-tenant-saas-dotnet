@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.JsonWebTokens;
 using OneBiz.Gateway.Auth;
 
 namespace OneBiz.Gateway.Tests;
@@ -17,7 +18,7 @@ internal sealed class EntitlementTestSession : IAuthenticationService
 
     public bool Forbidden { get; private set; }
 
-    public EntitlementTestSession(string? tenant = "bakery-a", bool withToken = true)
+    public EntitlementTestSession(string? tenant = "bakery-a", bool withToken = true, string accessToken = "access-token")
     {
         if (tenant is not null)
         {
@@ -26,9 +27,11 @@ internal sealed class EntitlementTestSession : IAuthenticationService
 
         if (withToken)
         {
-            Properties.StoreTokens([new AuthenticationToken { Name = "access_token", Value = "access-token" }]);
+            Properties.StoreTokens([new AuthenticationToken { Name = "access_token", Value = accessToken }]);
         }
     }
+
+    public static string CreateAccessToken(string payload) => new JsonWebTokenHandler().CreateToken(payload);
 
     public DefaultHttpContext CreateContext(IServiceProvider services) => new()
     {

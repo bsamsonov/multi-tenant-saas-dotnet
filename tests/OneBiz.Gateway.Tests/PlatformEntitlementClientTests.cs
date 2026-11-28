@@ -1,11 +1,17 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Security.Claims;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Authorization.Policy;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Entitlements;
 using OneBiz.Gateway.Proxy;
 using Yarp.ReverseProxy.Transforms;
@@ -100,6 +106,51 @@ public sealed class PlatformEntitlementClientTests
     }
 
     [Theory]
+    [InlineData("""{"organization":"bakery-a"}""", true)]
+    [InlineData("""{"organization":["bakery-a","bakery-b"]}""", true)]
+    [InlineData("""{"organization":{"bakery-a":{"id":"org-id"}}}""", true)]
+    [InlineData("""{"organization":["bakery-b"]}""", false)]
+    [InlineData("""{"organization":[{"bakery-a":{"id":"org-id"}}]}""", false)]
+    [InlineData("""{"organization":{"bakery-b":{"id":"bakery-a"}}}""", false)]
+    [InlineData("{}", false)]
+    [InlineData(null, false)]
+    public async Task WarmCacheRequiresMembershipInTheCurrentToken(string? payload, bool allowed)
+    {
+        var session = new EntitlementTestSession();
+        Assert.IsType<ClaimsIdentity>(session.User.Identity).AddClaim(new Claim(TenantClaims.Organization, "bakery-a"));
+        using var provider = CreateProvider(session: session);
+        using var handler = new PlatformHandler();
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://platform.test") };
+        var client = CreateClient(http, provider);
+        var initialToken = EntitlementTestSession.CreateAccessToken("""{"organization":["bakery-a"]}""");
+        await client.GetAsync("bakery-a", initialToken, Ct);
+        session.Properties.UpdateTokenValue("access_token",
+            payload is null ? "unreadable" : EntitlementTestSession.CreateAccessToken(payload));
+        var context = session.CreateContext(provider);
+        var requirement = new ModuleEntitlementRequirement("crm");
+        var authorization = new AuthorizationHandlerContext([requirement], session.User, context);
+
+        await new ModuleEntitlementHandler(client).HandleAsync(authorization);
+
+        Assert.Equal(allowed, authorization.HasSucceeded);
+        Assert.Equal(!allowed, authorization.HasFailed);
+        Assert.Equal(1, handler.Calls);
+        if (!allowed)
+        {
+            await new ModuleAuthorizationResultHandler().HandleAsync(
+                _ => throw new InvalidOperationException("Denied endpoint must not run."), context,
+                new AuthorizationPolicyBuilder().AddRequirements(requirement).Build(),
+                PolicyAuthorizationResult.Forbid(AuthorizationFailure.Failed(authorization.FailureReasons)));
+            Assert.Equal(403, context.Response.StatusCode);
+            Assert.StartsWith("application/problem+json", context.Response.ContentType, StringComparison.Ordinal);
+            context.Response.Body.Position = 0;
+            using var json = await JsonDocument.ParseAsync(context.Response.Body, cancellationToken: Ct);
+            Assert.Equal("Forbidden", json.RootElement.GetProperty("title").GetString());
+            Assert.False(json.RootElement.TryGetProperty("upgradeTo", out _));
+        }
+    }
+
+    [Theory]
     [InlineData("POST", "/api/platform/subscription", 200, true)]
     [InlineData("POST", "/api/platform/subscription", 204, true)]
     [InlineData("POST", "/api/platform/subscription/", 200, true)]
@@ -119,6 +170,7 @@ public sealed class PlatformEntitlementClientTests
         await client.GetAsync("bakery-b", "token", Ct);
         handler.Modules = ["crm", "commerce", "website"];
         var context = session.CreateContext(provider);
+        context.RequestAborted = new CancellationToken(canceled: true);
         context.Request.Method = method;
         context.Request.Path = new PathString(path);
         using var response = new HttpResponseMessage((HttpStatusCode)status);
@@ -137,6 +189,53 @@ public sealed class PlatformEntitlementClientTests
     }
 
     [Fact]
+    public async Task InFlightLookupCannotRestoreTheOldPlanAfterInvalidation()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var shared = new SharedCache();
+        var session = new EntitlementTestSession();
+        using var firstNode = CreateProvider(shared);
+        using var secondNode = CreateProvider(shared, session);
+        using var handler = new PlatformHandler
+        {
+            BeforeFirstResponse = async ct =>
+            {
+                started.SetResult();
+                await release.Task.WaitAsync(ct);
+            },
+        };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://platform.test") };
+        var client = CreateClient(http, firstNode);
+        var pending = client.GetAsync("bakery-a", "token", Ct).AsTask();
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+            handler.PlanCode = "growth";
+            var context = session.CreateContext(secondNode);
+            context.Request.Method = "POST";
+            context.Request.Path = "/api/platform/subscription";
+            using var response = new HttpResponseMessage(HttpStatusCode.NoContent);
+
+            await PlatformProxy.InvalidateEntitlementsAsync(new ResponseTransformContext
+            {
+                HttpContext = context,
+                ProxyResponse = response,
+            });
+        }
+        finally
+        {
+            release.SetResult();
+        }
+
+        Assert.Equal("free", (await pending).PlanCode);
+        // Wait for both the generation write and the old factory's L2 write.
+        await shared.WritesCompleted.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.Equal("growth", (await client.GetAsync("bakery-a", "token", Ct)).PlanCode);
+        Assert.Equal(2, handler.Calls);
+    }
+
+    [Fact]
     public void CacheDurationsHaveTheDocumentedDefaults()
     {
         var options = new EntitlementOptions();
@@ -147,17 +246,15 @@ public sealed class PlatformEntitlementClientTests
     }
 
     private static PlatformEntitlementClient CreateClient(HttpClient http, IServiceProvider provider) =>
-        new(http, provider.GetRequiredService<HybridCache>(), Options.Create(new EntitlementOptions()));
+        new(http, provider.GetRequiredService<HybridCache>(), provider.GetRequiredService<IDistributedCache>(),
+            Options.Create(new EntitlementOptions()));
 
     private static ServiceProvider CreateProvider(IDistributedCache? shared = null, EntitlementTestSession? session = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddHybridCache();
-        if (shared is not null)
-        {
-            services.AddSingleton(shared);
-        }
+        services.AddSingleton(shared ?? new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())));
 
         session?.Register(services);
         return services.BuildServiceProvider();
@@ -171,16 +268,20 @@ public sealed class PlatformEntitlementClientTests
 
         public HttpStatusCode? Failure { get; set; }
 
+        public string PlanCode { get; set; } = "free";
+
         public string[] Modules { get; set; } = ["crm", "commerce"];
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        public Func<CancellationToken, Task>? BeforeFirstResponse { get; init; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
             Tokens.Add(request.Headers.Authorization?.Parameter);
             Assert.Equal("Bearer", request.Headers.Authorization?.Scheme);
             if (Failure is { } failure)
             {
-                return Task.FromResult(new HttpResponseMessage(failure));
+                return new HttpResponseMessage(failure);
             }
 
             var content = request.RequestUri!.AbsolutePath == "/api/plans"
@@ -188,9 +289,15 @@ public sealed class PlatformEntitlementClientTests
                 : JsonContent.Create(new
                 {
                     slug = Assert.Single(request.Headers.GetValues("X-Tenant-Id")),
-                    plan = new { code = "free", modules = Modules },
+                    plan = new { code = PlanCode, modules = Modules },
                 });
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+            if (Calls == 1 && BeforeFirstResponse is not null)
+            {
+                await BeforeFirstResponse(cancellationToken);
+            }
+
+            return response;
         }
     }
 

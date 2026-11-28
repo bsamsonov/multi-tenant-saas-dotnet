@@ -14,6 +14,11 @@ internal sealed class ModuleAuthorizationResultHandler : IAuthorizationMiddlewar
             && result.AuthorizationFailure?.FailureReasons.Any(r => r.Handler is ModuleEntitlementHandler) == true
             && context.Items[typeof(ModuleDenial)] is ModuleDenial denial)
         {
+            if (denial.MissingMembership)
+            {
+                return TypedResults.Problem(statusCode: StatusCodes.Status403Forbidden).ExecuteAsync(context);
+            }
+
             return TypedResults.Problem(
                 statusCode: denial.StatusCode,
                 type: denial.Unavailable ? null : "https://onebiz.dev/problems/module-not-in-plan",

@@ -38,6 +38,11 @@ internal sealed partial class TokenRefresher(
         }
 
         context.Properties.UpdateTokenValue("access_token", tokens.AccessToken);
+        if (TenantSelection.Get(context.Properties) is { } tenant && !TenantClaims.HasMembership(tokens.AccessToken, tenant))
+        {
+            TenantSelection.Clear(context.Properties);
+        }
+
         if (tokens.RefreshToken is not null)
         {
             context.Properties.UpdateTokenValue("refresh_token", tokens.RefreshToken);

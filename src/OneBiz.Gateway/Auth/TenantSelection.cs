@@ -11,4 +11,6 @@ internal static class TenantSelection
         properties.Items.TryGetValue(Key, out var tenant) ? tenant : null;
 
     public static void Set(AuthenticationProperties properties, string tenant) => properties.Items[Key] = tenant;
+
+    public static void Clear(AuthenticationProperties properties) => properties.Items.Remove(Key);
 }

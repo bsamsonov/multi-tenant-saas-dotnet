@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Options;
 
@@ -9,14 +10,26 @@ namespace OneBiz.Gateway.Entitlements;
 /// Caches only successful Platform responses. Factories throw on HTTP or JSON failures, so an outage cannot grant access.
 /// Cache wire types use concrete arrays; the authorization model's IReadOnlySet need not be deserialized by Redis L2.
 /// </summary>
-internal sealed class PlatformEntitlementClient(HttpClient http, HybridCache cache, IOptions<EntitlementOptions> options)
+internal sealed class PlatformEntitlementClient(
+    HttpClient http, HybridCache cache, IDistributedCache generations, IOptions<EntitlementOptions> options)
     : IEntitlementSource
 {
-    public static string CacheKey(string tenant) => $"entitlements:{tenant}";
+    public static async ValueTask InvalidateAsync(
+        string tenant, HybridCache cache, IDistributedCache generations, CancellationToken cancellationToken)
+    {
+        var generationKey = GenerationKey(tenant);
+        var previous = await generations.GetStringAsync(generationKey, cancellationToken);
+        // Keep the shared generation for the lifetime of the cache. Phase 3 uses the version from subscription.changed.
+        await generations.SetStringAsync(generationKey, Guid.NewGuid().ToString("N"), cancellationToken);
+        await cache.RemoveAsync(CacheKey(tenant, previous), cancellationToken);
+    }
 
     public async ValueTask<TenantEntitlements> GetAsync(string tenant, string accessToken, CancellationToken cancellationToken)
     {
-        var snapshot = await cache.GetOrCreateAsync(CacheKey(tenant), async ct =>
+        // Read the shared generation directly. An in-flight factory can only populate its old key,
+        // and later requests on any gateway use the new key and its own factory.
+        var generation = await generations.GetStringAsync(GenerationKey(tenant), cancellationToken);
+        var snapshot = await cache.GetOrCreateAsync(CacheKey(tenant, generation), async ct =>
         {
             using var request = CreateRequest("/api/tenant", accessToken);
             request.Headers.Add("X-Tenant-Id", tenant);
@@ -63,6 +76,10 @@ internal sealed class PlatformEntitlementClient(HttpClient http, HybridCache cac
     {
         Headers = { Authorization = new AuthenticationHeaderValue("Bearer", accessToken) },
     };
+
+    private static string GenerationKey(string tenant) => $"entitlements-gen:{tenant}";
+
+    private static string CacheKey(string tenant, string? generation) => $"entitlements:{generation ?? "0"}:{tenant}";
 
     internal sealed record TenantSnapshot(string Slug, PlanSnapshot? Plan);
 

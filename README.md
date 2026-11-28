@@ -136,6 +136,7 @@ Schema changes: `dotnet tool restore`, then
 2. Login is OIDC Authorization Code + PKCE (and PAR) against Keycloak. Tokens never reach the browser:
    the session (claims, tokens, selected tenant) is stored in Redis, encrypted with ASP.NET Core Data Protection.
 3. Close to expiry the gateway refreshes the access token with the refresh token on the next request.
+   If the refreshed token no longer lists the selected tenant, the gateway clears the selection.
 4. `/api/platform/**` is proxied by YARP. The gateway drops the browser's `Cookie`, `Authorization` and
    `X-Tenant-Id`, then adds `Authorization: Bearer <access token>` and `X-Tenant-Id: <selected tenant>`.
 5. The platform validates the JWT (issuer, audience `onebiz-platform`, signature) and accepts `X-Tenant-Id`
@@ -150,10 +151,12 @@ Schema changes: `dotnet tool restore`, then
 
 ### Plans and module access
 
-The gateway checks named authorization policies on `/apps/{module}/**` placeholder routes;
-`storefront` requires the `website` entitlement. A module outside the current plan returns
+The gateway checks named authorization policies on `/apps/{module}/**` placeholder routes.
+`storefront` requires the `website` entitlement. The current access token must list the selected tenant,
+otherwise the gateway returns a plain `403` problem. A module outside the current plan returns
 `403 application/problem+json` with the current plan, the first eligible upgrade and its API URL.
-Platform lookup failures deny access (`503` when unavailable).
+If the plan catalog is unavailable, the response has `upgradeTo: null`. An unavailable tenant entitlement
+lookup returns `503`.
 
 Tenant admins can call Platform `POST /api/subscription` with `{ "planCode": "growth" }`
 (through the BFF: `POST /api/platform/subscription`, with `X-CSRF: 1`). Changes preserve subscription
@@ -162,8 +165,9 @@ the `tenant-admin` role, shared across her organizations for this POC.
 
 HybridCache keeps entitlements in Redis for five minutes and locally for 30 seconds; the plan catalog
 is cached for ten minutes. Override these defaults in `Entitlements` (`Expiration`, `LocalExpiration`,
-`PlanExpiration`). Successful proxied plan changes invalidate the selected tenant immediately on this
-gateway; other gateways' local copies expire within 30 seconds. Phase 3 adds `subscription.changed` events.
+`PlanExpiration`). Successful proxied plan changes advance the shared cache generation for the selected
+tenant. Subsequent lookups on any gateway use the new generation. Phase 3 adds versioned
+`subscription.changed` events.
 
 ### Rate limits
 

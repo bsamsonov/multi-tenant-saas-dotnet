@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Authorization;
 using OneBiz.Gateway.Auth;
 using Polly.CircuitBreaker;
 using Polly.Timeout;
+using StackExchange.Redis;
 
 namespace OneBiz.Gateway.Entitlements;
 
@@ -25,58 +26,56 @@ internal sealed class ModuleEntitlementHandler(IEntitlementSource source)
         var auth = await http.AuthenticateAsync();
         var tenant = auth.Properties is null ? null : TenantSelection.Get(auth.Properties);
         var accessToken = auth.Properties?.GetTokenValue("access_token");
-        if (!auth.Succeeded || string.IsNullOrWhiteSpace(tenant) || string.IsNullOrWhiteSpace(accessToken))
+        if (!auth.Succeeded || string.IsNullOrWhiteSpace(tenant) || string.IsNullOrWhiteSpace(accessToken)
+            || !TenantClaims.HasMembership(accessToken, tenant))
         {
-            Deny(new ModuleDenial(requirement.Module, null, null));
+            Deny(new ModuleDenial(requirement.Module, null, null, MissingMembership: true));
             return;
         }
 
+        TenantEntitlements entitlements;
         try
         {
-            var entitlements = await source.GetAsync(tenant, accessToken, http.RequestAborted);
-            if (entitlements.Tenant == tenant && EntitlementRules.HasModule(entitlements, requirement.Module))
-            {
-                context.Succeed(requirement);
-                return;
-            }
+            entitlements = await source.GetAsync(tenant, accessToken, http.RequestAborted);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or TimeoutRejectedException
+            or BrokenCircuitException or RedisException
+            || (exception is OperationCanceledException && !http.RequestAborted.IsCancellationRequested))
+        {
+            var status = exception is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden }
+                ? StatusCodes.Status403Forbidden : StatusCodes.Status503ServiceUnavailable;
+            Deny(new ModuleDenial(requirement.Module, null, null, status, Unavailable: true));
+            return;
+        }
 
+        if (entitlements.Tenant == tenant && EntitlementRules.HasModule(entitlements, requirement.Module))
+        {
+            context.Succeed(requirement);
+            return;
+        }
+
+        string? upgradeTo = null;
+        try
+        {
             var plans = await source.GetPlansAsync(accessToken, http.RequestAborted);
-            Deny(new ModuleDenial(requirement.Module, entitlements.PlanCode,
-                EntitlementRules.UpgradeTo(plans, requirement.Module)));
+            upgradeTo = EntitlementRules.UpgradeTo(plans, requirement.Module);
         }
-        catch (HttpRequestException exception)
+        catch (Exception exception) when (exception is not OperationCanceledException || !http.RequestAborted.IsCancellationRequested)
         {
-            DenyUnavailable(exception.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
-                ? StatusCodes.Status403Forbidden : StatusCodes.Status503ServiceUnavailable);
+            // The catalog only supplies upgrade advice. The plan already determines the denial.
         }
-        catch (JsonException)
-        {
-            DenyUnavailable(StatusCodes.Status503ServiceUnavailable);
-        }
-        catch (TimeoutRejectedException)
-        {
-            DenyUnavailable(StatusCodes.Status503ServiceUnavailable);
-        }
-        catch (BrokenCircuitException)
-        {
-            DenyUnavailable(StatusCodes.Status503ServiceUnavailable);
-        }
-        catch (OperationCanceledException) when (!http.RequestAborted.IsCancellationRequested)
-        {
-            DenyUnavailable(StatusCodes.Status503ServiceUnavailable);
-        }
+
+        Deny(new ModuleDenial(requirement.Module, entitlements.PlanCode, upgradeTo));
 
         void Deny(ModuleDenial denial)
         {
             http.Items[typeof(ModuleDenial)] = denial;
             context.Fail(new AuthorizationFailureReason(this, "Module entitlement denied."));
         }
-
-        void DenyUnavailable(int status) => Deny(new ModuleDenial(requirement.Module, null, null, status, true));
     }
 }
 
 /// <summary>Keeps the denial details within this request; no failed lookup is written to the shared cache.</summary>
 internal sealed record ModuleDenial(
     string Module, string? CurrentPlan, string? UpgradeTo,
-    int StatusCode = StatusCodes.Status403Forbidden, bool Unavailable = false);
+    int StatusCode = StatusCodes.Status403Forbidden, bool Unavailable = false, bool MissingMembership = false);

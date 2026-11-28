@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Hybrid;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Entitlements;
@@ -78,10 +79,10 @@ internal static class PlatformProxy
         var auth = await http.AuthenticateAsync();
         if (auth.Properties is not null && TenantSelection.Get(auth.Properties) is { } tenant)
         {
-            // Other gateway instances retain L1 copies for up to 30 s. Phase 3 replaces this
-            // with a subscription.changed event so every node invalidates immediately.
-            await http.RequestServices.GetRequiredService<HybridCache>()
-                .RemoveAsync(PlatformEntitlementClient.CacheKey(tenant), http.RequestAborted);
+            // Platform already committed the change, so invalidation must finish even if the browser disconnects.
+            await PlatformEntitlementClient.InvalidateAsync(tenant,
+                http.RequestServices.GetRequiredService<HybridCache>(),
+                http.RequestServices.GetRequiredService<IDistributedCache>(), CancellationToken.None);
         }
     }
 
