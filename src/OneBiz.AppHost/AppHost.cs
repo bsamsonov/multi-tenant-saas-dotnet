@@ -48,11 +48,45 @@ var keycloakUrl = keycloak.GetEndpoint("http");
 
 var mailpit = builder.AddMailPit("mailpit");
 
+// Commerce: one Medusa container and one database per tenant (silo model), all built from apps/medusa.
+// The service name doubles as the store URL the platform records (http://medusa-<tenant>, resolved by
+// service discovery), so only the gateway and the migration service need references to the stores.
+var medusaJwtSecret = Secret("medusa-jwt-secret");
+var medusaCookieSecret = Secret("medusa-cookie-secret");
+(string Tenant, string Name)[] storeTenants = [("bakery-a", "Bakery A"), ("bakery-b", "Bakery B")];
+var stores = storeTenants.Select(t =>
+{
+    var service = $"medusa-{t.Tenant}";
+    var database = postgres.AddDatabase($"{service}-db", databaseName: $"medusa_{t.Tenant.Replace('-', '_')}");
+    var adminPassword = Secret($"{service}-admin-password");
+    var adminEmail = $"admin@{t.Tenant}.onebiz.test";
+    var store = builder.AddDockerfile(service, "../../apps/medusa")
+        .WithHttpEndpoint(targetPort: 9000, name: "http")
+        .WithHttpHealthCheck("/health")
+        .WithEnvironment("DATABASE_URL", database.Resource.UriExpression)
+        .WithEnvironment("JWT_SECRET", medusaJwtSecret)
+        .WithEnvironment("COOKIE_SECRET", medusaCookieSecret)
+        .WithEnvironment("ONEBIZ_TENANT_NAME", t.Name)
+        .WithEnvironment("MEDUSA_ADMIN_EMAIL", adminEmail)
+        .WithEnvironment("MEDUSA_ADMIN_PASSWORD", adminPassword)
+        .WaitFor(database);
+    return (t.Tenant, Service: service, Store: store, AdminEmail: adminEmail, AdminPassword: adminPassword);
+}).ToArray();
+
 // Services
 // Applies EF Core migrations and exits; the platform starts only after it completed successfully.
 var migrations = builder.AddDotnetProject("migrations", "../OneBiz.MigrationService/OneBiz.MigrationService.csproj")
     .WithReference(platformDb).WaitFor(platformDb)
     .WithEnvironment("PlatformDb__AppRolePassword", platformDbAppPassword);
+// The migration service registers every store in the control plane once the store has seeded itself.
+foreach (var s in stores)
+{
+    migrations
+        .WithReference(s.Store.GetEndpoint("http")).WaitFor(s.Store)
+        .WithEnvironment($"Commerce__Stores__{s.Tenant}__Url", $"http://{s.Service}")
+        .WithEnvironment($"Commerce__Stores__{s.Tenant}__AdminEmail", s.AdminEmail)
+        .WithEnvironment($"Commerce__Stores__{s.Tenant}__AdminPassword", s.AdminPassword);
+}
 
 var platform = builder.AddDotnetProject("platform", "../OneBiz.Platform/OneBiz.Platform.csproj",
         options => options.LaunchProfileName = "https")
@@ -75,6 +109,10 @@ var gateway = builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gate
     .WithReference(keycloak).WaitFor(keycloak)
     .WithEnvironment("Oidc__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
     .WithEnvironment("Oidc__ClientSecret", gatewayClientSecret);
+foreach (var s in stores)
+{
+    gateway.WithReference(s.Store.GetEndpoint("http"));
+}
 
 // Placeholders in the realm JSON (${ONEBIZ_...}) are resolved by Keycloak at import time.
 // Two gateway URLs: the browser one (localhost) for redirects, and the container-network one
@@ -87,3 +125,6 @@ keycloak
     .WithEnvironment("ONEBIZ_GATEWAY_BACKCHANNEL_URL", gateway.GetEndpoint("http"));
 
 builder.Build().Run();
+
+IResourceBuilder<ParameterResource> Secret(string name) => builder.AddParameter(
+    name, new GenerateParameterDefault { MinLength = 32, Special = false }, secret: true, persist: true);
