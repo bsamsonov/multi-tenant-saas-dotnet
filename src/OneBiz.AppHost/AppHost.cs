@@ -32,9 +32,13 @@ var keycloakUrl = keycloak.GetEndpoint("http");
 var mailpit = builder.AddMailPit("mailpit");
 
 // Services
+// Applies EF Core migrations and exits; the platform starts only after it completed successfully.
+var migrations = builder.AddDotnetProject("migrations", "../OneBiz.MigrationService/OneBiz.MigrationService.csproj")
+    .WithReference(platformDb).WaitFor(platformDb);
+
 var platform = builder.AddDotnetProject("platform", "../OneBiz.Platform/OneBiz.Platform.csproj",
         options => options.LaunchProfileName = "https")
-    .WithReference(platformDb).WaitFor(platformDb)
+    .WithReference(platformDb).WaitForCompletion(migrations)
     .WithReference(redis).WaitFor(redis)
     .WithReference(rabbitmq).WaitFor(rabbitmq)
     .WithReference(keycloak).WaitFor(keycloak)

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+  <!-- Runs EF Core migrations (and development seed data) once, then exits. Platform starts after it completes. -->
+
+  <ItemGroup>
+    <ProjectReference Include="..\OneBiz.ServiceDefaults\OneBiz.ServiceDefaults.csproj" />
+    <ProjectReference Include="..\OneBiz.Platform.Data\OneBiz.Platform.Data.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+  </ItemGroup>
+
+</Project>
