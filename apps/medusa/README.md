@@ -11,6 +11,8 @@ The commerce module of OneBiz. Every tenant gets its own instance of this app an
 | `ONEBIZ_TENANT_SLUG` | tenant slug attached to outgoing commerce events |
 | `RABBITMQ_URL` | AMQP connection URI used to publish events to `onebiz.events` |
 | `MEDUSA_ADMIN_EMAIL`, `MEDUSA_ADMIN_PASSWORD` | the store admin, created on first start |
+| `ONEBIZ_SSO_SECRET` | shared secret of the gateway's single sign-on call (see below); without it the endpoint answers 503 |
+| `MEDUSA_BACKEND_URL` | public API URL of the admin SPA (the gateway, e.g. `https://localhost:7008/apps/commerce`); a build argument of the image, baked in at `medusa build` |
 
 On start the container runs `medusa db:migrate`, then `src/scripts/seed-tenant.ts` (idempotent: admin user, EUR
 region, stock location, courier shipping, sales channel, three bakery products, and a publishable key titled
@@ -30,4 +32,16 @@ reconciliation job against the Admin API).
 The AppHost builds the image from this folder and starts one container per tenant. Browsers do not call it
 directly: the gateway forwards `/apps/commerce/store/**` to the tenant's store and adds the publishable key.
 
-Local build: `npm ci && JWT_SECRET=x COOKIE_SECRET=x npx medusa build`.
+## Admin and single sign-on
+
+The admin SPA is served at `/apps/commerce/app` (`admin.path` in `medusa-config.ts`), so the gateway forwards the
+same path and asset URLs work unchanged. The SPA calls the API at `MEDUSA_BACKEND_URL`, which is the gateway.
+Nobody logs in to Medusa itself: for a tenant admin the gateway asks `POST /onebiz/sso/token`
+(`src/api/onebiz/sso/token/route.ts`) for a 15-minute admin JWT and adds it to the proxied `/admin/**` calls.
+The endpoint requires the `x-onebiz-sso-secret` header (`ONEBIZ_SSO_SECRET`), takes
+`{ subject, email, email_verified, first_name?, last_name? }`, creates the Medusa user just in time (or links the
+existing user with the same email) and returns `{ token, expires_in, user_id }`. The seeded emailpass admin stays,
+because the migration service logs in with it. Medusa has no roles in the MIT edition, so every user created this way
+is a full store admin; the gateway lets only `tenant-admin` through.
+
+Local build: `npm ci && JWT_SECRET=x COOKIE_SECRET=x MEDUSA_BACKEND_URL=https://localhost:7008/apps/commerce npx medusa build`.

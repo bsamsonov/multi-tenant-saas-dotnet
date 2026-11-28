@@ -21,8 +21,10 @@ module.exports = defineConfig({
     },
   },
   admin: {
-    // Single sign-on into the admin comes in a later step; until then it is reachable only on the container port.
     disable: process.env.DISABLE_MEDUSA_ADMIN === "true",
+    // The public path behind the gateway: the SPA is served and referenced (assets) under the same path, unchanged.
+    path: "/apps/commerce/app",
+    // Absolute public URL of the API as the browser sees it (the gateway); baked into the SPA at build time.
     backendUrl: process.env.MEDUSA_BACKEND_URL,
   },
 })

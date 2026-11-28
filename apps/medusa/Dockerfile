@@ -4,8 +4,10 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
+# The admin SPA bakes the public backend URL (the gateway origin) at build time: one image per gateway origin.
+ARG MEDUSA_BACKEND_URL=https://localhost:7008/apps/commerce
 # The build loads medusa-config.ts, which requires the secrets; real values are set only at run time.
-RUN JWT_SECRET=build COOKIE_SECRET=build npx medusa build
+RUN JWT_SECRET=build COOKIE_SECRET=build MEDUSA_BACKEND_URL="$MEDUSA_BACKEND_URL" npx medusa build
 
 FROM node:22.22-bookworm-slim
 ENV NODE_ENV=production
