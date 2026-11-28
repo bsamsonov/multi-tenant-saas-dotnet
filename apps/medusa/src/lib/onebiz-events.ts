@@ -10,6 +10,7 @@ export const ONEBIZ_EVENTS_EXCHANGE = "onebiz.events"
 export const EVENT_ID_NAMESPACE = "5b0e7a3c-2f4d-4c1e-9a6b-8d3f1e2c4b70"
 
 const CONFIRM_TIMEOUT_MS = 5_000
+const CLOSE_TIMEOUT_MS = 2_000
 const NAMESPACE_BYTES = Buffer.from(EVENT_ID_NAMESPACE.replace(/-/g, ""), "hex")
 const DECIMAL_PATTERN = /^-?\d+(?:\.\d+)?$/
 
@@ -176,7 +177,15 @@ async function getChannel(): Promise<PublisherChannel> {
         }
         recycled = true
         reset()
-        void Promise.allSettled([channel.close(), connection.close()])
+        // amqplib waits for ConnectionCloseOk indefinitely, so destroy the socket if a stalled broker never answers.
+        const closing = Promise.allSettled([channel.close(), connection.close()])
+        const forceClose = setTimeout(() => {
+          const transport = (connection as unknown as { connection?: { stream?: { destroy?: () => void } } })
+            .connection?.stream
+          transport?.destroy?.()
+        }, CLOSE_TIMEOUT_MS)
+        forceClose.unref()
+        void closing.finally(() => clearTimeout(forceClose))
       }
       return { channel, pending: inFlight, recycle }
     } catch (error) {

@@ -15,7 +15,7 @@ export default async function paymentCapturedHandler({
 
   const { data: payments } = await query.graph({
     entity: "payment",
-    fields: ["id", "amount", "currency_code", "captured_at", "captures.amount", "payment_collection.order.id"],
+    fields: ["id", "amount", "currency_code", "captured_at", "payment_collection.order.id"],
     filters: { id: data.id },
   })
 
