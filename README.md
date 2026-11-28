@@ -195,6 +195,10 @@ The gateway caches the token in memory for up to ten minutes and adds it as `Aut
 access. The SPA cannot send `X-CSRF`, so unsafe admin calls need a same-origin `Origin` (or
 `Sec-Fetch-Site: same-origin`) instead. The SPA's `DELETE /apps/commerce/auth/session` returns `204`; other Medusa
 `/auth` calls are not proxied. The admin build bakes the gateway URL (`https://localhost:7008/apps/commerce`).
+Each loaded dashboard is bound to its tenant (`X-OneBiz-Admin-Tenant`, set by a script the gateway adds to the HTML):
+after switching tenants, an older tab gets `409` until reloaded. Creating API keys and invites in the Medusa admin is
+refused (`403`), because they would outlive the OneBiz session. Product images uploaded in the admin are served through
+`/apps/commerce/static/**` and kept in a per-store volume.
 
 ### Plans and module access
 

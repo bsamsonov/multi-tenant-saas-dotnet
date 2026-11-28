@@ -42,14 +42,41 @@ provisioning on each Medusa store.
     static asset requests.
   - `/apps/commerce/admin/{**rest}` forwards to `/admin/{rest}` under `TenantPlanRateLimiterPolicy`
     ([ADR-004](0004-entitlements-and-rate-limits-at-the-gateway.md)), injecting `Authorization: Bearer <medusa-jwt>`.
-- Both routes reject dot segments, backslashes, and deeply nested percent-encoding (`CommerceProxy.HasUnsafePathSegment`,
+  - `GET` and `HEAD` on `/apps/commerce/static/{**rest}` forward to `/static/{rest}` of the selected tenant's store under
+    the `module:commerce` policy only (storefront images are public content: no admin role, no bearer, no rate limit).
+    Product images uploaded in the admin are stored by the store's local file provider; `medusa-config.ts` makes their
+    public URL `${MEDUSA_BACKEND_URL}/static/...` (through the gateway, not the container's own port), and `OneBiz.AppHost`
+    mounts a named volume per store (`medusa-<tenant>-static`) on the upload directory so images survive container
+    recreation.
+- All three routes reject dot segments, backslashes, and deeply nested percent-encoding (`CommerceProxy.HasUnsafePathSegment`,
   `400`) and verify the resolved destination path prefix. `CommerceStoreTransformer` clears `Host`, strips browser
   `Cookie`, `Authorization`, `X-CSRF`, `X-Tenant-Id`, `x-publishable-api-key`, and `x-onebiz-sso-secret`, and strips
   `Set-Cookie` from store responses so Medusa cookies (such as `connect.sid`) never reach the gateway origin.
 
+**Tenant-bound dashboard and refused credential endpoints**
+
+- The selected tenant lives in the session, so a dashboard opened for one tenant would keep working against another
+  after the user switches tenants in a second tab. The gateway therefore binds each loaded dashboard to its tenant:
+  HTML pages forwarded under `/apps/commerce/app/**` are rewritten (`CommerceAdminTenantBinding`) with an inline script
+  that wraps `window.fetch` so same-origin calls to `/apps/commerce/admin/` and `/apps/commerce/auth/` carry
+  `X-OneBiz-Admin-Tenant: <tenant>`. The rewritten page is `Cache-Control: no-store`; to be able to rewrite it the
+  gateway does not forward `Accept-Encoding` on this route (assets travel uncompressed to the store on the dev network).
+  Medusa 2.23.1 sets only `Content-Security-Policy: frame-ancestors 'self'`, which does not restrict inline scripts.
+- `/apps/commerce/admin/**` requires that header to equal the session's selected tenant; a missing or different value
+  returns `409 application/problem+json` (`The selected tenant changed; reload the commerce admin`, extension `tenant` =
+  current selection). The check runs after the authorization policies, so anonymous callers still get `401` and members
+  without `tenant-admin` still get `403`. The header is stripped before forwarding. It is a consistency check, not a
+  credential.
+- Secret API keys and invites created in the Medusa admin would work directly against the store and outlive the OneBiz
+  session. The gateway refuses unsafe methods (everything except `GET`, `HEAD`, `OPTIONS`) on `/admin/api-keys[/**]` and
+  `/admin/invites[/**]` with `403 application/problem+json` (`Managed by OneBiz`), checked on the upstream path after
+  normalisation (per segment, case-insensitive, after percent-decoding); reads stay allowed.
+
 **Server-to-server token exchange and caching**
 
-- `MedusaAdminTokenSource` (`src/OneBiz.Gateway/Commerce/CommerceAdminTokenSource.cs`, 5-second HTTP timeout) reads the
+- `MedusaAdminTokenSource` (`src/OneBiz.Gateway/Commerce/CommerceAdminTokenSource.cs`, a singleton using the named
+  `commerce-sso` client with a 5-second timeout and without the default resilience handler: its circuit breaker would be
+  shared by all tenants' stores and it would retry the non-idempotent `POST`) reads the
   user's OIDC identity (`sub`, `email`, `email_verified`, optional `given_name`/`family_name`, from the OIDC principal
   with fallback to the access token; a session missing `sub` or `email` fails with `403`) and posts it with the
   `x-onebiz-sso-secret` header to `POST /onebiz/sso/token` on the resolved store endpoint:
@@ -72,7 +99,7 @@ provisioning on each Medusa store.
   `503`; any upstream error, invalid payload, or transport/timeout failure returns `502` without leaking upstream
   details.
 - Issued tokens are cached in local `IMemoryCache` under `commerce-admin-token:<tenant>:<subject>` for
-  `min(expires_in - 60 s, 10 min)` (uncached if `expires_in <= 60 s`). Sixteen striped `SemaphoreSlim` locks coalesce
+  `min(expires_in - 60 s, 10 min)` (uncached if `expires_in <= 60 s`). Sixteen striped `SemaphoreSlim` locks, shared because the source is a singleton, coalesce
   parallel SPA requests on cold load into a single upstream SSO call per user.
 - The Medusa token never reaches the browser and is never written to Redis. Ending the OneBiz session cuts admin
   access immediately because the BFF session is the only way through the proxy. If a store answers `401` to a forwarded
@@ -94,8 +121,11 @@ provisioning on each Medusa store.
      `app_metadata.user_id` to that user and refresh the name—needed because Keycloak re-imports the demo realm on
      every dev start, changing subjects for the same person.
   3. If no user exists for that email, create one via `createUserAccountWorkflow` linked to the auth identity.
-  4. Parallel first requests for the same subject race on the unique provider identity; a failing loser re-queries by
-     provider identity and returns the winner's user.
+  4. Parallel first requests for the same subject in one process share a single resolution (a per-subject in-flight
+     map); across processes they race on the unique provider identity, and a failing loser re-queries by provider
+     identity (up to five times, 100 ms apart) until the winner's user appears.
+  5. If the linked user no longer exists (deleted in the admin), the stale auth identity is deleted and the subject is
+     resolved again as a new one (linked by verified email or created) instead of failing for ever.
 - The route signs a 15-minute (`900` s) JWT with `generateJwtToken` using the store's `projectConfig.http.jwtSecret`
   and the same payload shape Medusa signs for its own logins (`actor_id`, `actor_type: "user"`, `auth_identity_id`,
   `app_metadata: { user_id }`, `user_metadata: {}`). Medusa's standard
@@ -105,7 +135,8 @@ provisioning on each Medusa store.
 **Admin SPA hosting and build-time origin**
 
 - `apps/medusa/medusa-config.ts` sets `admin.path = "/apps/commerce/app"`—the exact public path served by the
-  gateway—so asset URLs and client-side routes work behind the proxy without HTML rewriting.
+  gateway—so asset URLs and client-side routes work behind the proxy without rewriting them (only the tenant binding script is
+  added to HTML pages, see above).
 - `admin.backendUrl` comes from `MEDUSA_BACKEND_URL`, an absolute URL baked into the SPA bundle at `medusa build`
   (`apps/medusa/Dockerfile` defaults to `https://localhost:7008/apps/commerce`, passed as a build arg by
   `OneBiz.AppHost` to match the gateway's `https` launch profile). All tenants behind one gateway origin share a single
@@ -150,8 +181,14 @@ provisioning on each Medusa store.
 - **No Medusa user deprovisioning.** Users removed from a tenant or demoted from `tenant-admin` remain in Medusa's
   database; the records are stale but unusable without gateway access.
 - **Shared-secret trust boundary.** Each store trusts any caller presenting its `ONEBIZ_SSO_SECRET` to mint admin
-  tokens. In local development the store container port is published on localhost; production deployments must isolate
-  store endpoints from untrusted networks.
+  tokens. In local development the store container port is still published on localhost: direct access with the shared
+  secret, or with a credential that already exists in the store, bypasses the gateway and its checks. Production
+  deployments keep stores on a private network.
+- **Credentials are managed outside the Medusa admin.** Tenant admins cannot create API keys or invites there (`403`),
+  so no credential outlives the OneBiz session; the cost is that these features of the Medusa admin are unavailable.
+- **A dashboard belongs to one tenant.** After switching tenants, an older tab fails with `409` until it is reloaded.
+  Admin pages and assets pass through the gateway uncompressed, and a page without a `<head>` or `<script` tag would
+  load unbound and be refused.
 - **Seed admin credentials remain.** The per-store emailpass admin (`MEDUSA_ADMIN_EMAIL` / `MEDUSA_ADMIN_PASSWORD`)
   stays active for `OneBiz.MigrationService` store registration ([ADR-007](0007-commerce-store-per-tenant.md)).
 - **One admin build per gateway origin.** Because `MEDUSA_BACKEND_URL` is baked into the SPA at `medusa build`,
