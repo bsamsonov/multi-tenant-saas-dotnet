@@ -78,6 +78,38 @@ public sealed class IsolationDatabase : IAsyncLifetime
                 PlacedAt = now,
                 UpdatedAt = now,
             });
+        var period = new DateOnly(now.UtcDateTime.Year, now.UtcDateTime.Month, 1);
+        db.CommissionEntries.AddRange(
+            new CommissionEntry
+            {
+                TenantId = TenantA,
+                SourceEventId = Guid.CreateVersion7(),
+                PaymentId = "pay_iso_a",
+                OrderId = "ord_iso_a",
+                CurrencyCode = "eur",
+                CapturedAmount = 12.50m,
+                PlanCode = PlanCatalog.Free,
+                RatePercent = 1.00m,
+                CommissionAmount = 0.13m,
+                Period = period,
+                CapturedAt = now,
+                RecordedAt = now,
+            },
+            new CommissionEntry
+            {
+                TenantId = TenantB,
+                SourceEventId = Guid.CreateVersion7(),
+                PaymentId = "pay_iso_b",
+                OrderId = "ord_iso_b",
+                CurrencyCode = "eur",
+                CapturedAmount = 20.00m,
+                PlanCode = PlanCatalog.Growth,
+                RatePercent = 0.50m,
+                CommissionAmount = 0.10m,
+                Period = period,
+                CapturedAt = now,
+                RecordedAt = now,
+            });
         await db.SaveChangesAsync();
     }
 

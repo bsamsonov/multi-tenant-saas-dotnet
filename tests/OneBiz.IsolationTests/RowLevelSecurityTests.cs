@@ -234,6 +234,49 @@ public sealed class RowLevelSecurityTests(IsolationDatabase database) : IClassFi
     }
 
     [Fact]
+    public async Task CommissionEntriesAreIsolatedByTenantAndCrossTenantInsertsAreRejected()
+    {
+        await using (var withoutTenant = await database.OpenAppConnectionAsync(tenant: null))
+        {
+            Assert.Equal(0L, await CountAsync(withoutTenant, "SELECT count(*) FROM commission_entries"));
+        }
+
+        await using (var tenantA = await database.OpenAppConnectionAsync(database.TenantA))
+        {
+            Assert.Equal(1L, await CountAsync(tenantA, "SELECT count(*) FROM commission_entries"));
+            Assert.Equal(0L, await CountAsync(tenantA, $"SELECT count(*) FROM commission_entries WHERE tenant_id = '{database.TenantB}'"));
+
+            var insertOther = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(tenantA,
+                $"""
+                INSERT INTO commission_entries
+                    (id, tenant_id, source_event_id, payment_id, order_id, currency_code,
+                     captured_amount, plan_code, rate_percent, commission_amount, period, captured_at, recorded_at)
+                VALUES
+                    ('{Guid.CreateVersion7()}', '{database.TenantB}', '{Guid.CreateVersion7()}',
+                     'pay_forged', 'ord_forged', 'eur', 10.00, 'free', 1.00, 0.10, DATE '2026-11-01', now(), now())
+                """));
+            Assert.Equal(InsufficientPrivilege, insertOther.SqlState);
+        }
+
+        await using var db = database.CreateAppContext(database.TenantB);
+        var visibleTenants = await db.CommissionEntries.IgnoreQueryFilters().Select(e => e.TenantId).ToListAsync(Ct);
+        Assert.Equal([database.TenantB], visibleTenants);
+    }
+
+    /// <summary>The commission ledger is append-only for onebiz_app; corrections are new entries.</summary>
+    [Theory]
+    [InlineData("UPDATE commission_entries SET commission_amount = 0")]
+    [InlineData("DELETE FROM commission_entries")]
+    public async Task ApplicationRoleCannotUpdateOrDeleteCommissionEntries(string sql)
+    {
+        await using var connection = await database.OpenAppConnectionAsync(database.TenantA);
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connection, sql));
+
+        Assert.Equal(InsufficientPrivilege, error.SqlState);
+    }
+
+    [Fact]
     public async Task ApplicationRoleCanProvisionATenantThroughTheFunction()
     {
         var tenantId = Guid.CreateVersion7();
