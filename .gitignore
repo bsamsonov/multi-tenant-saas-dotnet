@@ -26,3 +26,8 @@ appsettings.*.local.json
 # Misc
 *.log
 .DS_Store
+
+# Orchard Core tenant settings, data protection keys and media (local state)
+src/OneBiz.Website/App_Data/
+# Copied from the OrchardCore.Translations package on every build
+src/OneBiz.Website/Localization/

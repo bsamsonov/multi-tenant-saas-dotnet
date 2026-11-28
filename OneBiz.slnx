@@ -7,6 +7,7 @@
     <Project Path="src/OneBiz.Platform.Data/OneBiz.Platform.Data.csproj" />
     <Project Path="src/OneBiz.Platform/OneBiz.Platform.csproj" />
     <Project Path="src/OneBiz.ServiceDefaults/OneBiz.ServiceDefaults.csproj" />
+    <Project Path="src/OneBiz.Website/OneBiz.Website.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/OneBiz.Gateway.Tests/OneBiz.Gateway.Tests.csproj" />

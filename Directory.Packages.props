@@ -37,6 +37,17 @@
     <PackageVersion Include="Microsoft.Extensions.Caching.Hybrid" Version="10.10.0" />
   </ItemGroup>
 
+  <!-- Website: Orchard Core CMS (BSD-3) -->
+  <ItemGroup>
+    <PackageVersion Include="OrchardCore.Application.Cms.Targets" Version="3.0.1" />
+    <!-- Transitive pins for OneBiz.Website (CentralPackageTransitivePinningEnabled there): Orchard Core 3.0.1
+         references versions with published advisories. Patched releases on the same major line. -->
+    <PackageVersion Include="HtmlSanitizer" Version="9.1.982" />
+    <PackageVersion Include="MySqlConnector" Version="2.6.2" />
+    <PackageVersion Include="SixLabors.ImageSharp" Version="3.2.1" />
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
+  </ItemGroup>
+
   <!-- Data: EF Core + PostgreSQL -->
   <ItemGroup>
     <PackageVersion Include="Aspire.Npgsql.EntityFrameworkCore.PostgreSQL" Version="13.6.5" />
