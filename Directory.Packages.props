@@ -13,6 +13,7 @@
     <PackageVersion Include="Aspire.Hosting.RabbitMQ" Version="17.0.0" />
     <PackageVersion Include="Aspire.Hosting.Keycloak" Version="17.0.0-preview.1.26567.5" />
     <PackageVersion Include="CommunityToolkit.Aspire.Hosting.MailPit" Version="17.0.0" />
+    <PackageVersion Include="MailKit" Version="4.18.2" />
   </ItemGroup>
 
   <!-- Service defaults (OpenTelemetry, health checks, resilience, service discovery) -->
