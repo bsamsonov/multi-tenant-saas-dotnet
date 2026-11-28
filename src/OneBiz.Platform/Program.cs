@@ -2,9 +2,11 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using OneBiz.Platform.Auth;
 using OneBiz.Platform.Billing;
 using OneBiz.Platform.Commerce;
+using OneBiz.Platform.Crm;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Tenancy;
 using OneBiz.Platform.Endpoints;
@@ -43,6 +45,11 @@ builder.Services.AddDbContext<PlatformDbContext>((sp, options) => options
 builder.EnrichNpgsqlDbContext<PlatformDbContext>();
 builder.Services.AddScoped<ICommerceProjection, CommerceProjection>();
 builder.Services.AddScoped<ICommissionLedger, CommissionLedger>();
+builder.Services.AddSingleton<IValidateOptions<CrmOptions>, CrmOptionsValidator>();
+builder.Services.AddOptions<CrmOptions>()
+    .BindConfiguration(CrmOptions.Section)
+    .ValidateOnStart();
+builder.Services.AddScoped<CustomerInsights>();
 builder.AddPlatformMessaging();
 builder.Services.AddTenantProvisioning(builder.Configuration);
 builder.Services.AddProblemDetails();
@@ -74,5 +81,6 @@ tenantApi.MapTenantEndpoints();
 tenantApi.MapSubscriptionEndpoints();
 tenantApi.MapCommerceEndpoints();
 tenantApi.MapBillingEndpoints();
+tenantApi.MapCrmEndpoints();
 
 app.Run();
