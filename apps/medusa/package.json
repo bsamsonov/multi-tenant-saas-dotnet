@@ -14,7 +14,8 @@
     "@medusajs/admin-sdk": "2.23.1",
     "@medusajs/cli": "2.23.1",
     "@medusajs/framework": "2.23.1",
-    "@medusajs/medusa": "2.23.1"
+    "@medusajs/medusa": "2.23.1",
+    "amqplib": "2.4.2"
   },
   "devDependencies": {
     "@swc/core": "^1.7.28",
