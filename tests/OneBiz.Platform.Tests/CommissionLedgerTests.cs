@@ -197,11 +197,18 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
     }
 
     [Fact]
-    public async Task CapturePredatingFirstSubscriptionFallsBackToActiveSubscription()
+    public async Task CapturePredatingFirstSubscriptionFallsBackToEarliestSubscription()
     {
-        var (tenantId, slug) = await CreateTenantAsync(PlanCatalog.Growth, new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero));
-        var earlierAt = new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero);
+        var (tenantId, slug) = await CreateTenantAsync(PlanCatalog.Free, new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero));
 
+        // Change plan Free -> Growth before the predating capture arrives; fallback must still use the earliest plan.
+        using var adminClient = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var changeResponse = await adminClient.PostAsJsonAsync(
+            new Uri("/api/subscription", UriKind.Relative),
+            new { planCode = PlanCatalog.Growth }, Ct);
+        Assert.Equal(HttpStatusCode.OK, changeResponse.StatusCode);
+
+        var earlierAt = new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero);
         await HandleAsync(new CommercePaymentCaptured(
             Guid.CreateVersion7(), slug, earlierAt,
             new CommercePaymentCapturedPayload("pay_predating", $"ord_{Guid.NewGuid():N}", 100.00m, "eur", earlierAt)));
@@ -209,6 +216,80 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
         await using var owner = factory.CreateOwnerContext();
         var entry = await owner.CommissionEntries.IgnoreQueryFilters()
             .SingleAsync(e => e.TenantId == tenantId, Ct);
+        Assert.Equal(PlanCatalog.Free, entry.PlanCode);
+        Assert.Equal(1.00m, entry.RatePercent);
+        Assert.Equal(1.00m, entry.CommissionAmount);
+    }
+
+    [Fact]
+    public async Task CaptureWaitsForUncommittedPlanChangeLockAndReadsCommittedRate()
+    {
+        var (tenantId, slug) = await CreateTenantAsync(PlanCatalog.Free, new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+        var eventId = Guid.CreateVersion7();
+        var capturedAt = PlatformApiFactory.Now.AddMinutes(5);
+
+        await using var holder = factory.CreateOwnerContext();
+        await using var transaction = await holder.Database.BeginTransactionAsync(Ct);
+        await PlanChangeLock.AcquireForPlanChangeAsync(holder, tenantId, Ct);
+
+        // Simulate an uncommitted plan change (Free -> Growth at Now) holding the plan-change lock.
+        var ended = await holder.Subscriptions.IgnoreQueryFilters()
+            .Where(s => s.TenantId == tenantId && s.Status == SubscriptionStatus.Active)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(s => s.Status, SubscriptionStatus.Ended)
+                .SetProperty(s => s.EndedAt, PlatformApiFactory.Now), Ct);
+        Assert.Equal(1, ended);
+
+        holder.Subscriptions.Add(new Subscription
+        {
+            TenantId = tenantId,
+            PlanCode = PlanCatalog.Growth,
+            StartedAt = PlatformApiFactory.Now,
+        });
+        await holder.SaveChangesAsync(Ct);
+
+        var holderPid = await holder.Database.SqlQuery<int>($"SELECT pg_backend_pid() AS \"Value\"").SingleAsync(Ct);
+        var captureTask = HandleAsync(new CommercePaymentCaptured(
+            eventId, slug, capturedAt,
+            new CommercePaymentCapturedPayload("pay_lock_wait", $"ord_{Guid.NewGuid():N}", 100.00m, "eur", capturedAt)));
+
+        // Wait until PostgreSQL reports a blocked waiter on our exact advisory lock, without relying on fixed sleeps.
+        await using var inspector = factory.CreateOwnerContext();
+        var waiterObserved = false;
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (!waiterObserved && !captureTask.IsCompleted && DateTimeOffset.UtcNow < deadline)
+        {
+            waiterObserved = await inspector.Database.SqlQuery<bool>($"""
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM pg_locks waiter
+                    JOIN pg_locks holder
+                      ON holder.locktype = 'advisory'
+                     AND holder.pid = {holderPid}
+                     AND holder.granted
+                     AND waiter.locktype = 'advisory'
+                     AND waiter.classid = holder.classid
+                     AND waiter.objid = holder.objid
+                     AND waiter.objsubid = holder.objsubid
+                     AND NOT waiter.granted
+                ) AS "Value"
+                """).SingleAsync(Ct);
+
+            if (!waiterObserved)
+            {
+                await Task.Delay(20, Ct);
+            }
+        }
+
+        Assert.True(waiterObserved, "Expected the commission ledger to wait on the per-tenant plan-change lock.");
+        Assert.False(captureTask.IsCompleted);
+
+        await transaction.CommitAsync(Ct);
+        await captureTask.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+        await using var owner = factory.CreateOwnerContext();
+        var entry = await owner.CommissionEntries.IgnoreQueryFilters()
+            .SingleAsync(e => e.TenantId == tenantId && e.SourceEventId == eventId, Ct);
         Assert.Equal(PlanCatalog.Growth, entry.PlanCode);
         Assert.Equal(0.50m, entry.RatePercent);
         Assert.Equal(0.50m, entry.CommissionAmount);

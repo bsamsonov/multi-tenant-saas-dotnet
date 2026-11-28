@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using OneBiz.Contracts;
 using OneBiz.Platform.Auth;
+using OneBiz.Platform.Billing;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Entities;
 using OneBiz.Platform.Tenancy;
@@ -43,6 +44,11 @@ internal static class SubscriptionEndpoints
                 db.ChangeTracker.Clear();
                 outbox = null;
                 subscriptionId = null;
+
+                // Acquire first so any concurrent commission lookup either finishes before now (old plan)
+                // or waits until this transaction commits and reads the new subscription history.
+                await PlanChangeLock.AcquireForPlanChangeAsync(db, tenant.Id, ct);
+
                 var active = await db.Subscriptions.AsNoTracking()
                     .SingleOrDefaultAsync(s => s.Status == SubscriptionStatus.Active, ct);
                 if (active?.PlanCode == request.PlanCode)

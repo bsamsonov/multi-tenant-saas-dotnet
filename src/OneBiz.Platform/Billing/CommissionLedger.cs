@@ -21,7 +21,8 @@ internal sealed class MissingSubscriptionException(Guid tenantId, string tenantS
 }
 
 /// <summary>
-/// Stages append-only <see cref="CommissionEntry"/> rows using the subscription in effect at capture time.
+/// Stages append-only <see cref="CommissionEntry"/> rows using the subscription in effect at capture time,
+/// falling back to the tenant's earliest subscription when a capture predates subscription history.
 /// Runs inside <see cref="Commerce.CommerceProjection"/>'s transaction without calling <c>SaveChanges</c> itself
 /// so inbox deduplication, read-model updates, and commission recording commit atomically.
 /// </summary>
@@ -35,6 +36,9 @@ internal sealed partial class CommissionLedger(
         var payload = message.Payload;
         var capturedAt = payload.CapturedAt;
 
+        // Coordinate with concurrent plan changes so an uncommitted switch cannot hide a newer rate under READ COMMITTED.
+        await PlanChangeLock.AcquireForLedgerAsync(db, tenantId, cancellationToken);
+
         var planRate = await db.Subscriptions
             .AsNoTracking()
             .Where(s => s.TenantId == tenantId
@@ -44,10 +48,13 @@ internal sealed partial class CommissionLedger(
             .Select(s => new PlanRate(s.PlanCode, s.Plan!.TransactionFeePercent))
             .FirstOrDefaultAsync(cancellationToken);
 
-        // Fall back to the active subscription if a capture predates the tenant's earliest subscription row.
+        // Fall back to the tenant's earliest subscription if a capture predates subscription history
+        // (e.g. store clock skew), so the rate is deterministic regardless of delivery time.
         planRate ??= await db.Subscriptions
             .AsNoTracking()
-            .Where(s => s.TenantId == tenantId && s.Status == SubscriptionStatus.Active)
+            .Where(s => s.TenantId == tenantId)
+            .OrderBy(s => s.StartedAt)
+            .ThenBy(s => s.Id)
             .Select(s => new PlanRate(s.PlanCode, s.Plan!.TransactionFeePercent))
             .FirstOrDefaultAsync(cancellationToken);
 

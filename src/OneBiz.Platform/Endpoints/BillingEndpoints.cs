@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
@@ -36,48 +37,60 @@ internal static class BillingEndpoints
             });
         }
 
-        // Subscriptions and commission entries are isolated twice: by EF query filters and PostgreSQL RLS.
-        var subscription = await db.Subscriptions
-            .AsNoTracking()
-            .Where(s => s.Status == SubscriptionStatus.Active)
-            .Select(s => new BillingSubscriptionSummary(s.PlanCode, s.Plan!.MonthlyPrice))
-            .FirstOrDefaultAsync(cancellationToken);
+        // Read the active subscription, per-currency totals, and latest entries from one RepeatableRead snapshot
+        // so a capture committing between statements cannot make totals and entries disagree.
+        var statement = await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(
+                IsolationLevel.RepeatableRead, cancellationToken);
 
-        // Totals sum the stored, already-rounded entry amounts so the statement reconciles with the ledger.
-        var commissions = await db.CommissionEntries
-            .AsNoTracking()
-            .Where(e => e.Period == periodStart)
-            .GroupBy(e => e.CurrencyCode)
-            .OrderBy(g => g.Key)
-            .Select(g => new CurrencyCommissionSummary(
-                g.Key,
-                g.Sum(e => e.CapturedAmount),
-                g.Sum(e => e.CommissionAmount),
-                g.Count()))
-            .ToListAsync(cancellationToken);
+            // Subscriptions and commission entries are isolated twice: by EF query filters and PostgreSQL RLS.
+            var subscription = await db.Subscriptions
+                .AsNoTracking()
+                .Where(s => s.Status == SubscriptionStatus.Active)
+                .Select(s => new BillingSubscriptionSummary(s.PlanCode, s.Plan!.MonthlyPrice))
+                .FirstOrDefaultAsync(cancellationToken);
 
-        var entries = await db.CommissionEntries
-            .AsNoTracking()
-            .Where(e => e.Period == periodStart)
-            .OrderByDescending(e => e.CapturedAt)
-            .ThenByDescending(e => e.Id)
-            .Take(PageSize)
-            .Select(e => new CommissionEntryItem(
-                e.PaymentId,
-                e.OrderId,
-                e.CurrencyCode,
-                e.CapturedAmount,
-                e.PlanCode,
-                e.RatePercent,
-                e.CommissionAmount,
-                e.CapturedAt))
-            .ToListAsync(cancellationToken);
+            // Totals sum the stored, already-rounded entry amounts so the statement reconciles with the ledger.
+            var commissions = await db.CommissionEntries
+                .AsNoTracking()
+                .Where(e => e.Period == periodStart)
+                .GroupBy(e => e.CurrencyCode)
+                .OrderBy(g => g.Key)
+                .Select(g => new CurrencyCommissionSummary(
+                    g.Key,
+                    g.Sum(e => e.CapturedAmount),
+                    g.Sum(e => e.CommissionAmount),
+                    g.Count()))
+                .ToListAsync(cancellationToken);
 
-        return TypedResults.Ok(new BillingStatementResponse(
-            periodStart.ToString("yyyy-MM", CultureInfo.InvariantCulture),
-            subscription,
-            commissions,
-            entries));
+            var entries = await db.CommissionEntries
+                .AsNoTracking()
+                .Where(e => e.Period == periodStart)
+                .OrderByDescending(e => e.CapturedAt)
+                .ThenByDescending(e => e.Id)
+                .Take(PageSize)
+                .Select(e => new CommissionEntryItem(
+                    e.PaymentId,
+                    e.OrderId,
+                    e.CurrencyCode,
+                    e.CapturedAmount,
+                    e.PlanCode,
+                    e.RatePercent,
+                    e.CommissionAmount,
+                    e.CapturedAt))
+                .ToListAsync(cancellationToken);
+
+            await transaction.CommitAsync(cancellationToken);
+
+            return new BillingStatementResponse(
+                periodStart.ToString("yyyy-MM", CultureInfo.InvariantCulture),
+                subscription,
+                commissions,
+                entries);
+        });
+
+        return TypedResults.Ok(statement);
     }
 
     private static bool TryParsePeriod(string value, out DateOnly periodStart)
