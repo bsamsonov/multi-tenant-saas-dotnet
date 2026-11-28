@@ -149,6 +149,26 @@ Schema changes: `dotnet tool restore`, then
 8. When the Keycloak session ends anywhere (logout in another app, admin action), Keycloak calls
    `POST /bff/backchannel-logout` with a signed logout token and the gateway deletes the matching session.
 
+### Signup
+
+Any logged-in user can create a business with Platform `POST /api/tenants` and `{ "slug": "bakery-c", "name": "Bakery C" }`
+(through the BFF: `POST /api/platform/tenants`, with `X-CSRF: 1`). The slug becomes the Keycloak organization alias:
+3–40 lowercase letters, digits and single hyphens, not a reserved name. The platform first creates the organization
+and adds the caller as a member through the Admin REST API (service account of the confidential client
+`onebiz-provisioner`). Then one transaction stores the tenant, its `free` subscription and `tenant.created` in the
+outbox. If a later step fails, the platform deletes the organization again: an organization without a tenant row
+is harmless, a tenant without an organization could not be used. A taken slug returns `409`. Organization create
+is never retried automatically, so a lost response cannot turn into a false `409`.
+`onebiz_app` still cannot insert tenants: it may only execute the `SECURITY DEFINER` function `provision_tenant`,
+which validates its arguments and sets `app.tenant_id` only for its own subscription insert. `tenant.created` waits
+in the durable queue `provisioning.tenants` for the provisioning worker (step 3.3). The current token does not list
+the new organization yet: the shell re-logs in silently (`GET /bff/login`, no prompt while the Keycloak session
+lives) and then selects the tenant.
+The service account has `manage-realm` (create and delete organizations) and `manage-users` (add members), which
+is broader than needed. Organization-scoped admin roles in Keycloak 26.7+ require fine-grained admin permissions;
+narrowing it is a production follow-up. Since Keycloak 26.8.2 the Admin REST API also rejects tokens without the
+`kc-admin-api` client scope (401), so the client lists it among its default scopes.
+
 ### Plans and module access
 
 The gateway checks named authorization policies on `/apps/{module}/**` placeholder routes.
@@ -226,6 +246,7 @@ docs/adr/                  architecture decision records
   - [x] **2.4 Rate limiting per plan:** tenant budgets, token buckets and retry hints on the gateway.
 - [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
   - [x] **3.1 Event bus:** transactional outbox, `subscription.changed`, and gateway entitlement invalidation ([ADR-005](docs/adr/0005-integration-events-with-a-transactional-outbox.md)).
+  - [x] **3.2 Tenant signup:** Keycloak organization with compensation, privileged `provision_tenant` function, `tenant.created`.
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
 - [ ] **6. React shell:** app switcher, upgrade prompts.
