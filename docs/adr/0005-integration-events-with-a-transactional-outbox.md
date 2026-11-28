@@ -65,13 +65,17 @@ PostgreSQL. The event is written in the same database transaction as the change 
   needs the compiler at runtime. A production build should use pre-generated static code.
 - The `wolverine` schema is one more thing to provision and grant. A new environment without the migration service
   run first has no outbox tables, so the API cannot store outgoing envelopes and plan changes fail.
+- The outbox tables are outside RLS so the relay can process events for all tenants. Envelope payloads must limit
+  tenant-sensitive data to identifiers and plan codes. For production, evaluate a separate relay role and
+  INSERT-only access to the outgoing table for the API role, including the API's post-commit send and cleanup path.
 - Consumers see changes after a delay, so the system is eventually consistent. The gateway still invalidates
   synchronously after a proxied plan change, to keep read-your-writes for the user who made it. The event covers
   every other instance and every other source of change.
 - Ordering is not guaranteed across retries, competing consumers and redelivery. Consumers must not rely on it:
   the generation script is safe in any order, and events carry `occurred_at` for consumers that need to compare.
-- Exchanges and queues are created automatically only in Development. Elsewhere the topology is provisioned by
-  infrastructure code, and a missing queue means events are dropped by the broker.
+- Both services declare the durable exchange, queue and binding in every environment. Declarations are idempotent,
+  and events can queue before the gateway starts. With least-privilege broker users, provision the same topology
+  through broker definitions or infrastructure as code and remove `AutoProvision()`.
 - The envelope contract is public. Renaming a field or a type is a breaking change for every consumer and needs
   versioning (a new event type), not an edit.
 
