@@ -1,5 +1,6 @@
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Bff;
+using OneBiz.Gateway.Entitlements;
 using OneBiz.Gateway.Proxy;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -11,7 +12,7 @@ builder.AddServiceDefaults();
 builder.AddRedisDistributedCache("redis");
 
 builder.AddBffAuthentication();
-builder.Services.AddAuthorization();
+builder.Services.AddModuleEntitlements(builder.Configuration);
 
 builder.AddPlatformProxy();
 
@@ -26,6 +27,7 @@ app.UseBffCsrfHeader();
 
 app.MapDefaultEndpoints();
 app.MapBffEndpoints();
+app.MapModuleEndpoints();
 app.MapReverseProxy();
 
 app.Run();

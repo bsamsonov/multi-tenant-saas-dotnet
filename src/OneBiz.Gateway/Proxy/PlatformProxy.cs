@@ -1,6 +1,8 @@
 using System.Net.Http.Headers;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.Caching.Hybrid;
 using OneBiz.Gateway.Auth;
+using OneBiz.Gateway.Entitlements;
 using Yarp.ReverseProxy.Configuration;
 using Yarp.ReverseProxy.Transforms;
 
@@ -55,9 +57,30 @@ internal static class PlatformProxy
                 context.RequestTransforms.Add(new RequestHeaderRemoveTransform("Cookie"));
                 context.RequestTransforms.Add(new RequestHeaderRemoveTransform(TenantHeader));
                 context.AddRequestTransform(AttachUserContextAsync);
+                context.AddResponseTransform(InvalidateEntitlementsAsync);
             });
 
         return builder;
+    }
+
+    internal static async ValueTask InvalidateEntitlementsAsync(ResponseTransformContext transform)
+    {
+        var http = transform.HttpContext;
+        if (!HttpMethods.IsPost(http.Request.Method)
+            || !string.Equals(http.Request.Path.Value?.TrimEnd('/'), "/api/platform/subscription", StringComparison.OrdinalIgnoreCase)
+            || transform.ProxyResponse?.IsSuccessStatusCode != true)
+        {
+            return;
+        }
+
+        var auth = await http.AuthenticateAsync();
+        if (auth.Properties is not null && TenantSelection.Get(auth.Properties) is { } tenant)
+        {
+            // Other gateway instances retain L1 copies for up to 30 s. Phase 3 replaces this
+            // with a subscription.changed event so every node invalidates immediately.
+            await http.RequestServices.GetRequiredService<HybridCache>()
+                .RemoveAsync(PlatformEntitlementClient.CacheKey(tenant), http.RequestAborted);
+        }
     }
 
     private static async ValueTask AttachUserContextAsync(RequestTransformContext transform)

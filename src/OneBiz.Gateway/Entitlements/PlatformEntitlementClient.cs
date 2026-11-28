@@ -1,0 +1,70 @@
+using System.Net.Http.Headers;
+using System.Text.Json;
+using Microsoft.Extensions.Caching.Hybrid;
+using Microsoft.Extensions.Options;
+
+namespace OneBiz.Gateway.Entitlements;
+
+/// <summary>
+/// Caches only successful Platform responses. Factories throw on HTTP or JSON failures, so an outage cannot grant access.
+/// Cache wire types use concrete arrays; the authorization model's IReadOnlySet need not be deserialized by Redis L2.
+/// </summary>
+internal sealed class PlatformEntitlementClient(HttpClient http, HybridCache cache, IOptions<EntitlementOptions> options)
+    : IEntitlementSource
+{
+    public static string CacheKey(string tenant) => $"entitlements:{tenant}";
+
+    public async ValueTask<TenantEntitlements> GetAsync(string tenant, string accessToken, CancellationToken cancellationToken)
+    {
+        var snapshot = await cache.GetOrCreateAsync(CacheKey(tenant), async ct =>
+        {
+            using var request = CreateRequest("/api/tenant", accessToken);
+            request.Headers.Add("X-Tenant-Id", tenant);
+            using var response = await http.SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+            var value = await response.Content.ReadFromJsonAsync<TenantSnapshot>(ct);
+            if (value is null || value.Slug != tenant || (value.Plan is not null
+                && (string.IsNullOrWhiteSpace(value.Plan.Code) || value.Plan.Modules is null)))
+            {
+                throw new JsonException("Invalid tenant entitlements response.");
+            }
+
+            return value;
+        }, new HybridCacheEntryOptions
+        {
+            Expiration = options.Value.Expiration,
+            LocalCacheExpiration = options.Value.LocalExpiration,
+        }, tags: [$"tenant:{tenant}"], cancellationToken: cancellationToken);
+
+        return new TenantEntitlements(snapshot.Slug, snapshot.Plan?.Code,
+            new HashSet<string>(snapshot.Plan?.Modules ?? [], StringComparer.Ordinal));
+    }
+
+    public ValueTask<EntitlementPlan[]> GetPlansAsync(string accessToken, CancellationToken cancellationToken) =>
+        cache.GetOrCreateAsync("plans", async ct =>
+        {
+            using var request = CreateRequest("/api/plans", accessToken);
+            using var response = await http.SendAsync(request, ct);
+            response.EnsureSuccessStatusCode();
+            var plans = await response.Content.ReadFromJsonAsync<EntitlementPlan[]>(ct);
+            if (plans is null || plans.Any(p => p is null || string.IsNullOrWhiteSpace(p.Code) || p.Modules is null))
+            {
+                throw new JsonException("Invalid plan catalog response.");
+            }
+
+            return plans;
+        }, new HybridCacheEntryOptions
+        {
+            Expiration = options.Value.PlanExpiration,
+            LocalCacheExpiration = options.Value.PlanExpiration,
+        }, cancellationToken: cancellationToken);
+
+    private static HttpRequestMessage CreateRequest(string path, string accessToken) => new(HttpMethod.Get, path)
+    {
+        Headers = { Authorization = new AuthenticationHeaderValue("Bearer", accessToken) },
+    };
+
+    internal sealed record TenantSnapshot(string Slug, PlanSnapshot? Plan);
+
+    internal sealed record PlanSnapshot(string Code, string[] Modules);
+}
