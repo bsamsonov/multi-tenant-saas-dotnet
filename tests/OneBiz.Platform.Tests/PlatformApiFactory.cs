@@ -25,7 +25,7 @@ namespace OneBiz.Platform.Tests;
 /// Keycloak is replaced by a local signing key, so tests mint their own access tokens.
 /// The schema comes from the same EF Core migrations that run in every environment.
 /// </summary>
-public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
+public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
     public const string Issuer = "https://keycloak.test/realms/onebiz";
     public const string Audience = "onebiz-platform";
@@ -34,8 +34,20 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
         new(Encoding.UTF8.GetBytes("test-signing-key-that-is-long-enough-for-hs256"));
 
     private const string AppRolePassword = "app-role-test-password";
+    private const string PostgresImage = "postgres:18.6";
 
-    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:18.6").Build();
+    private readonly PostgreSqlContainer _postgres;
+
+    public PlatformApiFactory()
+        : this(null)
+    {
+    }
+
+    protected PlatformApiFactory(Func<PostgreSqlBuilder, PostgreSqlBuilder>? configurePostgres)
+    {
+        var builder = new PostgreSqlBuilder(PostgresImage);
+        _postgres = (configurePostgres is null ? builder : configurePostgres(builder)).Build();
+    }
 
     internal DbCommandInterceptor? CommandInterceptor { get; set; }
 
@@ -81,6 +93,7 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
     {
         await base.DisposeAsync();
         await _postgres.DisposeAsync();
+        GC.SuppressFinalize(this);
     }
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -173,3 +186,12 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
         public override DateTimeOffset GetUtcNow() => Now;
     }
 }
+
+/// <summary>
+/// A dedicated <see cref="PlatformApiFactory"/> whose PostgreSQL database uses Turkish ICU collation by default,
+/// where <c>UPPER('inr')</c> yields <c>İNR</c> (dotted capital I) unless <c>COLLATE "C"</c> is applied.
+/// </summary>
+public sealed class TurkishCollationPlatformApiFactory() : PlatformApiFactory(
+    builder => builder.WithEnvironment(
+        "POSTGRES_INITDB_ARGS",
+        "--encoding=UTF8 --locale-provider=icu --icu-locale=tr-TR"));

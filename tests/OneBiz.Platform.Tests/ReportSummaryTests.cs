@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using OneBiz.Contracts;
@@ -233,9 +234,13 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
             factory.CommandInterceptor = null;
         }
 
-        Assert.True(interceptor.ObservedReadOnlySettings.Count >= 5);
+        Assert.Equal(5, interceptor.ObservedReadOnlySettings.Count);
         Assert.All(interceptor.ObservedReadOnlySettings, setting => Assert.Equal("on", setting));
+        Assert.Equal(5, interceptor.ObservedIsolationLevels.Count);
         Assert.All(interceptor.ObservedIsolationLevels, level => Assert.Equal("repeatable read", level));
+        Assert.Equal(5, interceptor.ObservedTransactionIds.Count);
+        var transactionId = Assert.Single(interceptor.ObservedTransactionIds.Distinct());
+        Assert.NotNull(transactionId);
     }
 
     [Fact]
@@ -255,23 +260,19 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
     }
 
     [Fact]
-    public async Task MixedCaseCurrenciesNormalizeUnderCCollationAcrossAllSections()
+    public async Task TopCustomerWithNullProfileEmailDoesNotFallBackToOrderEmail()
     {
         var slug = await CreateTenantAsync();
-        await SeedPaidOrderAsync(slug, "ord_inr_lower", 1, "cus_i", "inr", 100.00m, "i@example.test", Utc(11, 4, 9));
-        await SeedPaidOrderAsync(slug, "ord_inr_upper", 2, "cus_i", "INR", 50.00m, "i@example.test", Utc(11, 4, 15));
+        await SeedCustomerAsync(slug, "cus_null_email", null, Utc(11, 1));
+        await SeedPaidOrderAsync(slug, "ord_with_email", 1, "cus_null_email", "eur", 75.00m, "order@example.test", Utc(11, 15));
 
         var report = await GetReportAsync(slug, "2026-11");
 
-        var inr = Assert.Single(report.Currencies);
-        Assert.Equal("INR", inr.Currency);
-        Assert.Equal(2, inr.OrdersPlaced);
-        Assert.Equal(150.00m, inr.OrderValue);
-        Assert.Equal(150.00m, inr.Revenue);
-        var day = Assert.Single(report.Daily);
-        Assert.Equal(new DailyDto("2026-11-04", "INR", 2, 150.00m), day);
         var top = Assert.Single(report.TopCustomers);
-        Assert.Equal(new TopDto("cus_i", "i@example.test", "INR", 150.00m, 2), top);
+        Assert.Equal("cus_null_email", top.CustomerId);
+        Assert.Null(top.Email);
+        Assert.Equal(75.00m, top.Revenue);
+        Assert.Equal(1, top.Orders);
     }
 
     [Fact]
@@ -300,17 +301,119 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
         Assert.Empty(report.TopCustomers);
     }
 
-    private async Task<ReportDto> GetReportAsync(string slug, string period, string[]? memberOf = null)
+    private Task<ReportDto> GetReportAsync(string slug, string period, string[]? memberOf = null) =>
+        ReportSummaryTestHelpers.GetReportAsync(factory, slug, period, Ct, memberOf);
+
+    private Task<string> CreateTenantAsync() =>
+        ReportSummaryTestHelpers.CreateTenantAsync(factory, Ct);
+
+    private Task SeedPaidOrderAsync(
+        string slug, string orderId, int displayId, string? customerId, string currency, decimal amount,
+        string? email, DateTimeOffset? placedAt = null) =>
+        ReportSummaryTestHelpers.SeedPaidOrderAsync(factory, slug, orderId, displayId, customerId, currency, amount, email, Ct, placedAt);
+
+    private Task SeedCustomerAsync(string tenantSlug, string customerId, string? email, DateTimeOffset createdAt) =>
+        ReportSummaryTestHelpers.SeedCustomerAsync(factory, tenantSlug, customerId, email, createdAt, Ct);
+
+    private Task SeedOrderAsync(
+        string tenantSlug, string orderId, int displayId, string? customerId, string currencyCode, decimal total,
+        DateTimeOffset placedAt, string? email = null) =>
+        ReportSummaryTestHelpers.SeedOrderAsync(factory, tenantSlug, orderId, displayId, customerId, currencyCode, total, placedAt, Ct, email);
+
+    private Task SeedCaptureAsync(
+        string tenantSlug, string paymentId, string orderId, string currencyCode, decimal amount, DateTimeOffset capturedAt) =>
+        ReportSummaryTestHelpers.SeedCaptureAsync(factory, tenantSlug, paymentId, orderId, currencyCode, amount, capturedAt, Ct);
+
+    private sealed record ValidationProblemDto(Dictionary<string, string[]> Errors);
+
+    private sealed class ReadOnlyTransactionProbeInterceptor : DbCommandInterceptor
+    {
+        public ConcurrentQueue<string?> ObservedReadOnlySettings { get; } = new();
+
+        public ConcurrentQueue<string?> ObservedIsolationLevels { get; } = new();
+
+        public ConcurrentQueue<Guid?> ObservedTransactionIds { get; } = new();
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.Transaction is not null && command.Connection is not null)
+            {
+                ObservedTransactionIds.Enqueue(eventData.Context?.Database.CurrentTransaction?.TransactionId);
+
+                await using var readOnlyProbe = command.Connection.CreateCommand();
+                readOnlyProbe.Transaction = command.Transaction;
+                readOnlyProbe.CommandText = "SELECT current_setting('transaction_read_only')";
+                ObservedReadOnlySettings.Enqueue((await readOnlyProbe.ExecuteScalarAsync(cancellationToken))?.ToString());
+
+                await using var isolationProbe = command.Connection.CreateCommand();
+                isolationProbe.Transaction = command.Transaction;
+                isolationProbe.CommandText = "SELECT current_setting('transaction_isolation')";
+                ObservedIsolationLevels.Enqueue((await isolationProbe.ExecuteScalarAsync(cancellationToken))?.ToString());
+            }
+
+            return await base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+}
+
+public sealed class ReportSummaryCollationTests(TurkishCollationPlatformApiFactory factory)
+    : IClassFixture<TurkishCollationPlatformApiFactory>
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task MixedCaseCurrenciesNormalizeUnderCCollationAcrossAllSections()
+    {
+        await using (var owner = factory.CreateOwnerContext())
+        {
+            var defaultUpper = await owner.Database.SqlQueryRaw<string>(
+                """SELECT UPPER('inr') AS "Value" """).SingleAsync(Ct);
+            Assert.Equal("\u0130NR", defaultUpper);
+        }
+
+        var slug = await ReportSummaryTestHelpers.CreateTenantAsync(factory, Ct);
+        await ReportSummaryTestHelpers.SeedPaidOrderAsync(
+            factory, slug, "ord_inr_lower", 1, "cus_i", "inr", 100.00m, "i@example.test", Ct,
+            ReportSummaryTestHelpers.Utc(11, 4, 9));
+        await ReportSummaryTestHelpers.SeedPaidOrderAsync(
+            factory, slug, "ord_inr_upper", 2, "cus_i", "INR", 50.00m, "i@example.test", Ct,
+            ReportSummaryTestHelpers.Utc(11, 4, 15));
+
+        var report = await ReportSummaryTestHelpers.GetReportAsync(factory, slug, "2026-11", Ct);
+
+        var inr = Assert.Single(report.Currencies);
+        Assert.Equal("INR", inr.Currency);
+        Assert.Equal(2, inr.OrdersPlaced);
+        Assert.Equal(150.00m, inr.OrderValue);
+        Assert.Equal(150.00m, inr.Revenue);
+        var day = Assert.Single(report.Daily);
+        Assert.Equal(new DailyDto("2026-11-04", "INR", 2, 150.00m), day);
+        var top = Assert.Single(report.TopCustomers);
+        Assert.Equal(new TopDto("cus_i", "i@example.test", "INR", 150.00m, 2), top);
+    }
+}
+
+internal static class ReportSummaryTestHelpers
+{
+    public static DateTimeOffset Utc(int month, int day, int hour = 10) =>
+        new(2026, month, day, hour, 0, 0, TimeSpan.Zero);
+
+    public static async Task<ReportDto> GetReportAsync(
+        PlatformApiFactory factory, string slug, string period, CancellationToken ct, string[]? memberOf = null)
     {
         using var client = factory.CreateClientFor(memberOf ?? [slug], roles: ["tenant-admin"]);
         client.DefaultRequestHeaders.Add("X-Tenant-Id", slug);
         var report = await client.GetFromJsonAsync<ReportDto>(
-            new Uri($"/api/reports/summary?period={period}", UriKind.Relative), Ct);
+            new Uri($"/api/reports/summary?period={period}", UriKind.Relative), ct);
         Assert.NotNull(report);
         return report;
     }
 
-    private async Task<string> CreateTenantAsync()
+    public static async Task<string> CreateTenantAsync(PlatformApiFactory factory, CancellationToken ct)
     {
         var slug = $"rep-{Guid.NewGuid():N}"[..16];
         var createdAt = new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero);
@@ -329,20 +432,22 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
 
         await using var owner = factory.CreateOwnerContext();
         owner.Tenants.Add(tenant);
-        await owner.SaveChangesAsync(Ct);
+        await owner.SaveChangesAsync(ct);
         return slug;
     }
 
-    private async Task SeedPaidOrderAsync(
-        string slug, string orderId, int displayId, string? customerId, string currency, decimal amount,
-        string? email, DateTimeOffset? placedAt = null)
+    public static async Task SeedPaidOrderAsync(
+        PlatformApiFactory factory, string slug, string orderId, int displayId, string? customerId, string currency,
+        decimal amount, string? email, CancellationToken ct, DateTimeOffset? placedAt = null)
     {
         var placed = placedAt ?? Utc(11, 10);
-        await SeedOrderAsync(slug, orderId, displayId, customerId, currency, amount, placed, email);
-        await SeedCaptureAsync(slug, $"pay_{orderId}", orderId, currency, amount, placed.AddHours(1));
+        await SeedOrderAsync(factory, slug, orderId, displayId, customerId, currency, amount, placed, ct, email);
+        await SeedCaptureAsync(factory, slug, $"pay_{orderId}", orderId, currency, amount, placed.AddHours(1), ct);
     }
 
-    private async Task SeedCustomerAsync(string tenantSlug, string customerId, string? email, DateTimeOffset createdAt)
+    public static async Task SeedCustomerAsync(
+        PlatformApiFactory factory, string tenantSlug, string customerId, string? email, DateTimeOffset createdAt,
+        CancellationToken ct)
     {
         await using var scope = factory.Services.CreateAsyncScope();
         await CommerceEventHandlers.Handle(
@@ -352,12 +457,12 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
                 createdAt,
                 new CommerceCustomerCreatedPayload(customerId, email, true)),
             scope.ServiceProvider.GetRequiredService<ICommerceProjection>(),
-            Ct);
+            ct);
     }
 
-    private async Task SeedOrderAsync(
-        string tenantSlug, string orderId, int displayId, string? customerId, string currencyCode, decimal total,
-        DateTimeOffset placedAt, string? email = null)
+    public static async Task SeedOrderAsync(
+        PlatformApiFactory factory, string tenantSlug, string orderId, int displayId, string? customerId,
+        string currencyCode, decimal total, DateTimeOffset placedAt, CancellationToken ct, string? email = null)
     {
         await using var scope = factory.Services.CreateAsyncScope();
         await CommerceEventHandlers.Handle(
@@ -367,11 +472,12 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
                 placedAt,
                 new CommerceOrderPlacedPayload(orderId, displayId, email, currencyCode, total, customerId)),
             scope.ServiceProvider.GetRequiredService<ICommerceProjection>(),
-            Ct);
+            ct);
     }
 
-    private async Task SeedCaptureAsync(
-        string tenantSlug, string paymentId, string orderId, string currencyCode, decimal amount, DateTimeOffset capturedAt)
+    public static async Task SeedCaptureAsync(
+        PlatformApiFactory factory, string tenantSlug, string paymentId, string orderId, string currencyCode,
+        decimal amount, DateTimeOffset capturedAt, CancellationToken ct)
     {
         await using var scope = factory.Services.CreateAsyncScope();
         await CommerceEventHandlers.Handle(
@@ -381,51 +487,20 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
                 capturedAt,
                 new CommercePaymentCapturedPayload(paymentId, orderId, amount, currencyCode, capturedAt)),
             scope.ServiceProvider.GetRequiredService<ICommerceProjection>(),
-            Ct);
-    }
-
-    private sealed record ReportDto(
-        string Period,
-        DateTimeOffset GeneratedAt,
-        IReadOnlyList<CurrencyDto> Currencies,
-        IReadOnlyList<DailyDto> Daily,
-        IReadOnlyList<TopDto> TopCustomers);
-
-    private sealed record CurrencyDto(
-        string Currency, int OrdersPlaced, decimal OrderValue, decimal Revenue, decimal Commission, decimal NetRevenue);
-
-    private sealed record DailyDto(string Date, string Currency, int OrdersPlaced, decimal Revenue);
-
-    private sealed record TopDto(string CustomerId, string? Email, string Currency, decimal Revenue, int Orders);
-
-    private sealed record ValidationProblemDto(Dictionary<string, string[]> Errors);
-
-    private sealed class ReadOnlyTransactionProbeInterceptor : DbCommandInterceptor
-    {
-        public ConcurrentQueue<string?> ObservedReadOnlySettings { get; } = new();
-
-        public ConcurrentQueue<string?> ObservedIsolationLevels { get; } = new();
-
-        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result,
-            CancellationToken cancellationToken = default)
-        {
-            if (command.Transaction is not null && command.Connection is not null)
-            {
-                await using var readOnlyProbe = command.Connection.CreateCommand();
-                readOnlyProbe.Transaction = command.Transaction;
-                readOnlyProbe.CommandText = "SELECT current_setting('transaction_read_only')";
-                ObservedReadOnlySettings.Enqueue((await readOnlyProbe.ExecuteScalarAsync(cancellationToken))?.ToString());
-
-                await using var isolationProbe = command.Connection.CreateCommand();
-                isolationProbe.Transaction = command.Transaction;
-                isolationProbe.CommandText = "SELECT current_setting('transaction_isolation')";
-                ObservedIsolationLevels.Enqueue((await isolationProbe.ExecuteScalarAsync(cancellationToken))?.ToString());
-            }
-
-            return await base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
-        }
+            ct);
     }
 }
+
+internal sealed record ReportDto(
+    string Period,
+    DateTimeOffset GeneratedAt,
+    IReadOnlyList<CurrencyDto> Currencies,
+    IReadOnlyList<DailyDto> Daily,
+    IReadOnlyList<TopDto> TopCustomers);
+
+internal sealed record CurrencyDto(
+    string Currency, int OrdersPlaced, decimal OrderValue, decimal Revenue, decimal Commission, decimal NetRevenue);
+
+internal sealed record DailyDto(string Date, string Currency, int OrdersPlaced, decimal Revenue);
+
+internal sealed record TopDto(string CustomerId, string? Email, string Currency, decimal Revenue, int Orders);
