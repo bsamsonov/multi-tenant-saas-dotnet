@@ -211,6 +211,13 @@ as both the routing key and AMQP type. Platform saves `subscription.changed` in 
 the same transaction as the plan change. Wolverine delivers it after commit. Gateway instances compete
 for messages on `gateway.entitlements`, bound to `subscription.*`, and invalidate the shared Redis cache.
 
+Medusa stores publish `commerce.order.placed`, `commerce.customer.created`, and `commerce.payment.captured`
+as plain JSON to `onebiz.events` with `tenant_slug`, decimal strings, and a deterministic UUID v5 `event_id`.
+Platform consumes `commerce.#` from `platform.commerce`, resolves `tenant_slug` to `tenant_id`, and writes
+an `inbox_events` deduplication row in the same database transaction as the `commerce_orders` and
+`commerce_customers` read models (all protected by forced RLS). Tenant admins read them via
+`GET /api/commerce/orders` and `GET /api/commerce/customers` (or `/api/platform/commerce/**` through the BFF).
+
 ### Rate limits
 
 `/api/platform/**` and `/apps/**` share per-tenant token buckets: Free 60, Growth 300, Pro 1200,
@@ -243,7 +250,7 @@ src/
   OneBiz.Gateway/          YARP BFF
   OneBiz.Contracts/        integration event schemas
   OneBiz.Storefront/       Orchard Core module (planned)
-apps/medusa/               Medusa store app (one container per tenant); event adapter (planned)
+apps/medusa/               Medusa store app (one container per tenant) and RabbitMQ event subscribers
 web/shell/                 React shell (planned)
 infra/keycloak/            realm export
 tests/                     integration tests; tenant-isolation tests (planned)
@@ -262,6 +269,7 @@ docs/adr/                  architecture decision records
   - [x] **3.1 Event bus:** transactional outbox, `subscription.changed`, and gateway entitlement invalidation ([ADR-005](docs/adr/0005-integration-events-with-a-transactional-outbox.md)).
   - [x] **3.2 Tenant signup:** Keycloak organization with compensation, privileged `provision_tenant` function, `tenant.created` ([ADR-006](docs/adr/0006-tenant-signup-across-keycloak-and-postgres.md)).
   - [x] **3.3 Medusa per tenant:** a store container and database per tenant, store registry in the control plane, gateway forwarding with the tenant's publishable key ([ADR-007](docs/adr/0007-commerce-store-per-tenant.md)).
+  - [x] **3.4 Commerce events:** Medusa subscribers publish order, customer, and payment events to RabbitMQ; Platform consumes them idempotently via an inbox into RLS-protected read models.
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
 - [ ] **6. React shell:** app switcher, upgrade prompts.
