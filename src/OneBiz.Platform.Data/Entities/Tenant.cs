@@ -1,0 +1,27 @@
+namespace OneBiz.Platform.Data.Entities;
+
+/// <summary>
+/// A customer business. <see cref="Slug"/> equals the alias of the tenant's organization in Keycloak,
+/// which is how a token's "organization" claim is mapped to this row.
+/// </summary>
+public sealed class Tenant
+{
+    public Guid Id { get; init; } = Guid.CreateVersion7();
+
+    public required string Slug { get; init; }
+
+    public required string Name { get; set; }
+
+    /// <summary>Which release ring gets new versions first. Canary tenants get them before stable ones.</summary>
+    public ReleaseChannel ReleaseChannel { get; set; } = ReleaseChannel.Stable;
+
+    public DateTimeOffset CreatedAt { get; init; }
+
+    public List<Subscription> Subscriptions { get; } = [];
+}
+
+public enum ReleaseChannel
+{
+    Stable,
+    Canary,
+}
