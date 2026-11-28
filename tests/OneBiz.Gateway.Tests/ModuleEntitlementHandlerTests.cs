@@ -202,8 +202,64 @@ public sealed class ModuleEntitlementHandlerTests
         Assert.Equal(!challenge, session.Forbidden);
     }
 
+    [Theory]
+    [InlineData("free", false)]
+    [InlineData("growth", false)]
+    [InlineData("pro", true)]
+    public async Task ReportsModuleIsGrantedOnlyOnProAndOtherPlansGetTheUpgradeProblem(string plan, bool allowed)
+    {
+        var session = new EntitlementTestSession(accessToken: AccessToken);
+        var services = new ServiceCollection();
+        session.Register(services);
+        using var provider = services.BuildServiceProvider();
+        var http = session.CreateContext(provider);
+        var modules = plan switch
+        {
+            "free" => new[] { "crm", "commerce" },
+            "growth" => ["crm", "commerce", "inventory", "website"],
+            _ => ["crm", "commerce", "inventory", "website", "integrations", "reports"],
+        };
+        var requirement = new ModuleEntitlementRequirement("reports");
+        var context = new AuthorizationHandlerContext([requirement], http.User, http);
+        var source = new FakeSource
+        {
+            PlanCode = plan,
+            Modules = modules,
+            Plans = [new("growth", 2, ["website"]), new("pro", 3, ["website", "reports"])],
+        };
+
+        await new ModuleEntitlementHandler(source).HandleAsync(context);
+
+        Assert.Equal(allowed, context.HasSucceeded);
+        if (allowed)
+        {
+            return;
+        }
+
+        await new ModuleAuthorizationResultHandler().HandleAsync(
+            _ => throw new InvalidOperationException("Denied endpoint must not run."), http,
+            new AuthorizationPolicyBuilder().AddRequirements(requirement).Build(),
+            PolicyAuthorizationResult.Forbid(AuthorizationFailure.Failed(context.FailureReasons)));
+
+        Assert.Equal(403, http.Response.StatusCode);
+        http.Response.Body.Position = 0;
+        using var json = await JsonDocument.ParseAsync(http.Response.Body, cancellationToken: TestContext.Current.CancellationToken);
+        var problem = json.RootElement;
+        Assert.Equal("https://onebiz.dev/problems/module-not-in-plan", problem.GetProperty("type").GetString());
+        Assert.Equal("reports", problem.GetProperty("module").GetString());
+        Assert.Equal(plan, problem.GetProperty("currentPlan").GetString());
+        Assert.Equal("pro", problem.GetProperty("upgradeTo").GetString());
+        Assert.Equal("/api/platform/subscription", problem.GetProperty("upgradeUrl").GetString());
+    }
+
     private sealed class FakeSource : IEntitlementSource
     {
+        public string PlanCode { get; init; } = "free";
+
+        public string[] Modules { get; init; } = ["crm", "commerce"];
+
+        public EntitlementPlan[] Plans { get; init; } = [new("growth", 2, ["website"])];
+
         public Exception? Error { get; init; }
 
         public Exception? CatalogError { get; init; }
@@ -219,7 +275,7 @@ public sealed class ModuleEntitlementHandlerTests
             Tenant = tenant;
             Token = accessToken;
             return Error is null
-                ? ValueTask.FromResult(new TenantEntitlements(tenant, "free", new HashSet<string> { "crm", "commerce" }))
+                ? ValueTask.FromResult(new TenantEntitlements(tenant, PlanCode, new HashSet<string>(Modules)))
                 : ValueTask.FromException<TenantEntitlements>(Error);
         }
 
@@ -227,7 +283,7 @@ public sealed class ModuleEntitlementHandlerTests
         {
             CatalogCalls++;
             return CatalogError is null
-                ? ValueTask.FromResult<EntitlementPlan[]>([new("growth", 2, ["website"])])
+                ? ValueTask.FromResult(Plans)
                 : ValueTask.FromException<EntitlementPlan[]>(CatalogError);
         }
     }

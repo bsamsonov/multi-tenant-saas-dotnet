@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using OneBiz.Gateway.Entitlements;
+using OneBiz.Gateway.Proxy;
 using OneBiz.Gateway.RateLimiting;
 
 namespace OneBiz.Gateway.Tests;
@@ -41,6 +42,19 @@ public sealed class EntitlementRulesTests
             Assert.NotNull(policy);
             Assert.Equal(module, Assert.Single(policy.Requirements.OfType<ModuleEntitlementRequirement>()).Module);
         }
+    }
+
+    [Fact]
+    public void OnlyThePlatformReportsRoutesRequireTheReportsModule()
+    {
+        var routes = PlatformProxy.CreateRoutes();
+
+        var reports = Assert.Single(routes, r => r.AuthorizationPolicy == ModuleRoutes.Policy("reports"));
+        Assert.Equal("/api/platform/reports/{**rest}", reports.Match.Path);
+        Assert.Equal(TenantPlanRateLimiterPolicy.Name, reports.RateLimiterPolicy);
+        Assert.Equal("/api/reports/{**rest}", Assert.Single(reports.Transforms!)["PathPattern"]);
+        Assert.All(routes.Where(r => r.RouteId != reports.RouteId), r => Assert.Equal("default", r.AuthorizationPolicy));
+        Assert.Contains(routes, r => r.Match.Path == "/api/platform/{**rest}");
     }
 
     [Theory]

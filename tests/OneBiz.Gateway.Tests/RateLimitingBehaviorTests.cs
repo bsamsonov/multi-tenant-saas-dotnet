@@ -245,6 +245,8 @@ public sealed class RateLimitingBehaviorTests
             endpoint => Assert.Equal(TenantPlanRateLimiterPolicy.Name,
                 endpoint.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName),
             endpoint => Assert.Equal(BillingRateLimiterPolicy.Name,
+                endpoint.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName),
+            endpoint => Assert.Equal(TenantPlanRateLimiterPolicy.Name,
                 endpoint.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName));
     }
 
@@ -260,6 +262,10 @@ public sealed class RateLimitingBehaviorTests
             ["RateLimits:Anonymous"] = "1",
         });
         builder.Services.AddTenantPlanRateLimiting(builder.Configuration);
+
+        // The platform proxy references the module policies by name.
+        builder.Services.AddAuthorization(options => options.AddPolicy(
+            ModuleRoutes.Policy("reports"), policy => policy.RequireAuthenticatedUser()));
         return builder;
     }
 

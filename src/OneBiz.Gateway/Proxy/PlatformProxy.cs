@@ -17,11 +17,46 @@ internal static class PlatformProxy
 {
     private const string RouteId = "platform";
     private const string BillingRouteId = "platform-billing";
+    private const string ReportsRouteId = "platform-reports";
     private const string TenantHeader = "X-Tenant-Id";
 
     public static WebApplicationBuilder AddPlatformProxy(this WebApplicationBuilder builder)
     {
-        RouteConfig[] routes =
+        var routes = CreateRoutes();
+
+        ClusterConfig[] clusters =
+        [
+            new()
+            {
+                ClusterId = RouteId,
+                // Resolved by Aspire service discovery: prefer https, fall back to http.
+                Destinations = new Dictionary<string, DestinationConfig>
+                {
+                    ["platform"] = new() { Address = "https+http://platform" },
+                },
+            },
+        ];
+
+        builder.Services.AddReverseProxy()
+            .LoadFromMemory(routes, clusters)
+            .AddServiceDiscoveryDestinationResolver()
+            .AddTransforms(context =>
+            {
+                if (context.Route.RouteId is not (RouteId or BillingRouteId or ReportsRouteId))
+                {
+                    return;
+                }
+
+                context.RequestTransforms.Add(new RequestHeaderRemoveTransform("Cookie"));
+                context.RequestTransforms.Add(new RequestHeaderRemoveTransform(TenantHeader));
+                context.AddRequestTransform(AttachUserContextAsync);
+                context.AddResponseTransform(InvalidateEntitlementsAsync);
+            });
+
+        return builder;
+    }
+
+    internal static RouteConfig[] CreateRoutes() =>
         [
             new()
             {
@@ -44,39 +79,18 @@ internal static class PlatformProxy
                 Match = new RouteMatch { Path = "/api/platform/subscription", Methods = ["POST"] },
                 Transforms = [new Dictionary<string, string> { ["PathPattern"] = "/api/subscription" }],
             },
-        ];
-
-        ClusterConfig[] clusters =
-        [
             new()
             {
+                // Reports are a plan module: the module policy returns the standard upgrade problem when the plan lacks it.
+                Order = -1,
+                RouteId = ReportsRouteId,
                 ClusterId = RouteId,
-                // Resolved by Aspire service discovery: prefer https, fall back to http.
-                Destinations = new Dictionary<string, DestinationConfig>
-                {
-                    ["platform"] = new() { Address = "https+http://platform" },
-                },
+                AuthorizationPolicy = ModuleRoutes.Policy("reports"),
+                RateLimiterPolicy = TenantPlanRateLimiterPolicy.Name,
+                Match = new RouteMatch { Path = "/api/platform/reports/{**rest}" },
+                Transforms = [new Dictionary<string, string> { ["PathPattern"] = "/api/reports/{**rest}" }],
             },
         ];
-
-        builder.Services.AddReverseProxy()
-            .LoadFromMemory(routes, clusters)
-            .AddServiceDiscoveryDestinationResolver()
-            .AddTransforms(context =>
-            {
-                if (context.Route.RouteId is not (RouteId or BillingRouteId))
-                {
-                    return;
-                }
-
-                context.RequestTransforms.Add(new RequestHeaderRemoveTransform("Cookie"));
-                context.RequestTransforms.Add(new RequestHeaderRemoveTransform(TenantHeader));
-                context.AddRequestTransform(AttachUserContextAsync);
-                context.AddResponseTransform(InvalidateEntitlementsAsync);
-            });
-
-        return builder;
-    }
 
     internal static async ValueTask InvalidateEntitlementsAsync(ResponseTransformContext transform)
     {
