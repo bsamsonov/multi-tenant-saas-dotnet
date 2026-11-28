@@ -70,13 +70,11 @@ internal sealed class CommerceForwarderClient : ICommerceForwarderClient, IDispo
 /// <summary>
 /// Forwards <c>/apps/commerce/store/**</c> to the selected tenant's Medusa silo (<c>/store/**</c>) and injects
 /// that tenant's publishable API key.
-/// Medusa admin (<c>/admin</c>) and <c>/auth</c> are intentionally NOT reachable through the gateway in this step;
-/// single sign-on into the store admin is a later step.
+/// The Medusa admin (<c>/admin</c>, the SPA) and Medusa's own <c>/auth</c> are never reachable through this route:
+/// they are served only by <see cref="CommerceAdminProxy"/>, which signs the tenant admin in on the gateway.
 /// </summary>
 internal static partial class CommerceProxy
 {
-    private const string PublishableKeyHeader = "x-publishable-api-key";
-    private const string TenantHeader = "X-Tenant-Id";
     private static readonly PathString StorePrefix = new("/store");
 
     public static WebApplicationBuilder AddCommerceProxy(this WebApplicationBuilder builder)
@@ -121,6 +119,42 @@ internal static partial class CommerceProxy
             return;
         }
 
+        var target = await ResolveStoreAsync(http, entitlementsSource, destinationResolver, logger, tenant, accessToken);
+        if (target is not { } resolved)
+        {
+            return;
+        }
+
+        var destinationUri = RequestUtilities.MakeDestinationAddress(
+            resolved.Destination.AbsoluteUri, upstreamPath, http.Request.QueryString);
+        if (!IsStorePath(destinationUri.AbsolutePath))
+        {
+            await TypedResults.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Invalid commerce store path").ExecuteAsync(http);
+            return;
+        }
+
+        await SendAsync(
+            http, tenant, resolved.Destination, forwarder, forwarderClient,
+            new CommerceStoreTransformer(destinationUri, resolved.Store.PublishableKey), logger);
+    }
+
+    /// <summary>The tenant's provisioned store and the concrete endpoint it currently resolves to.</summary>
+    internal readonly record struct StoreTarget(CommerceStore Store, Uri Destination);
+
+    /// <summary>
+    /// Finds the selected tenant's store and its endpoint. Writes the problem response (404 or 503) and returns
+    /// <see langword="null"/> when there is nothing to forward to.
+    /// </summary>
+    internal static async Task<StoreTarget?> ResolveStoreAsync(
+        HttpContext http,
+        IEntitlementSource entitlementsSource,
+        ICommerceDestinationResolver destinationResolver,
+        ILogger logger,
+        string tenant,
+        string accessToken)
+    {
         // Already loaded by ModuleEntitlementHandler for this request; RequestTenantEntitlements reuses it.
         var entitlements = await RequestTenantEntitlements.GetAsync(http, entitlementsSource, tenant, accessToken);
         if (entitlements.Tenant != tenant || entitlements.Commerce is not { } store)
@@ -129,7 +163,7 @@ internal static partial class CommerceProxy
                 statusCode: StatusCodes.Status404NotFound,
                 title: "Commerce store is not provisioned",
                 extensions: new Dictionary<string, object?> { ["tenant"] = tenant }).ExecuteAsync(http);
-            return;
+            return null;
         }
 
         var destination = await destinationResolver.ResolveAsync(store.Url, http.RequestAborted);
@@ -139,25 +173,24 @@ internal static partial class CommerceProxy
             await TypedResults.Problem(
                 statusCode: StatusCodes.Status503ServiceUnavailable,
                 title: "Commerce store unavailable").ExecuteAsync(http);
-            return;
+            return null;
         }
 
-        var destinationUri = RequestUtilities.MakeDestinationAddress(
-            destination.AbsoluteUri, upstreamPath, http.Request.QueryString);
-        if (!IsStorePath(destinationUri.AbsolutePath))
-        {
-            await TypedResults.Problem(
-                statusCode: StatusCodes.Status400BadRequest,
-                title: "Invalid commerce store path").ExecuteAsync(http);
-            return;
-        }
+        return new StoreTarget(store, destination);
+    }
 
+    /// <summary>Forwards the request; any forwarder failure becomes a uniform 502 problem without upstream details.</summary>
+    internal static async Task SendAsync(
+        HttpContext http,
+        string tenant,
+        Uri destination,
+        IHttpForwarder forwarder,
+        ICommerceForwarderClient forwarderClient,
+        HttpTransformer transformer,
+        ILogger logger)
+    {
         var error = await forwarder.SendAsync(
-            http,
-            destination.AbsoluteUri,
-            forwarderClient.Invoker,
-            ForwarderRequestConfig.Empty,
-            new CommerceStoreTransformer(destinationUri, store.PublishableKey));
+            http, destination.AbsoluteUri, forwarderClient.Invoker, ForwarderRequestConfig.Empty, transformer);
 
         if (error != ForwarderError.None)
         {
@@ -198,7 +231,7 @@ internal static partial class CommerceProxy
         return true;
     }
 
-    private static bool HasUnsafePathSegment(string path)
+    internal static bool HasUnsafePathSegment(string path)
     {
         var current = path;
         for (var i = 0; i < 4; i++)
@@ -232,38 +265,63 @@ internal static partial class CommerceProxy
     private static bool IsStorePath(string path) =>
         path.Equals(StorePrefix.Value, StringComparison.Ordinal)
         || path.StartsWith("/store/", StringComparison.Ordinal);
+}
 
-    private sealed class CommerceStoreTransformer(Uri destinationUri, string publishableKey) : HttpTransformer
+/// <summary>
+/// Request and response rules shared by every route into a tenant's store. The browser's identity (cookie, bearer,
+/// CSRF header, tenant header, key, single sign-on secret) is always stripped and never trusted; the gateway adds back
+/// only what the route is entitled to: the tenant's publishable key for <c>/store</c>, or the tenant admin's Medusa
+/// token for <c>/admin</c>. Store cookies never reach the gateway origin.
+/// </summary>
+internal sealed class CommerceStoreTransformer(
+    Uri destinationUri, string? publishableKey = null, string? bearerToken = null, Action<HttpStatusCode>? onResponse = null)
+    : HttpTransformer
+{
+    private const string PublishableKeyHeader = "x-publishable-api-key";
+    private const string TenantHeader = "X-Tenant-Id";
+
+    public override async ValueTask TransformRequestAsync(
+        HttpContext httpContext, HttpRequestMessage proxyRequest, string destinationPrefix, CancellationToken cancellationToken)
     {
-        public override async ValueTask TransformRequestAsync(
-            HttpContext httpContext, HttpRequestMessage proxyRequest, string destinationPrefix, CancellationToken cancellationToken)
+        await base.TransformRequestAsync(httpContext, proxyRequest, destinationPrefix, cancellationToken);
+
+        proxyRequest.RequestUri = destinationUri;
+
+        // Let SocketsHttpHandler set Host from the resolved store endpoint instead of forwarding the gateway's Host.
+        proxyRequest.Headers.Host = null;
+        proxyRequest.Headers.Remove("Cookie");
+        proxyRequest.Headers.Remove("Authorization");
+        proxyRequest.Headers.Remove(CsrfHeaderMiddleware.HeaderName);
+        proxyRequest.Headers.Remove(TenantHeader);
+        proxyRequest.Headers.Remove(PublishableKeyHeader);
+        proxyRequest.Headers.Remove(MedusaAdminTokenSource.SecretHeader);
+        if (publishableKey is not null)
         {
-            await base.TransformRequestAsync(httpContext, proxyRequest, destinationPrefix, cancellationToken);
-
-            proxyRequest.RequestUri = destinationUri;
-
-            // Let SocketsHttpHandler set Host from the resolved store endpoint instead of forwarding the gateway's Host.
-            proxyRequest.Headers.Host = null;
-            proxyRequest.Headers.Remove("Cookie");
-            proxyRequest.Headers.Remove("Authorization");
-            proxyRequest.Headers.Remove(CsrfHeaderMiddleware.HeaderName);
-            proxyRequest.Headers.Remove(TenantHeader);
-            proxyRequest.Headers.Remove(PublishableKeyHeader);
             proxyRequest.Headers.TryAddWithoutValidation(PublishableKeyHeader, publishableKey);
         }
 
-        public override async ValueTask<bool> TransformResponseAsync(
-            HttpContext httpContext, HttpResponseMessage? proxyResponse, CancellationToken cancellationToken)
+        if (bearerToken is not null)
         {
-            var copy = await base.TransformResponseAsync(httpContext, proxyResponse, cancellationToken);
-            if (copy)
-            {
-                // Store cookies must never land on the gateway origin.
-                httpContext.Response.Headers.Remove("Set-Cookie");
-            }
-
-            return copy;
+            proxyRequest.Headers.TryAddWithoutValidation("Authorization", $"Bearer {bearerToken}");
         }
+    }
+
+    public override async ValueTask<bool> TransformResponseAsync(
+        HttpContext httpContext, HttpResponseMessage? proxyResponse, CancellationToken cancellationToken)
+    {
+        var copy = await base.TransformResponseAsync(httpContext, proxyResponse, cancellationToken);
+        if (proxyResponse is not null)
+        {
+            onResponse?.Invoke(proxyResponse.StatusCode);
+        }
+
+        if (copy)
+        {
+            // Store cookies must never land on the gateway origin.
+            httpContext.Response.Headers.Remove("Set-Cookie");
+        }
+
+        return copy;
     }
 }
 

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
+using OneBiz.Gateway.Commerce;
 
 namespace OneBiz.Gateway.Entitlements;
 
@@ -30,6 +31,14 @@ internal sealed class ModuleAuthorizationResultHandler : IAuthorizationMiddlewar
                     ["upgradeTo"] = denial.UpgradeTo,
                     ["upgradeUrl"] = "/api/platform/subscription",
                 }).ExecuteAsync(context);
+        }
+
+        if (result.Forbidden && context.User.Identity?.IsAuthenticated == true
+            && result.AuthorizationFailure?.FailureReasons.Any(r => r.Handler is CommerceAdminHandler) == true)
+        {
+            return TypedResults.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Tenant admin role required").ExecuteAsync(context);
         }
 
         return _default.HandleAsync(next, context, policy, result);

@@ -21,6 +21,7 @@ builder.Services.AddTenantPlanRateLimiting(builder.Configuration);
 
 builder.AddPlatformProxy();
 builder.AddCommerceProxy();
+builder.Services.AddCommerceAdminProxy();
 
 var app = builder.Build();
 
@@ -40,6 +41,7 @@ app.MapDefaultEndpoints();
 app.MapBffEndpoints();
 app.MapModuleEndpoints();
 app.MapCommerceProxy();
+app.MapCommerceAdminProxy();
 app.MapReverseProxy();
 
 app.Run();

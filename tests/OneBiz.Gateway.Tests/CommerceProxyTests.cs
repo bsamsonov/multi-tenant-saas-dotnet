@@ -289,8 +289,9 @@ public sealed class CommerceProxyTests
             }
             else
             {
+                // 403: the normalized path is /apps/commerce/admin, which this non-admin session may not enter.
                 Assert.True(
-                    response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound,
+                    response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound or HttpStatusCode.Forbidden,
                     $"Unexpected status {(int)response.StatusCode} for unforwarded request '{requestPath}'.");
             }
 

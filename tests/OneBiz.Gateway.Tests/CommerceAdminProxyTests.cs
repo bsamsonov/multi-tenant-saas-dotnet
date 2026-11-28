@@ -1,0 +1,634 @@
+using System.Net;
+using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.IdentityModel.Protocols;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using OneBiz.Gateway.Bff;
+using OneBiz.Gateway.Commerce;
+using OneBiz.Gateway.Entitlements;
+using Wolverine;
+
+namespace OneBiz.Gateway.Tests;
+
+public sealed class CommerceAdminProxyTests
+{
+    private static readonly string AdminToken = EntitlementTestSession.CreateAccessToken(
+        """{"organization":["bakery-a","bakery-b"],"realm_access":{"roles":["offline_access","tenant-admin"]}}""");
+
+    private static readonly string MemberToken = EntitlementTestSession.CreateAccessToken(
+        """{"organization":["bakery-a","bakery-b"],"realm_access":{"roles":["offline_access"]}}""");
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task TenantAdminApiCallIsForwardedWithTheMedusaBearerAndWithoutBrowserCredentials()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        // No X-CSRF header: the Medusa SPA cannot send it.
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/apps/commerce/admin/users/me?fields=id,email");
+        request.Headers.Add("Cookie", "__Host-onebiz=session-secret");
+        request.Headers.Add("Authorization", "Bearer browser-jwt");
+        request.Headers.Add("X-CSRF", "1");
+        request.Headers.Add("X-Tenant-Id", "bakery-b");
+        request.Headers.Add("x-publishable-api-key", "pk_forged");
+        request.Headers.Add("x-onebiz-sso-secret", "forged");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+        using var json = await ReadJsonAsync(response);
+        Assert.Equal("GET", json.RootElement.GetProperty("method").GetString());
+        Assert.Equal("/admin/users/me", json.RootElement.GetProperty("path").GetString());
+        Assert.Equal("?fields=id,email", json.RootElement.GetProperty("query").GetString());
+        Assert.Equal("Bearer medusa-jwt-1", json.RootElement.GetProperty("authorization").GetString());
+        Assert.False(json.RootElement.GetProperty("hasCookie").GetBoolean());
+        Assert.False(json.RootElement.GetProperty("hasCsrf").GetBoolean());
+        Assert.False(json.RootElement.GetProperty("hasTenantHeader").GetBoolean());
+        Assert.False(json.RootElement.GetProperty("hasPublishableKey").GetBoolean());
+        Assert.False(json.RootElement.GetProperty("hasSsoSecret").GetBoolean());
+
+        var asked = Assert.Single(fixture.Tokens.Requests);
+        Assert.Equal("bakery-a", asked.Tenant);
+        Assert.Equal(new Uri("http://store-a.test"), asked.StoreEndpoint);
+        Assert.Equal(new CommerceAdminIdentity("user-1", "alice@example.test", true, "Alice", "Baker"), asked.Identity);
+    }
+
+    [Fact]
+    public async Task TheTokenIsRequestedOncePerUserAcrossCalls()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        for (var i = 0; i < 2; i++)
+        {
+            using var response = await client.GetAsync("/apps/commerce/admin/products", Ct);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var json = await ReadJsonAsync(response);
+            Assert.Equal("Bearer medusa-jwt-1", json.RootElement.GetProperty("authorization").GetString());
+        }
+
+        Assert.Single(fixture.Tokens.Requests);
+    }
+
+    [Fact]
+    public async Task StoreRejectingTheTokenEvictsItFromTheCache()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var response = await client.GetAsync("/apps/commerce/admin/expired", Ct);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.Equal([("bakery-a", "user-1")], fixture.Tokens.Invalidated);
+    }
+
+    [Fact]
+    public async Task PostBodyIsForwardedAndStoreCookiesAreDropped()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/apps/commerce/admin/products")
+        {
+            Content = new StringContent("""{"title":"Rye"}""", Encoding.UTF8, "application/json"),
+        };
+        request.Headers.Add("Origin", "http://localhost");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+        using var json = await ReadJsonAsync(response);
+        Assert.Equal("""{"title":"Rye"}""", json.RootElement.GetProperty("body").GetString());
+    }
+
+    [Theory]
+    [InlineData("https://evil.test", null, false)]
+    [InlineData("null", null, false)]
+    [InlineData("http://localhost:81", null, false)]
+    [InlineData("https://localhost", null, false)]
+    [InlineData("http://localhost", null, true)]
+    [InlineData("HTTP://LOCALHOST", null, true)]
+    [InlineData(null, "same-origin", true)]
+    [InlineData(null, "cross-site", false)]
+    [InlineData(null, "same-site", false)]
+    [InlineData(null, "none", false)]
+    [InlineData(null, null, false)]
+    [InlineData("https://evil.test", "same-origin", false)]
+    public async Task UnsafeAdminCallsRequireTheGatewaysOwnOrigin(string? origin, string? fetchSite, bool allowed)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/apps/commerce/admin/products")
+        {
+            Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+        };
+        if (origin is not null)
+        {
+            request.Headers.Add("Origin", origin);
+        }
+
+        if (fetchSite is not null)
+        {
+            request.Headers.Add("Sec-Fetch-Site", fetchSite);
+        }
+
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(allowed ? HttpStatusCode.Created : HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(allowed ? 1 : 0, fixture.Store.Requests.Count);
+        Assert.Equal(allowed ? 1 : 0, fixture.Tokens.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("PUT")]
+    [InlineData("PATCH")]
+    [InlineData("DELETE")]
+    public async Task OtherUnsafeMethodsAreOriginChecked(string method)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var foreign = new HttpRequestMessage(new HttpMethod(method), "/apps/commerce/admin/products/p1");
+        foreign.Headers.Add("Origin", "https://evil.test");
+        using var rejected = await client.SendAsync(foreign, Ct);
+        Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
+
+        using var own = new HttpRequestMessage(new HttpMethod(method), "/apps/commerce/admin/products/p1");
+        own.Headers.Add("Origin", "http://localhost");
+        using var accepted = await client.SendAsync(own, Ct);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.Single(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task StoreApiStillRequiresTheCsrfHeaderAndAdminApiDoesNot()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var store = await client.GetAsync("/apps/commerce/store/products", Ct);
+        using var admin = await client.GetAsync("/apps/commerce/admin/products", Ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, store.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, admin.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/apps/commerce/app/", "/apps/commerce/app/")]
+    [InlineData("/apps/commerce/app", "/apps/commerce/app")]
+    [InlineData("/apps/commerce/app/assets/x.js", "/apps/commerce/app/assets/x.js")]
+    [InlineData("/apps/commerce/app/orders/ord_1?tab=items", "/apps/commerce/app/orders/ord_1")]
+    public async Task AdminSpaIsServedFromTheSamePathWithoutABearerOrRateLimit(string requestPath, string upstreamPath)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, requestPath);
+        request.Headers.Add("Cookie", "__Host-onebiz=session-secret");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(response.Headers.Contains("Set-Cookie"));
+        using var json = await ReadJsonAsync(response);
+        Assert.Equal(upstreamPath, json.RootElement.GetProperty("path").GetString());
+        Assert.Equal("", json.RootElement.GetProperty("authorization").GetString());
+        Assert.False(json.RootElement.GetProperty("hasCookie").GetBoolean());
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    [Fact]
+    public async Task AdminSpaAcceptsOnlyReadMethods()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, "/apps/commerce/app/"), Ct);
+        using var post = await client.PostAsync("/apps/commerce/app/", new StringContent("{}"), Ct);
+
+        Assert.Equal(HttpStatusCode.OK, head.StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, post.StatusCode);
+    }
+
+    [Fact]
+    public async Task MemberWithoutTheTenantAdminRoleIsForbiddenOnBothRoutes()
+    {
+        await using var fixture = await Fixture.StartAsync(accessToken: MemberToken);
+        using var client = fixture.CreateClient();
+
+        foreach (var path in new[] { "/apps/commerce/app/", "/apps/commerce/admin/users/me" })
+        {
+            using var response = await client.GetAsync(path, Ct);
+
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+            using var problem = await ReadJsonAsync(response);
+            Assert.Equal("Tenant admin role required", problem.RootElement.GetProperty("title").GetString());
+        }
+
+        Assert.Empty(fixture.Store.Requests);
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    [Fact]
+    public async Task AdminRoleOfAnotherTenantsTokenDoesNotHelpWithoutMembership()
+    {
+        var token = EntitlementTestSession.CreateAccessToken(
+            """{"organization":["bakery-b"],"realm_access":{"roles":["tenant-admin"]}}""");
+        await using var fixture = await Fixture.StartAsync(accessToken: token);
+        using var client = fixture.CreateClient();
+
+        using var response = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task AnonymousApiCallGets401AndAnonymousPageNavigationIsRedirectedToLogin()
+    {
+        await using var fixture = await Fixture.StartAsync(session: false);
+        using var client = fixture.CreateClient();
+
+        using var api = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
+        using var page = await client.GetAsync("/apps/commerce/app/", Ct);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, api.StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, page.StatusCode);
+        Assert.Equal("identity.test", page.Headers.Location?.Host);
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task LogoutOfTheSpaEndsLocallyWithoutCallingTheStore()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Delete, "/apps/commerce/auth/session");
+        request.Headers.Add("Origin", "http://localhost");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Empty(fixture.Store.Requests);
+
+        using var foreign = new HttpRequestMessage(HttpMethod.Delete, "/apps/commerce/auth/session");
+        foreign.Headers.Add("Origin", "https://evil.test");
+        using var rejected = await client.SendAsync(foreign, Ct);
+        Assert.Equal(HttpStatusCode.Forbidden, rejected.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("GET", "/apps/commerce/auth/user/providers")]
+    [InlineData("POST", "/apps/commerce/auth/user/emailpass")]
+    [InlineData("GET", "/apps/commerce/auth/session")]
+    [InlineData("GET", "/apps/commerce/auth/mfa/factors")]
+    public async Task OtherMedusaAuthCallsAreNotOffered(string method, string path)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(new HttpMethod(method), path);
+        request.Headers.Add("Origin", "http://localhost");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task TenantWithoutAStoreGetsNotFound()
+    {
+        await using var fixture = await Fixture.StartAsync(withStore: false);
+        using var client = fixture.CreateClient();
+
+        using var admin = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
+        using var app = await client.GetAsync("/apps/commerce/app/", Ct);
+
+        Assert.Equal(HttpStatusCode.NotFound, admin.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, app.StatusCode);
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    [Fact]
+    public async Task TenantWithoutASingleSignOnSecretGetsServiceUnavailable()
+    {
+        await using var fixture = await Fixture.StartAsync(fakeTokens: false);
+        using var client = fixture.CreateClient();
+
+        using var admin = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, admin.StatusCode);
+        Assert.Equal("application/problem+json", admin.Content.Headers.ContentType?.MediaType);
+        using var problem = await ReadJsonAsync(admin);
+        Assert.Equal("Commerce admin single sign-on is not configured", problem.RootElement.GetProperty("title").GetString());
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task FailedSingleSignOnBecomesBadGatewayWithoutDetails()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        fixture.Tokens.Failure = new CommerceSsoException("internal-store-detail");
+        using var client = fixture.CreateClient();
+
+        using var response = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.DoesNotContain("internal-store-detail", await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task SessionWithoutEmailCannotBeSignedIn()
+    {
+        await using var fixture = await Fixture.StartAsync(withEmail: false);
+        using var client = fixture.CreateClient();
+
+        using var response = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    [Theory]
+    [InlineData("/apps/commerce/admin/../store/products")]
+    [InlineData("/apps/commerce/admin/..%2Fstore")]
+    [InlineData("/apps/commerce/admin/%2e%2e/auth")]
+    [InlineData("/apps/commerce/admin/users/..\\..")]
+    [InlineData("/apps/commerce/admin/%252e%252e/x")]
+    [InlineData("/apps/commerce/app/../admin/users")]
+    [InlineData("/apps/commerce/app/%2e%2e/%2e%2e/admin")]
+    [InlineData("/apps/commerce/app/..%5cadmin")]
+    public async Task DotSegmentPathsAreRejectedBeforeForwarding(string rawPath)
+    {
+        await using var fixture = await Fixture.StartAsync();
+
+        // Bypass HttpClient URI normalization to simulate raw requests (such as curl --path-as-is).
+        var context = await fixture.Host.Server.SendAsync(c =>
+        {
+            c.Request.Method = HttpMethods.Get;
+            c.Request.Path = new PathString(rawPath);
+        }, Ct);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
+        Assert.Empty(fixture.Store.Requests);
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    [Fact]
+    public async Task AdminPathPrefixesDoNotMatchLongerSegments()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        // Not /apps/commerce/app/...: falls to the module placeholder, never to the store.
+        using var response = await client.GetAsync("/apps/commerce/application/x", Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Theory]
+    [InlineData("/apps/commerce/admin/users/me", true)]
+    [InlineData("/apps/commerce/admin", true)]
+    [InlineData("/apps/commerce/auth/session", true)]
+    [InlineData("/apps/commerce/app/", false)]
+    [InlineData("/apps/commerce/app/assets/x.js", false)]
+    [InlineData("/apps/commerce/administrators", false)]
+    [InlineData("/apps/commerce/store/products", true)]
+    public void AdminCallsAreApiCallsAndTheSpaPagesAreNavigations(string path, bool apiCall)
+    {
+        var context = new DefaultHttpContext();
+        context.Request.Path = path;
+
+        Assert.Equal(apiCall, BffPaths.IsApiCall(context.Request));
+        Assert.Equal(apiCall && !path.StartsWith("/apps/commerce/a", StringComparison.Ordinal), BffPaths.RequiresCsrfHeader(context.Request));
+    }
+
+    [Fact]
+    public void IdentityComesFromThePrincipalWithTheAccessTokenAsFallback()
+    {
+        var token = EntitlementTestSession.CreateAccessToken(
+            """{"sub":"from-token","email":"token@example.test","email_verified":true,"given_name":"Tok"}""");
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim("sub", "from-principal"),
+            new Claim("email", "alice@example.test"),
+            new Claim("given_name", "  "),
+        ], "test"));
+
+        var identity = CommerceAdminProxy.ToIdentity(principal, token);
+
+        Assert.Equal(new CommerceAdminIdentity("from-principal", "alice@example.test", true, null, null), identity);
+        Assert.Null(CommerceAdminProxy.ToIdentity(new ClaimsPrincipal(), "not-a-jwt"));
+    }
+
+    private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response) =>
+        await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(Ct), cancellationToken: Ct);
+
+    private sealed class Fixture : IAsyncDisposable
+    {
+        private readonly WebApplication _store;
+
+        private Fixture(WebApplication store, WebApplicationFactory<Program> host, FakeTokenSource tokens, StoreRecorder recorder)
+        {
+            _store = store;
+            Host = host;
+            Tokens = tokens;
+            Store = recorder;
+        }
+
+        public WebApplicationFactory<Program> Host { get; }
+
+        public FakeTokenSource Tokens { get; }
+
+        public StoreRecorder Store { get; }
+
+        public HttpClient CreateClient() =>
+            Host.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+        public static async Task<Fixture> StartAsync(
+            string? accessToken = null, bool session = true, bool withStore = true, bool fakeTokens = true, bool withEmail = true)
+        {
+            var recorder = new StoreRecorder();
+            var store = await StartFakeStoreAsync(recorder);
+            var invoker = new HttpMessageInvoker(store.GetTestServer().CreateHandler());
+            var tokens = new FakeTokenSource();
+            var entitlements = new StubEntitlementSource();
+            if (withStore)
+            {
+                entitlements.Stores["bakery-a"] = new CommerceStore(new Uri("http://medusa-bakery-a"), "pk_bakery_a");
+            }
+
+            var testSession = new EntitlementTestSession("bakery-a", true, accessToken ?? AdminToken);
+            if (withEmail)
+            {
+                ((ClaimsIdentity)testSession.User.Identity!).AddClaims(
+                [
+                    new Claim("email", "alice@example.test"),
+                    new Claim("email_verified", "true", ClaimValueTypes.Boolean),
+                    new Claim("given_name", "Alice"),
+                    new Claim("family_name", "Baker"),
+                ]);
+            }
+
+            var resolver = new StubDestinationResolver();
+            resolver.Destinations["http://medusa-bakery-a"] = new Uri("http://store-a.test");
+            var root = new WebApplicationFactory<Program>();
+            var host = root.WithWebHostBuilder(builder =>
+            {
+                builder.UseSetting("hostBuilder:reloadConfigOnChange", "false");
+                builder.UseSetting("Oidc:Authority", "https://identity.test");
+                builder.UseSetting("ConnectionStrings:rabbitmq", "amqp://guest:guest@localhost");
+                builder.ConfigureTestServices(services =>
+                {
+                    services.DisableAllExternalWolverineTransports();
+                    services.RemoveAll<IDistributedCache>();
+                    services.AddDistributedMemoryCache();
+                    if (session)
+                    {
+                        testSession.Register(services);
+                    }
+                    else
+                    {
+                        // The real cookie and OIDC handlers, without a discovery document to download.
+                        services.PostConfigure<OpenIdConnectOptions>(OpenIdConnectDefaults.AuthenticationScheme, options =>
+                            options.ConfigurationManager = new StaticConfigurationManager<OpenIdConnectConfiguration>(
+                                new OpenIdConnectConfiguration { AuthorizationEndpoint = "https://identity.test/authorize" }));
+                    }
+
+                    services.AddSingleton<IEntitlementSource>(entitlements);
+                    services.AddSingleton<ICommerceDestinationResolver>(resolver);
+                    services.AddSingleton<ICommerceForwarderClient>(new StubForwarderClient(invoker));
+                    if (fakeTokens)
+                    {
+                        services.RemoveAll<ICommerceAdminTokenSource>();
+                        services.AddSingleton<ICommerceAdminTokenSource>(tokens);
+                    }
+                });
+            });
+            return new Fixture(store, host, tokens, recorder);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Host.DisposeAsync();
+            await _store.DisposeAsync();
+        }
+    }
+
+    private sealed class StoreRecorder
+    {
+        public List<string> Requests { get; } = [];
+    }
+
+    private static async Task<WebApplication> StartFakeStoreAsync(StoreRecorder recorder)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseTestServer();
+        var app = builder.Build();
+        app.Map("{**path}", async (HttpContext http) =>
+        {
+            recorder.Requests.Add($"{http.Request.Method} {http.Request.Path}");
+            using var reader = new StreamReader(http.Request.Body, Encoding.UTF8);
+            var body = await reader.ReadToEndAsync(http.RequestAborted);
+            http.Response.Headers.Append("Set-Cookie", "connect.sid=medusa-cookie; Path=/; HttpOnly");
+            http.Response.StatusCode = http.Request.Path.Value == "/admin/expired"
+                ? StatusCodes.Status401Unauthorized
+                : HttpMethods.IsPost(http.Request.Method) ? StatusCodes.Status201Created : StatusCodes.Status200OK;
+            await http.Response.WriteAsJsonAsync(new
+            {
+                method = http.Request.Method,
+                path = http.Request.Path.Value,
+                query = http.Request.QueryString.Value,
+                authorization = http.Request.Headers.Authorization.ToString(),
+                hasCookie = http.Request.Headers.ContainsKey("Cookie"),
+                hasCsrf = http.Request.Headers.ContainsKey("X-CSRF"),
+                hasTenantHeader = http.Request.Headers.ContainsKey("X-Tenant-Id"),
+                hasPublishableKey = http.Request.Headers.ContainsKey("x-publishable-api-key"),
+                hasSsoSecret = http.Request.Headers.ContainsKey("x-onebiz-sso-secret"),
+                body,
+            }, http.RequestAborted);
+        });
+        await app.StartAsync(Ct);
+        return app;
+    }
+
+    private sealed record TokenRequest(string Tenant, Uri StoreEndpoint, CommerceAdminIdentity Identity);
+
+    private sealed class FakeTokenSource : ICommerceAdminTokenSource
+    {
+        private readonly Dictionary<(string, string), string> _cache = [];
+
+        public List<TokenRequest> Requests { get; } = [];
+
+        public List<(string Tenant, string Subject)> Invalidated { get; } = [];
+
+        public Exception? Failure { get; set; }
+
+        public ValueTask<string> GetTokenAsync(
+            string tenant, Uri storeEndpoint, CommerceAdminIdentity identity, CancellationToken cancellationToken)
+        {
+            if (Failure is not null)
+            {
+                throw Failure;
+            }
+
+            if (_cache.TryGetValue((tenant, identity.Subject), out var cached))
+            {
+                return ValueTask.FromResult(cached);
+            }
+
+            Requests.Add(new TokenRequest(tenant, storeEndpoint, identity));
+            return ValueTask.FromResult(_cache[(tenant, identity.Subject)] = $"medusa-jwt-{Requests.Count}");
+        }
+
+        public void Invalidate(string tenant, string subject)
+        {
+            Invalidated.Add((tenant, subject));
+            _cache.Remove((tenant, subject));
+        }
+    }
+
+    private sealed class StubEntitlementSource : IEntitlementSource
+    {
+        public Dictionary<string, CommerceStore> Stores { get; } = new(StringComparer.Ordinal);
+
+        public ValueTask<TenantEntitlements> GetAsync(string tenant, string accessToken, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(new TenantEntitlements(
+                tenant,
+                "free",
+                new HashSet<string>(StringComparer.Ordinal) { "crm", "commerce" },
+                Stores.GetValueOrDefault(tenant)));
+
+        public ValueTask<EntitlementPlan[]> GetPlansAsync(string accessToken, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<EntitlementPlan[]>([]);
+    }
+
+    private sealed class StubDestinationResolver : ICommerceDestinationResolver
+    {
+        public Dictionary<string, Uri> Destinations { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public ValueTask<Uri?> ResolveAsync(Uri storeUrl, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(Destinations.GetValueOrDefault(storeUrl.AbsoluteUri.TrimEnd('/')));
+    }
+
+    private sealed class StubForwarderClient(HttpMessageInvoker invoker) : ICommerceForwarderClient
+    {
+        public HttpMessageInvoker Invoker { get; } = invoker;
+    }
+}
