@@ -1,0 +1,176 @@
+# ADR-009: Single sign-on into the commerce admin
+
+- **Status:** accepted
+- **Date:** 2026-11-28
+
+## Context
+
+[ADR-007](0007-commerce-store-per-tenant.md) provisions one Medusa v2 (`2.23.1`) store container and PostgreSQL database
+per tenant, reachable from browsers only through `OneBiz.Gateway` (`/apps/commerce/store/**`). Admin and auth routes
+were left unproxied pending single sign-on.
+
+OneBiz is built around "One Login": a tenant admin already signed in through Keycloak and the gateway BFF must be able
+to open their selected tenant's Medusa Admin dashboard without a second set of credentials or a separate login flow.
+Medusa's official OIDC provider (`@medusajs/auth-oidc`) and RBAC are Enterprise-licensed (requiring
+`MEDUSA_LICENSE_KEY`), while the rest of Medusa v2 is MIT-licensed. OneBiz uses only MIT-licensed Medusa core, so both
+single sign-on and role enforcement must be provided by the platform.
+
+## Decision
+
+Use forward-auth in `OneBiz.Gateway` paired with a server-to-server token exchange and just-in-time (JIT) user
+provisioning on each Medusa store.
+
+**Gateway as the single policy decision point**
+
+- Every commerce admin route requires two ASP.NET Core authorization policies: `module:commerce`
+  ([ADR-004](0004-entitlements-and-rate-limits-at-the-gateway.md)) and `commerce-admin`
+  (`CommerceAdminRequirement` / `CommerceAdminHandler` in `src/OneBiz.Gateway/Commerce/CommerceAdminAuthorization.cs`).
+- `CommerceAdminHandler` verifies an authenticated server-side BFF session (`__Host-onebiz` cookie backed by Redis), a
+  selected tenant stored in session properties (`TenantSelection.Get`, never a browser header), membership in that
+  tenant from the access token's `organization` claim (`TenantClaims.HasMembership`), and the `tenant-admin` realm role
+  from `realm_access.roles` (`RealmRoles.HasRole`). Both membership and role are read from the access token rather than
+  the cookie principal so removals take effect on token refresh.
+- Authenticated callers without the `tenant-admin` role or tenant membership receive `403 application/problem+json`
+  with title `"Tenant admin role required"` (`ModuleAuthorizationResultHandler`). Unauthenticated requests follow
+  `BffPaths.IsApiCall`: `/apps/commerce/admin/**` returns `401` (fetch calls), whereas `/apps/commerce/app` and
+  `/apps/commerce/app/**` are browser navigations and redirect (`302`) to Keycloak login.
+- `CommerceAdminProxy` (`src/OneBiz.Gateway/Commerce/CommerceAdminProxy.cs`) maps two forwarding surfaces and reuses
+  `CommerceProxy.ResolveStoreAsync` (cached `RequestTenantEntitlements` snapshot + `ServiceEndpointResolver`, returning
+  `404` when the tenant has no provisioned store and `503` when no endpoint resolves):
+  - `GET` and `HEAD` on `/apps/commerce/app` and `/apps/commerce/app/{**rest}` forward to the same path on the store
+    without a bearer token and without tenant plan rate limiting, because loading the admin SPA triggers dozens of
+    static asset requests.
+  - `/apps/commerce/admin/{**rest}` forwards to `/admin/{rest}` under `TenantPlanRateLimiterPolicy`
+    ([ADR-004](0004-entitlements-and-rate-limits-at-the-gateway.md)), injecting `Authorization: Bearer <medusa-jwt>`.
+- Both routes reject dot segments, backslashes, and deeply nested percent-encoding (`CommerceProxy.HasUnsafePathSegment`,
+  `400`) and verify the resolved destination path prefix. `CommerceStoreTransformer` clears `Host`, strips browser
+  `Cookie`, `Authorization`, `X-CSRF`, `X-Tenant-Id`, `x-publishable-api-key`, and `x-onebiz-sso-secret`, and strips
+  `Set-Cookie` from store responses so Medusa cookies (such as `connect.sid`) never reach the gateway origin.
+
+**Server-to-server token exchange and caching**
+
+- `MedusaAdminTokenSource` (`src/OneBiz.Gateway/Commerce/CommerceAdminTokenSource.cs`, 5-second HTTP timeout) reads the
+  user's OIDC identity (`sub`, `email`, `email_verified`, optional `given_name`/`family_name`, from the OIDC principal
+  with fallback to the access token; a session missing `sub` or `email` fails with `403`) and posts it with the
+  `x-onebiz-sso-secret` header to `POST /onebiz/sso/token` on the resolved store endpoint:
+
+```json
+{
+  "subject": "<keycloak-sub>",
+  "email": "alice@example.test",
+  "email_verified": true,
+  "first_name": "Alice",
+  "last_name": "Baker"
+}
+```
+
+  The store responds with `200 OK` and `{"token": "<medusa-jwt>", "expires_in": 900, "user_id": "user_01..."}`.
+
+- Each store has its own persisted 32-character secret parameter in `OneBiz.AppHost` (`medusa-<tenant>-sso-secret`),
+  passed to the store as `ONEBIZ_SSO_SECRET` and to the gateway as `Commerce__Sso__Stores__<tenant>__Secret`
+  (`CommerceSsoOptions`, validated on startup so configured secrets cannot be empty). A missing tenant secret returns
+  `503`; any upstream error, invalid payload, or transport/timeout failure returns `502` without leaking upstream
+  details.
+- Issued tokens are cached in local `IMemoryCache` under `commerce-admin-token:<tenant>:<subject>` for
+  `min(expires_in - 60 s, 10 min)` (uncached if `expires_in <= 60 s`). Sixteen striped `SemaphoreSlim` locks coalesce
+  parallel SPA requests on cold load into a single upstream SSO call per user.
+- The Medusa token never reaches the browser and is never written to Redis. Ending the OneBiz session cuts admin
+  access immediately because the BFF session is the only way through the proxy. If a store answers `401` to a forwarded
+  admin call (for example after secret rotation or early expiry), `CommerceAdminProxy` evicts the cached token
+  (`Invalidate`) so the next request fetches a fresh one; in-request retries are not attempted because request bodies
+  cannot be replayed.
+
+**Medusa SSO endpoint and JIT user provisioning**
+
+- `apps/medusa/src/api/onebiz/sso/token/route.ts` sets `AUTHENTICATE = false` and validates `x-onebiz-sso-secret`
+  against `process.env.ONEBIZ_SSO_SECRET` with `crypto.timingSafeEqual` (`503` if unset, `401` on mismatch, `400` on
+  invalid body). Because the gateway only proxies `/store`, `/admin`, and `/apps/commerce/app`, `/onebiz/**` is never
+  reachable from browsers.
+- User resolution is idempotent:
+  1. Look up an auth identity in `Modules.AUTH` by provider `"onebiz-gateway"` and `entity_id = subject`. If linked to
+     a `user_id`, refresh `first_name`/`last_name` when changed and return it.
+  2. Otherwise require `email_verified === true` (`403` if unverified). Create (or complete an orphaned)
+     `onebiz-gateway` auth identity, then look up a Medusa user in `Modules.USER` by lowercased email. If found, link
+     `app_metadata.user_id` to that user and refresh the name—needed because Keycloak re-imports the demo realm on
+     every dev start, changing subjects for the same person.
+  3. If no user exists for that email, create one via `createUserAccountWorkflow` linked to the auth identity.
+  4. Parallel first requests for the same subject race on the unique provider identity; a failing loser re-queries by
+     provider identity and returns the winner's user.
+- The route signs a 15-minute (`900` s) JWT with `generateJwtToken` using the store's `projectConfig.http.jwtSecret`
+  and the same payload shape Medusa signs for its own logins (`actor_id`, `actor_type: "user"`, `auth_identity_id`,
+  `app_metadata: { user_id }`, `user_metadata: {}`). Medusa's standard
+  `authenticate("user", ["session", "bearer", "api-key"])` middleware accepts this bearer token on `/admin/**` with no
+  changes to Medusa core.
+
+**Admin SPA hosting and build-time origin**
+
+- `apps/medusa/medusa-config.ts` sets `admin.path = "/apps/commerce/app"`—the exact public path served by the
+  gateway—so asset URLs and client-side routes work behind the proxy without HTML rewriting.
+- `admin.backendUrl` comes from `MEDUSA_BACKEND_URL`, an absolute URL baked into the SPA bundle at `medusa build`
+  (`apps/medusa/Dockerfile` defaults to `https://localhost:7008/apps/commerce`, passed as a build arg by
+  `OneBiz.AppHost` to match the gateway's `https` launch profile). All tenants behind one gateway origin share a single
+  image while keeping runtime secrets per container.
+
+**CSRF protection and SPA logout**
+
+- Cookie-authenticated API calls on the gateway normally require `X-CSRF: 1` (`CsrfHeaderMiddleware`), which the
+  third-party Medusa Admin SPA cannot send.
+- `BffPaths.IsCommerceAdminApi` exempts `/apps/commerce/admin` and `/apps/commerce/auth` from `X-CSRF: 1`
+  (`BffPaths.RequiresCsrfHeader`). Instead, `CsrfHeaderMiddleware` enforces a same-origin check on unsafe methods
+  (everything except `GET`, `HEAD`, and `OPTIONS`) before authentication or rate limiting: a single `Origin` header
+  must match `{scheme}://{host}` (case-insensitive), or—only when `Origin` is absent—`Sec-Fetch-Site` must be
+  `same-origin`; otherwise `403`. This stacks on top of the `__Host-onebiz` session cookie's `SameSite=Lax` policy.
+- `DELETE /apps/commerce/auth/session` (invoked by the SPA's logout button) is answered locally by the gateway with
+  `204 No Content` without calling the store (still subject to the same-origin check). The only real session is the
+  OneBiz BFF session ended at `/bff/logout`. Every other `/apps/commerce/auth/{**rest}` call returns
+  `404 application/problem+json` ("Commerce admin sign-in is handled by OneBiz") without reaching the store.
+
+**Verification**
+
+- Gateway tests (`tests/OneBiz.Gateway.Tests/CommerceAdminProxyTests.cs`, `MedusaAdminTokenSourceTests.cs`, and
+  `RealmRolesTests.cs`) cover bearer injection, browser header and `Set-Cookie` stripping, `401` cache eviction,
+  same-origin checks on unsafe methods, anonymous `401` vs `302`, `tenant-admin` and organization membership
+  enforcement, missing-store `404` / missing-secret `503` / SSO failure `502`, dot-segment rejection, token caching
+  with parallel coalescing, and local `/apps/commerce/auth/**` handling.
+- End-to-end verification on the running stack (`commerce_admin_check.py`, 19/19 checks alongside 397 passing .NET
+  tests) confirmed: anonymous admin API returns `401` and the SPA redirects (`302`) to login; `alice` loads the SPA and
+  its assets; `users/me` returns `alice` with a stable user ID on repeat calls (idempotent JIT); switching to `bakery-b`
+  yields a distinct Medusa user ID in that separate silo and returns `404` for a `bakery-a` order ID; `bob` (member
+  without `tenant-admin`) receives `403`; a foreign `Origin` `POST` receives `403`; and no `connect.sid` cookie reaches
+  the browser.
+
+## Consequences
+
+- **One login and one authorization model in .NET.** Tenant admins reach their store dashboard with no second login, no
+  Keycloak client or redirect URI per store, and no Enterprise-licensed Medusa modules.
+- **Immediate revocation.** Revoking the OneBiz session (RP-initiated or back-channel logout) cuts off Medusa admin
+  access immediately because the Medusa JWT never leaves the gateway.
+- **Every JIT user is a full store admin.** MIT-licensed Medusa has no RBAC, so access must stay restricted to the
+  `tenant-admin` realm role in the gateway.
+- **No Medusa user deprovisioning.** Users removed from a tenant or demoted from `tenant-admin` remain in Medusa's
+  database; the records are stale but unusable without gateway access.
+- **Shared-secret trust boundary.** Each store trusts any caller presenting its `ONEBIZ_SSO_SECRET` to mint admin
+  tokens. In local development the store container port is published on localhost; production deployments must isolate
+  store endpoints from untrusted networks.
+- **Seed admin credentials remain.** The per-store emailpass admin (`MEDUSA_ADMIN_EMAIL` / `MEDUSA_ADMIN_PASSWORD`)
+  stays active for `OneBiz.MigrationService` store registration ([ADR-007](0007-commerce-store-per-tenant.md)).
+- **One admin build per gateway origin.** Because `MEDUSA_BACKEND_URL` is baked into the SPA at `medusa build`,
+  changing the public gateway origin requires rebuilding the Medusa image.
+- **Inert SPA login screen after in-app logout.** Clicking Medusa's own logout button calls
+  `DELETE /apps/commerce/auth/session` (`204`) and navigates to the SPA's login form, which cannot sign in because
+  emailpass is not proxied; the real logout is `/bff/logout`.
+
+## Alternatives considered
+
+- **Custom Medusa auth provider (`AbstractAuthModuleProvider`) running OIDC Authorization Code flow against Keycloak
+  with a login widget.** Medusa would issue its own session cookie, which is preferable only if Medusa must operate
+  without the gateway. It requires a Keycloak client or redirect URI per store (or wildcard URIs), duplicates tenant and
+  role checks in TypeScript, exposes `/auth/**` through the gateway, and adds a second redirect dance and session to
+  revoke. Rejected.
+- **Medusa Enterprise OIDC provider (`@medusajs/auth-oidc`).** Built-in OIDC integration, but requires a commercial
+  Enterprise licence (`MEDUSA_LICENSE_KEY`). Rejected.
+- **Shared demo admin credentials injected by the gateway.** Avoids the SSO endpoint and JIT provisioning, but removes
+  per-user identity and audit attribution in the store. Rejected.
+- **Gateway minting Medusa JWTs directly with each store's `JWT_SECRET`.** Avoids calling the store to sign tokens,
+  but couples the gateway to Medusa's internal token payload format and user IDs, and JIT user creation/lookup would
+  still require a call to Medusa. Rejected.
