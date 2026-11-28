@@ -1,0 +1,103 @@
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using OneBiz.Gateway.Bff;
+
+namespace OneBiz.Gateway.Auth;
+
+internal static class BffAuthentication
+{
+    public static WebApplicationBuilder AddBffAuthentication(this WebApplicationBuilder builder)
+    {
+        var oidc = builder.Configuration.GetSection("Oidc");
+
+        builder.Services.AddSingleton<DistributedCacheTicketStore>();
+        builder.Services.AddSingleton<ITicketStore>(sp => sp.GetRequiredService<DistributedCacheTicketStore>());
+        builder.Services.AddSingleton<BackchannelLogoutValidator>();
+        builder.Services.AddSingleton<TokenRefresher>();
+        builder.Services.AddSingleton(TimeProvider.System);
+
+        builder.Services
+            .AddAuthentication(options =>
+            {
+                // Who are you? Read the session cookie. Not logged in? Send to Keycloak.
+                options.DefaultScheme = CookieAuthenticationDefaults.AuthenticationScheme;
+                options.DefaultChallengeScheme = OpenIdConnectDefaults.AuthenticationScheme;
+            })
+            .AddCookie(options =>
+            {
+                // __Host- prefix: the browser accepts the cookie only with Secure, Path=/ and no Domain.
+                options.Cookie.Name = "__Host-onebiz";
+                options.Cookie.HttpOnly = true;
+                options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+                options.Cookie.SameSite = SameSiteMode.Lax;
+                options.ExpireTimeSpan = TimeSpan.FromHours(8);
+                options.SlidingExpiration = true;
+
+                options.Events.OnValidatePrincipal = context =>
+                    context.HttpContext.RequestServices.GetRequiredService<TokenRefresher>().RefreshIfNeededAsync(context);
+
+                options.Events.OnRedirectToAccessDenied = context =>
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return Task.CompletedTask;
+                };
+            })
+            .AddOpenIdConnect(options =>
+            {
+                options.Authority = oidc["Authority"]
+                    ?? throw new InvalidOperationException("Oidc:Authority is not configured.");
+                options.ClientId = oidc["ClientId"];
+                options.ClientSecret = oidc["ClientSecret"];
+
+                // Authorization Code flow with PKCE. The code is exchanged for tokens on the back channel,
+                // the browser never sees the access token.
+                options.ResponseType = OpenIdConnectResponseType.Code;
+                options.UsePkce = true;
+                options.SaveTokens = true;
+                options.GetClaimsFromUserInfoEndpoint = false;
+                options.MapInboundClaims = false;
+                options.TokenValidationParameters.NameClaimType = "preferred_username";
+
+                options.Scope.Clear();
+                options.Scope.Add("openid");
+                options.Scope.Add("profile");
+                options.Scope.Add("email");
+                // Keycloak Organizations: put every organization (tenant) of the user into the "organization" claim.
+                // Plain "organization" would mean "pick one", and with two memberships the claim comes back empty.
+                options.Scope.Add("organization:*");
+
+                options.Events.OnRedirectToIdentityProvider = context =>
+                {
+                    // An API call without a session gets 401, not a redirect to the login page.
+                    if (BffPaths.IsApiCall(context.Request))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                        context.HandleResponse();
+                    }
+
+                    return Task.CompletedTask;
+                };
+
+                options.Events.OnTicketReceived = context =>
+                {
+                    // Start in the first tenant the user belongs to. The tenant switcher changes it later.
+                    var tenants = TenantClaims.Tenants(context.Principal);
+                    if (tenants.Count > 0 && context.Properties is not null)
+                    {
+                        TenantSelection.Set(context.Properties, tenants[0]);
+                    }
+
+                    return Task.CompletedTask;
+                };
+            });
+
+        // The cookie handler needs the ticket store, which comes from DI.
+        builder.Services
+            .AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
+            .Configure<ITicketStore>((options, store) => options.SessionStore = store);
+
+        return builder;
+    }
+}
