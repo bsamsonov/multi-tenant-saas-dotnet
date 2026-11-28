@@ -124,8 +124,11 @@ On Linux, if the services cannot reach Keycloak over TLS, trust the dev certific
 `dotnet dev-certs https --trust` and `export SSL_CERT_DIR="$HOME/.aspnet/dev-certs/trust:/usr/lib/ssl/certs"`.
 
 ```bash
-dotnet test
+dotnet test     # integration tests start PostgreSQL in Docker (Testcontainers)
 ```
+
+Schema changes: `dotnet tool restore`, then
+`dotnet ef migrations add <Name> --project src/OneBiz.Platform.Data --output-dir Migrations`.
 
 ### How a request is authenticated
 
@@ -148,6 +151,8 @@ src/
   OneBiz.AppHost/          Aspire orchestration
   OneBiz.ServiceDefaults/  OpenTelemetry, health checks, resilience
   OneBiz.Platform/         control plane API
+  OneBiz.Platform.Data/    control plane EF Core model and migrations
+  OneBiz.MigrationService/ applies migrations (and dev seed data), then exits
   OneBiz.Gateway/          YARP BFF
   OneBiz.Contracts/        integration event schemas
   OneBiz.Storefront/       Orchard Core module (planned)
@@ -163,6 +168,7 @@ docs/adr/                  architecture decision records
 - [x] **0. Skeleton:** Aspire AppHost with Postgres, Redis, RabbitMQ, Keycloak, MailPit. [ADR-001](docs/adr/0001-module-boundaries-and-data-ownership.md) boundaries, [ADR-002](docs/adr/0002-tenant-isolation-models.md) isolation.
 - [x] **1. One login:** Keycloak Organizations, BFF with OIDC + PKCE, sessions in Redis, token refresh, tenant switcher, RP-initiated and back-channel logout.
 - [ ] **2. Control plane:** tenants, plans, subscriptions, entitlements, RLS, isolation tests, per-plan rate limits.
+  Done so far: data model, migrations, plan catalog and current-tenant API.
 - [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.

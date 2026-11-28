@@ -3,9 +3,11 @@
   <ItemGroup>
     <ProjectReference Include="..\OneBiz.ServiceDefaults\OneBiz.ServiceDefaults.csproj" />
     <ProjectReference Include="..\OneBiz.Contracts\OneBiz.Contracts.csproj" />
+    <ProjectReference Include="..\OneBiz.Platform.Data\OneBiz.Platform.Data.csproj" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Aspire.Npgsql.EntityFrameworkCore.PostgreSQL" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
   </ItemGroup>
 

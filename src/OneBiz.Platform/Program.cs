@@ -1,4 +1,7 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using OneBiz.Platform.Data;
 using OneBiz.Platform.Endpoints;
 using OneBiz.Platform.Tenancy;
 
@@ -19,9 +22,20 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     });
 builder.Services.AddAuthorization();
 
+builder.Services.AddDbContext<PlatformDbContext>(options =>
+    options.UsePlatformDb(builder.Configuration.GetConnectionString("platformdb")
+        ?? throw new InvalidOperationException("Connection string 'platformdb' is not configured.")));
+builder.EnrichNpgsqlDbContext<PlatformDbContext>();
+
 builder.Services.AddScoped<TenantContext>();
+builder.Services.AddProblemDetails();
+builder.Services.ConfigureHttpJsonOptions(options =>
+    options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower)));
 
 var app = builder.Build();
+
+app.UseExceptionHandler();
+app.UseStatusCodePages();
 
 app.UseAuthentication();
 app.UseAuthorization();
@@ -31,10 +45,12 @@ app.MapDefaultEndpoints();
 app.MapGet("/", () => "OneBiz.Platform is running");
 
 var api = app.MapGroup("/api").RequireAuthorization();
+api.MapPlanEndpoints();
 
 // Everything below runs inside a tenant. The filter rejects the request before the handler
 // if the tenant is missing or the caller is not a member of it.
 var tenantApi = api.MapGroup("").AddEndpointFilter<TenantResolutionFilter>();
 tenantApi.MapMeEndpoints();
+tenantApi.MapTenantEndpoints();
 
 app.Run();
