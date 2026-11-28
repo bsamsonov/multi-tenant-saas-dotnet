@@ -181,7 +181,20 @@ The gateway forwards `/apps/commerce/store/**` to `/store/**` of the selected te
 discovery. It injects the tenant's publishable key and drops what the browser sent in `Cookie`, `Authorization`,
 `X-Tenant-Id` and `x-publishable-api-key`, as well as any `Set-Cookie` from the store. The calls need `X-CSRF: 1`
 like other API calls. A tenant without a store (for example one created by signup) gets `404`; provisioning stores
-for new tenants is not implemented yet. The Medusa admin is not exposed through the gateway until single sign-on.
+for new tenants is not implemented yet.
+
+### Commerce admin (single sign-on)
+
+A tenant admin opens `/apps/commerce/app/` on the gateway and lands in the Medusa admin of the selected tenant's
+store without a second login ([ADR-009](docs/adr/0009-single-sign-on-into-the-commerce-admin.md)). The gateway decides
+who enters: a session, membership in the selected tenant, the `tenant-admin` realm role and the `commerce` entitlement;
+everyone else gets `403`. It then asks the store's server-to-server endpoint `POST /onebiz/sso/token` (guarded by a
+per-store shared secret) for a 15-minute Medusa admin token. The store finds or creates the Medusa user just in time.
+The gateway caches the token in memory for up to ten minutes and adds it as `Authorization: Bearer` to
+`/apps/commerce/admin/**` → `/admin/**`. The token never reaches the browser, so ending the OneBiz session ends admin
+access. The SPA cannot send `X-CSRF`, so unsafe admin calls need a same-origin `Origin` (or
+`Sec-Fetch-Site: same-origin`) instead. The SPA's `DELETE /apps/commerce/auth/session` returns `204`; other Medusa
+`/auth` calls are not proxied. The admin build bakes the gateway URL (`https://localhost:7008/apps/commerce`).
 
 ### Plans and module access
 
@@ -220,7 +233,7 @@ an `inbox_events` deduplication row in the same database transaction as the `com
 
 ### Rate limits
 
-`/api/platform/**` and `/apps/**` share per-tenant token buckets: Free 60, Growth 300, Pro 1200,
+`/api/platform/**` and `/apps/**` (except the static admin SPA under `/apps/commerce/app/**`) share per-tenant token buckets: Free 60, Growth 300, Pro 1200,
 Business 3000 and Enterprise 10000 requests per minute. Callers without current membership in the selected
 tenant get 30 per user or IP. Configure these values in `RateLimits` (for example, `RateLimits:Free`).
 Unknown or unavailable plans use Free. After a failed plan lookup, `RateLimits:FailureCooldown` (default
@@ -269,7 +282,8 @@ docs/adr/                  architecture decision records
   - [x] **3.1 Event bus:** transactional outbox, `subscription.changed`, and gateway entitlement invalidation ([ADR-005](docs/adr/0005-integration-events-with-a-transactional-outbox.md)).
   - [x] **3.2 Tenant signup:** Keycloak organization with compensation, privileged `provision_tenant` function, `tenant.created` ([ADR-006](docs/adr/0006-tenant-signup-across-keycloak-and-postgres.md)).
   - [x] **3.3 Medusa per tenant:** a store container and database per tenant, store registry in the control plane, gateway forwarding with the tenant's publishable key ([ADR-007](docs/adr/0007-commerce-store-per-tenant.md)).
-  - [x] **3.4 Commerce events:** Medusa subscribers publish order, customer, and payment events to RabbitMQ; Platform consumes them idempotently via an inbox into RLS-protected read models.
+  - [x] **3.4 Commerce events:** Medusa subscribers publish order, customer, and payment events to RabbitMQ; Platform consumes them idempotently via an inbox into RLS-protected read models ([ADR-008](docs/adr/0008-commerce-events-into-the-control-plane.md)).
+  - [x] **3.5 Admin single sign-on:** forward-auth in the gateway and just-in-time Medusa users; the Medusa token stays on the server ([ADR-009](docs/adr/0009-single-sign-on-into-the-commerce-admin.md)).
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
 - [ ] **6. React shell:** app switcher, upgrade prompts.
