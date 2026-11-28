@@ -249,6 +249,14 @@ reaches `VipMinOrders` placed orders or `VipMinLifetimeValue` captured in any si
 `RepeatMinOrders` placed orders, and `new` otherwise (configured under `Crm:Segments`, defaults 2 / 5 / 500).
 Orders without a customer id are not attributed to any profile and do not count toward lifetime value.
 
+Inserting a new order from `commerce.order.placed` also writes an `OrderPlacedNotification` message to the
+PostgreSQL outbox in the same projection transaction, routed to Wolverine's durable local queue
+`order-notifications`. Its handler loads the tenant's `notification_email` (stored on the tenant at signup from
+the verified `email` claim, or seeded in dev, avoiding Keycloak calls on the hot path) and the order under RLS,
+then sends a plain-text email over SMTP to MailPit with MailKit (`Notifications:From` and `Notifications:AppBaseUrl`).
+SMTP failures retry with cooldown before moving to the error queue; delivery is at-least-once, and a deterministic
+`Message-Id` (`<order-{orderId}.{tenantSlug}@onebiz.test>`) lets mail clients collapse duplicates.
+
 ### Rate limits
 
 `/api/platform/**` and `/apps/**` (except the static admin SPA under `/apps/commerce/app/**`) share per-tenant token buckets: Free 60, Growth 300, Pro 1200,
