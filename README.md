@@ -185,8 +185,11 @@ tenant get 30 per user or IP. Configure these values in `RateLimits` (for exampl
 Unknown or unavailable plans use Free. After a failed plan lookup, `RateLimits:FailureCooldown` (default
 `00:00:05`) controls how long each gateway uses Free before retrying plan resolution for that tenant.
 Module authorization can still check entitlements during the cooldown.
+`POST /api/platform/subscription` has a separate bucket of five requests per minute per user (per IP
+without a user ID), configurable with `RateLimits:Billing`. Upgrades stay reachable when the tenant
+bucket is exhausted.
 
-Buckets hold one minute's budget and refill proportionally to elapsed time at a rate of one sixth of the
+Tenant buckets hold one minute's budget and refill proportionally to elapsed time at a rate of one sixth of the
 budget per 10 seconds (rounded down, at least one token per 10 seconds). Free recovers about one token
 per second. Once the gateway sees a plan change, it switches the tenant to that plan's bucket at once.
 Rejections return `429` with a problem body and `Retry-After` from the limiter lease, or an estimate of
