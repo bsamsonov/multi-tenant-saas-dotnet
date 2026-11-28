@@ -1,8 +1,10 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using OneBiz.Gateway.Entitlements;
+using OneBiz.Gateway.RateLimiting;
 
 namespace OneBiz.Gateway.Tests;
 
@@ -34,6 +36,7 @@ public sealed class EntitlementRulesTests
         {
             var endpoint = Assert.Single(endpoints, e => e.RoutePattern.RawText == $"/apps/{segment}/{{**rest}}");
             Assert.Equal(ModuleRoutes.Policy(module), Assert.Single(endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>()).Policy);
+            Assert.Equal(TenantPlanRateLimiterPolicy.Name, endpoint.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName);
             var policy = await app.Services.GetRequiredService<IAuthorizationPolicyProvider>().GetPolicyAsync(ModuleRoutes.Policy(module));
             Assert.NotNull(policy);
             Assert.Equal(module, Assert.Single(policy.Requirements.OfType<ModuleEntitlementRequirement>()).Module);

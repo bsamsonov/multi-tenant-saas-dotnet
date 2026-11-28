@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using Microsoft.AspNetCore.Authentication;
 using OneBiz.Gateway.Auth;
+using OneBiz.Gateway.RateLimiting;
 
 namespace OneBiz.Gateway.Entitlements;
 
@@ -31,7 +32,7 @@ internal static class ModuleRoutes
                     tenant = auth.Properties is null ? null : TenantSelection.Get(auth.Properties),
                     status = "placeholder",
                 });
-            }).RequireAuthorization(Policy(module));
+            }).RequireAuthorization(Policy(module)).RequireRateLimiting(TenantPlanRateLimiterPolicy.Name);
         }
 
         return routes;

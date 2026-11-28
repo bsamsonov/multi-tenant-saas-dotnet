@@ -1,0 +1,27 @@
+namespace OneBiz.Gateway.RateLimiting;
+
+internal sealed class RateLimitOptions
+{
+    public static TimeSpan ReplenishmentPeriod => TimeSpan.FromSeconds(10);
+
+    public int Free { get; set; } = 60;
+
+    public int Growth { get; set; } = 300;
+
+    public int Pro { get; set; } = 1200;
+
+    public int Business { get; set; } = 3000;
+
+    public int Enterprise { get; set; } = 10000;
+
+    public int Anonymous { get; set; } = 30;
+
+    public (string Plan, int Limit) Resolve(string? plan) => plan switch
+    {
+        "growth" => ("growth", Growth),
+        "pro" => ("pro", Pro),
+        "business" => ("business", Business),
+        "enterprise" => ("enterprise", Enterprise),
+        _ => ("free", Free),
+    };
+}

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Caching.Hybrid;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Entitlements;
+using OneBiz.Gateway.RateLimiting;
 using Yarp.ReverseProxy.Configuration;
 using Yarp.ReverseProxy.Transforms;
 
@@ -26,6 +27,7 @@ internal static class PlatformProxy
                 RouteId = RouteId,
                 ClusterId = RouteId,
                 AuthorizationPolicy = "default",
+                RateLimiterPolicy = TenantPlanRateLimiterPolicy.Name,
                 Match = new RouteMatch { Path = "/api/platform/{**rest}" },
                 Transforms = [new Dictionary<string, string> { ["PathPattern"] = "/api/{**rest}" }],
             },

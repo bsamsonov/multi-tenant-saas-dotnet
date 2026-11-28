@@ -2,6 +2,7 @@ using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Bff;
 using OneBiz.Gateway.Entitlements;
 using OneBiz.Gateway.Proxy;
+using OneBiz.Gateway.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -13,6 +14,7 @@ builder.AddRedisDistributedCache("redis");
 
 builder.AddBffAuthentication();
 builder.Services.AddModuleEntitlements(builder.Configuration);
+builder.Services.AddTenantPlanRateLimiting(builder.Configuration);
 
 builder.AddPlatformProxy();
 
@@ -22,6 +24,10 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.UseAuthentication();
+// Routing has selected endpoint metadata; authentication and the plan feature must precede the limiter.
+// Reject before authorization so exhausted budgets do not trigger another Platform entitlement check.
+app.UseMiddleware<TenantPlanMiddleware>();
+app.UseRateLimiter();
 app.UseAuthorization();
 app.UseBffCsrfHeader();
 
