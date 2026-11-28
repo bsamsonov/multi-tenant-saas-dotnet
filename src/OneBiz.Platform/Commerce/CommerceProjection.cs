@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using OneBiz.Contracts;
+using OneBiz.Platform.Billing;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Entities;
 using OneBiz.Platform.Tenancy;
@@ -23,6 +24,7 @@ public interface ICommerceProjection
 /// </summary>
 internal sealed partial class CommerceProjection(
     PlatformDbContext db,
+    ICommissionLedger commissionLedger,
     TenantContext tenantContext,
     TimeProvider time,
     ILogger<CommerceProjection> logger) : ICommerceProjection
@@ -126,10 +128,14 @@ internal sealed partial class CommerceProjection(
                     ReceivedAt = now,
                 });
                 LogPendingCapture(logger, payload.PaymentId, payload.OrderId, message.TenantSlug, message.EventId);
-                return;
+            }
+            else
+            {
+                ApplyCapture(order, payload.Amount, payload.CapturedAt, now);
             }
 
-            ApplyCapture(order, payload.Amount, payload.CapturedAt, now);
+            // Commission belongs to the capture event itself, regardless of whether the order arrived yet.
+            await commissionLedger.RecordAsync(tenantId, message, now, ct);
         }, cancellationToken);
 
     private Task<int> LockOrderAsync(Guid tenantId, string orderId, CancellationToken cancellationToken)

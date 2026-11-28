@@ -3,6 +3,7 @@ using JasperFx.CodeGeneration.Model;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using OneBiz.Contracts;
+using OneBiz.Platform.Billing;
 using OneBiz.Platform.Commerce;
 using OneBiz.Platform.Data.Messaging;
 using Wolverine;
@@ -64,7 +65,9 @@ internal static class PlatformMessaging
             // Idempotency lives in inbox_events (not Wolverine's durable inbox) because Medusa is not a Wolverine publisher.
             options.ListenToRabbitQueue(EventTypes.PlatformCommerceQueue).ProcessInline();
 
-            options.OnException<UnknownTenantException>().MoveToErrorQueue();
+            options.OnException<UnknownTenantException>()
+                .Or<MissingSubscriptionException>()
+                .MoveToErrorQueue();
             options.OnException<NpgsqlException>()
                 .Or<DbUpdateException>()
                 .Or<TimeoutException>()

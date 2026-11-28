@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using OneBiz.Platform.Auth;
+using OneBiz.Platform.Billing;
 using OneBiz.Platform.Commerce;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Tenancy;
@@ -41,6 +42,7 @@ builder.Services.AddDbContext<PlatformDbContext>((sp, options) => options
     .AddInterceptors(sp.GetRequiredService<TenantConnectionInterceptor>()));
 builder.EnrichNpgsqlDbContext<PlatformDbContext>();
 builder.Services.AddScoped<ICommerceProjection, CommerceProjection>();
+builder.Services.AddScoped<ICommissionLedger, CommissionLedger>();
 builder.AddPlatformMessaging();
 builder.Services.AddTenantProvisioning(builder.Configuration);
 builder.Services.AddProblemDetails();
@@ -71,5 +73,6 @@ tenantApi.MapMeEndpoints();
 tenantApi.MapTenantEndpoints();
 tenantApi.MapSubscriptionEndpoints();
 tenantApi.MapCommerceEndpoints();
+tenantApi.MapBillingEndpoints();
 
 app.Run();
