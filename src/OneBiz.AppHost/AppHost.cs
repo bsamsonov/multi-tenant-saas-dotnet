@@ -49,23 +49,24 @@ var keycloakUrl = keycloak.GetEndpoint("http");
 var mailpit = builder.AddMailPit("mailpit");
 
 // Commerce: one Medusa container and one database per tenant (silo model), all built from apps/medusa.
-// The service name doubles as the store URL the platform records (http://medusa-<tenant>, resolved by
+// JWT, cookie and admin secrets are generated per store. The service name doubles as the store URL the platform records (http://medusa-<tenant>, resolved by
 // service discovery), so only the gateway and the migration service need references to the stores.
-var medusaJwtSecret = Secret("medusa-jwt-secret");
-var medusaCookieSecret = Secret("medusa-cookie-secret");
 (string Tenant, string Name)[] storeTenants = [("bakery-a", "Bakery A"), ("bakery-b", "Bakery B")];
 var stores = storeTenants.Select(t =>
 {
     var service = $"medusa-{t.Tenant}";
     var database = postgres.AddDatabase($"{service}-db", databaseName: $"medusa_{t.Tenant.Replace('-', '_')}");
+    // Per-store signing secrets: a token issued by one tenant's store must not verify on another's.
+    var jwtSecret = Secret($"{service}-jwt-secret");
+    var cookieSecret = Secret($"{service}-cookie-secret");
     var adminPassword = Secret($"{service}-admin-password");
     var adminEmail = $"admin@{t.Tenant}.onebiz.test";
     var store = builder.AddDockerfile(service, "../../apps/medusa")
         .WithHttpEndpoint(targetPort: 9000, name: "http")
         .WithHttpHealthCheck("/health")
         .WithEnvironment("DATABASE_URL", database.Resource.UriExpression)
-        .WithEnvironment("JWT_SECRET", medusaJwtSecret)
-        .WithEnvironment("COOKIE_SECRET", medusaCookieSecret)
+        .WithEnvironment("JWT_SECRET", jwtSecret)
+        .WithEnvironment("COOKIE_SECRET", cookieSecret)
         .WithEnvironment("ONEBIZ_TENANT_NAME", t.Name)
         .WithEnvironment("MEDUSA_ADMIN_EMAIL", adminEmail)
         .WithEnvironment("MEDUSA_ADMIN_PASSWORD", adminPassword)
