@@ -68,9 +68,12 @@ var stores = storeTenants.Select(t =>
         .WithEnvironment("JWT_SECRET", jwtSecret)
         .WithEnvironment("COOKIE_SECRET", cookieSecret)
         .WithEnvironment("ONEBIZ_TENANT_NAME", t.Name)
+        .WithEnvironment("ONEBIZ_TENANT_SLUG", t.Tenant)
+        .WithEnvironment("RABBITMQ_URL", rabbitmq.Resource.UriExpression)
         .WithEnvironment("MEDUSA_ADMIN_EMAIL", adminEmail)
         .WithEnvironment("MEDUSA_ADMIN_PASSWORD", adminPassword)
-        .WaitFor(database);
+        .WaitFor(database)
+        .WaitFor(rabbitmq);
     return (t.Tenant, Service: service, Store: store, AdminEmail: adminEmail, AdminPassword: adminPassword);
 }).ToArray();
 
