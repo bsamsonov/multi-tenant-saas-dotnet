@@ -16,6 +16,8 @@ export const AUTHENTICATE = false
 const PROVIDER = "onebiz-gateway"
 const SECRET_HEADER = "x-onebiz-sso-secret"
 const TOKEN_TTL_SECONDS = 15 * 60
+const RACE_RETRIES = 5
+const RACE_RETRY_DELAY_MS = 100
 
 type SsoBody = {
   subject: string
@@ -106,8 +108,30 @@ function parseBody(raw: unknown): SsoBody | null {
 
 type Resolved = { userId: string; authIdentityId: string; outcome: Outcome }
 
-async function resolveUser(container: MedusaContainer, body: SsoBody): Promise<Resolved | "unverified"> {
-  const found = await findByProviderIdentity(container, body.subject)
+/**
+ * Parallel first requests of one subject (the gateway fans out the SPA's calls) share one resolution inside this process:
+ * a store runs as one container per tenant, so this removes the race for the gateway's own parallel calls.
+ */
+const inflight = new Map<string, Promise<Resolved | "unverified">>()
+
+function resolveUser(container: MedusaContainer, body: SsoBody): Promise<Resolved | "unverified"> {
+  const running = inflight.get(body.subject)
+  if (running) {
+    return running
+  }
+  const started = resolveUserOnce(container, body).finally(() => inflight.delete(body.subject))
+  inflight.set(body.subject, started)
+  return started
+}
+
+async function resolveUserOnce(container: MedusaContainer, body: SsoBody): Promise<Resolved | "unverified"> {
+  let found = await findByProviderIdentity(container, body.subject)
+  if (found?.userId && !(await userExists(container, found.userId))) {
+    // The user was deleted in the admin: the identity points to nobody and would fail for ever. Drop it, so the subject
+    // is resolved like a new one (linked by verified email or created).
+    await container.resolve(Modules.AUTH).deleteAuthIdentities([found.authIdentityId])
+    found = null
+  }
   if (found?.userId) {
     await refreshName(container, found.userId, body)
     return { userId: found.userId, authIdentityId: found.authIdentityId, outcome: "existing" }
@@ -121,13 +145,22 @@ async function resolveUser(container: MedusaContainer, body: SsoBody): Promise<R
   try {
     return await createOrLink(container, body, found?.authIdentityId)
   } catch (error) {
-    // Two parallel first requests for the same subject race on the unique provider identity: the loser finds the winner's.
-    const winner = await findByProviderIdentity(container, body.subject)
-    if (!winner?.userId) {
-      throw error
+    // Several gateway instances (or processes) may race on the unique provider identity: the loser waits for the
+    // winner to finish linking its user.
+    for (let attempt = 0; attempt < RACE_RETRIES; attempt++) {
+      const winner = await findByProviderIdentity(container, body.subject)
+      if (winner?.userId) {
+        return { userId: winner.userId, authIdentityId: winner.authIdentityId, outcome: "existing" }
+      }
+      await new Promise((resolve) => setTimeout(resolve, RACE_RETRY_DELAY_MS))
     }
-    return { userId: winner.userId, authIdentityId: winner.authIdentityId, outcome: "existing" }
+    throw error
   }
+}
+
+async function userExists(container: MedusaContainer, userId: string): Promise<boolean> {
+  const [user] = await container.resolve(Modules.USER).listUsers({ id: userId }, { take: 1 })
+  return Boolean(user)
 }
 
 async function findByProviderIdentity(container: MedusaContainer, subject: string) {
