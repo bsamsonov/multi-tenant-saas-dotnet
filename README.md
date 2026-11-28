@@ -241,6 +241,13 @@ transaction, rated at the tenant's subscription plan in effect at `captured_at` 
 via `GET /api/billing/statement?period=YYYY-MM` (or `/api/platform/billing/statement` through the BFF),
 which returns the active subscription, per-currency totals, and the latest 50 entries for the period.
 
+Customer 360 is computed directly from `commerce_customers` and `commerce_orders` at query time, with no
+separate projection or table. Tenant admins query `GET /api/crm/customers` (with optional `segment`, `limit`,
+and `offset`) and `GET /api/crm/customers/{customerId}` (or `/api/platform/crm/**` through the BFF) for
+per-currency captured lifetime value, order timelines, and database-evaluated segments: `vip` once a customer
+reaches `VipMinOrders` placed orders or `VipMinLifetimeValue` captured in any single currency, `repeat` at
+`RepeatMinOrders` placed orders, and `new` otherwise (configured under `Crm:Segments`, defaults 2 / 5 / 500).
+
 ### Rate limits
 
 `/api/platform/**` and `/apps/**` (except the static admin SPA under `/apps/commerce/app/**`) share per-tenant token buckets: Free 60, Growth 300, Pro 1200,
