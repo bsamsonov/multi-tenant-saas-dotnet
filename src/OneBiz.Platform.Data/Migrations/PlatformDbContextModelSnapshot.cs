@@ -24,6 +24,109 @@ namespace OneBiz.Platform.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.CommerceCustomer", b =>
+                {
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<string>("CustomerId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("customer_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)")
+                        .HasColumnName("email");
+
+                    b.Property<bool>("HasAccount")
+                        .HasColumnType("boolean")
+                        .HasColumnName("has_account");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("TenantId", "CustomerId")
+                        .HasName("pk_commerce_customers");
+
+                    b.ToTable("commerce_customers", (string)null);
+                });
+
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.CommerceOrder", b =>
+                {
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<string>("OrderId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("order_id");
+
+                    b.Property<decimal?>("CapturedAmount")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("captured_amount");
+
+                    b.Property<DateTimeOffset?>("CapturedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("captured_at");
+
+                    b.Property<string>("CurrencyCode")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency_code");
+
+                    b.Property<string>("CustomerId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("customer_id");
+
+                    b.Property<int>("DisplayId")
+                        .HasColumnType("integer")
+                        .HasColumnName("display_id");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)")
+                        .HasColumnName("email");
+
+                    b.Property<string>("PaymentStatus")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("payment_status");
+
+                    b.Property<DateTimeOffset>("PlacedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("placed_at");
+
+                    b.Property<decimal>("Total")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("total");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("TenantId", "OrderId")
+                        .HasName("pk_commerce_orders");
+
+                    b.HasIndex("TenantId", "PlacedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("ix_commerce_orders_tenant_id_placed_at");
+
+                    b.ToTable("commerce_orders", (string)null);
+                });
+
             modelBuilder.Entity("OneBiz.Platform.Data.Entities.CommerceStore", b =>
                 {
                     b.Property<Guid>("TenantId")
@@ -54,6 +157,32 @@ namespace OneBiz.Platform.Data.Migrations
                         .HasName("pk_commerce_stores");
 
                     b.ToTable("commerce_stores", (string)null);
+                });
+
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.InboxEvent", b =>
+                {
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<Guid>("EventId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("event_id");
+
+                    b.Property<DateTimeOffset>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("received_at");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("type");
+
+                    b.HasKey("TenantId", "EventId")
+                        .HasName("pk_inbox_events");
+
+                    b.ToTable("inbox_events", (string)null);
                 });
 
             modelBuilder.Entity("OneBiz.Platform.Data.Entities.Plan", b =>
@@ -326,6 +455,30 @@ namespace OneBiz.Platform.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.CommerceCustomer", b =>
+                {
+                    b.HasOne("OneBiz.Platform.Data.Entities.Tenant", "Tenant")
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_commerce_customers_tenants_tenant_id");
+
+                    b.Navigation("Tenant");
+                });
+
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.CommerceOrder", b =>
+                {
+                    b.HasOne("OneBiz.Platform.Data.Entities.Tenant", "Tenant")
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_commerce_orders_tenants_tenant_id");
+
+                    b.Navigation("Tenant");
+                });
+
             modelBuilder.Entity("OneBiz.Platform.Data.Entities.CommerceStore", b =>
                 {
                     b.HasOne("OneBiz.Platform.Data.Entities.Tenant", "Tenant")
@@ -334,6 +487,18 @@ namespace OneBiz.Platform.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_commerce_stores_tenants_tenant_id");
+
+                    b.Navigation("Tenant");
+                });
+
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.InboxEvent", b =>
+                {
+                    b.HasOne("OneBiz.Platform.Data.Entities.Tenant", "Tenant")
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_inbox_events_tenants_tenant_id");
 
                     b.Navigation("Tenant");
                 });

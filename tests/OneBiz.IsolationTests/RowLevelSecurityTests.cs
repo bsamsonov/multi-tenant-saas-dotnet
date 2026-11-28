@@ -204,6 +204,36 @@ public sealed class RowLevelSecurityTests(IsolationDatabase database) : IClassFi
     }
 
     [Fact]
+    public async Task CommerceOrdersAreIsolatedByTenantAndCrossTenantWritesAreRejected()
+    {
+        await using (var withoutTenant = await database.OpenAppConnectionAsync(tenant: null))
+        {
+            Assert.Equal(0L, await CountAsync(withoutTenant, "SELECT count(*) FROM commerce_orders"));
+        }
+
+        await using (var tenantA = await database.OpenAppConnectionAsync(database.TenantA))
+        {
+            Assert.Equal(1L, await CountAsync(tenantA, "SELECT count(*) FROM commerce_orders"));
+            Assert.Equal(0L, await CountAsync(tenantA, $"SELECT count(*) FROM commerce_orders WHERE tenant_id = '{database.TenantB}'"));
+
+            var insertOther = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(tenantA,
+                $"""
+                INSERT INTO commerce_orders (tenant_id, order_id, display_id, currency_code, total, payment_status, placed_at, updated_at)
+                VALUES ('{database.TenantB}', 'ord_forged', 99, 'eur', 1.0, 'awaiting', now(), now())
+                """));
+            Assert.Equal(InsufficientPrivilege, insertOther.SqlState);
+
+            var moveOther = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(tenantA,
+                $"UPDATE commerce_orders SET tenant_id = '{database.TenantB}'"));
+            Assert.Equal(InsufficientPrivilege, moveOther.SqlState);
+        }
+
+        await using var db = database.CreateAppContext(database.TenantB);
+        var visibleTenants = await db.CommerceOrders.IgnoreQueryFilters().Select(o => o.TenantId).ToListAsync(Ct);
+        Assert.Equal([database.TenantB], visibleTenants);
+    }
+
+    [Fact]
     public async Task ApplicationRoleCanProvisionATenantThroughTheFunction()
     {
         var tenantId = Guid.CreateVersion7();

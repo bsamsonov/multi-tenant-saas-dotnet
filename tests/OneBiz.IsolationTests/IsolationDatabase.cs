@@ -53,6 +53,31 @@ public sealed class IsolationDatabase : IAsyncLifetime
                 RegisteredAt = now,
                 UpdatedAt = now,
             });
+        db.CommerceOrders.AddRange(
+            new CommerceOrder
+            {
+                TenantId = TenantA,
+                OrderId = "ord_iso_a",
+                DisplayId = 1,
+                Email = "a@example.test",
+                CurrencyCode = "eur",
+                Total = 12.5m,
+                PaymentStatus = CommercePaymentStatus.Awaiting,
+                PlacedAt = now,
+                UpdatedAt = now,
+            },
+            new CommerceOrder
+            {
+                TenantId = TenantB,
+                OrderId = "ord_iso_b",
+                DisplayId = 1,
+                Email = "b@example.test",
+                CurrencyCode = "eur",
+                Total = 8.0m,
+                PaymentStatus = CommercePaymentStatus.Awaiting,
+                PlacedAt = now,
+                UpdatedAt = now,
+            });
         await db.SaveChangesAsync();
     }
 

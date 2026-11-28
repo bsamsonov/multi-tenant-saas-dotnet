@@ -17,6 +17,12 @@ public sealed class PlatformDbContext(DbContextOptions<PlatformDbContext> option
 
     public DbSet<CommerceStore> CommerceStores => Set<CommerceStore>();
 
+    public DbSet<InboxEvent> InboxEvents => Set<InboxEvent>();
+
+    public DbSet<CommerceOrder> CommerceOrders => Set<CommerceOrder>();
+
+    public DbSet<CommerceCustomer> CommerceCustomers => Set<CommerceCustomer>();
+
     // Read by the query filters below. EF evaluates it per query, for this context instance.
     private Guid? CurrentTenantId => currentTenant?.TenantId;
 
@@ -31,5 +37,8 @@ public sealed class PlatformDbContext(DbContextOptions<PlatformDbContext> option
         // The first line is the database, which also covers raw SQL and IgnoreQueryFilters().
         modelBuilder.Entity<Subscription>().HasQueryFilter(s => s.TenantId == CurrentTenantId);
         modelBuilder.Entity<CommerceStore>().HasQueryFilter(s => s.TenantId == CurrentTenantId);
+        modelBuilder.Entity<InboxEvent>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
+        modelBuilder.Entity<CommerceOrder>().HasQueryFilter(o => o.TenantId == CurrentTenantId);
+        modelBuilder.Entity<CommerceCustomer>().HasQueryFilter(c => c.TenantId == CurrentTenantId);
     }
 }
