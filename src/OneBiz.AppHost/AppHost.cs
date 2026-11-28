@@ -32,6 +32,13 @@ var gatewayClientSecret = builder.AddParameter(
     secret: true,
     persist: true);
 
+// Shared by Keycloak (realm import) and the platform, which uses it to create organizations on signup.
+var provisionerClientSecret = builder.AddParameter(
+    "provisioner-client-secret",
+    new GenerateParameterDefault { MinLength = 32, Special = false },
+    secret: true,
+    persist: true);
+
 // The realm JSON is the source of truth for identity config, so Keycloak has no data volume:
 // every start re-imports infra/keycloak/onebiz-realm.json.
 var keycloak = builder.AddKeycloak("keycloak", port: 8080)
@@ -54,7 +61,10 @@ var platform = builder.AddDotnetProject("platform", "../OneBiz.Platform/OneBiz.P
     .WithReference(rabbitmq).WaitFor(rabbitmq)
     .WithReference(keycloak).WaitFor(keycloak)
     .WithReference(mailpit)
-    .WithEnvironment("Jwt__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"));
+    .WithEnvironment("Jwt__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
+    .WithEnvironment("Keycloak__Provisioner__AdminUrl", keycloakUrl)
+    .WithEnvironment("Keycloak__Provisioner__Realm", Realm)
+    .WithEnvironment("Keycloak__Provisioner__ClientSecret", provisionerClientSecret);
 
 var gateway = builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gateway.csproj",
         options => options.LaunchProfileName = "https")
@@ -72,6 +82,7 @@ var gateway = builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gate
 // the logout token is signed, so integrity does not depend on TLS here.
 keycloak
     .WithEnvironment("ONEBIZ_GATEWAY_CLIENT_SECRET", gatewayClientSecret)
+    .WithEnvironment("ONEBIZ_PROVISIONER_CLIENT_SECRET", provisionerClientSecret)
     .WithEnvironment("ONEBIZ_GATEWAY_URL", gateway.GetEndpoint("https", KnownNetworkIdentifiers.LocalhostNetwork))
     .WithEnvironment("ONEBIZ_GATEWAY_BACKCHANNEL_URL", gateway.GetEndpoint("http"));
 

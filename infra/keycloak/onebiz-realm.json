@@ -54,9 +54,32 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "onebiz-provisioner",
+      "name": "OneBiz Platform provisioning",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${ONEBIZ_PROVISIONER_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": ["basic", "roles", "kc-admin-api"],
+      "optionalClientScopes": []
     }
   ],
   "users": [
+    {
+      "username": "service-account-onebiz-provisioner",
+      "enabled": true,
+      "serviceAccountClientId": "onebiz-provisioner",
+      "clientRoles": {
+        "realm-management": ["manage-realm", "manage-users"]
+      }
+    },
     {
       "username": "alice",
       "realmRoles": ["tenant-admin"],
