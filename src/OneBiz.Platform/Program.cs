@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using OneBiz.Platform.Auth;
+using OneBiz.Platform.Commerce;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Tenancy;
 using OneBiz.Platform.Endpoints;
@@ -39,6 +40,7 @@ builder.Services.AddDbContext<PlatformDbContext>((sp, options) => options
         ?? throw new InvalidOperationException("Connection string 'platformdb' is not configured."))
     .AddInterceptors(sp.GetRequiredService<TenantConnectionInterceptor>()));
 builder.EnrichNpgsqlDbContext<PlatformDbContext>();
+builder.Services.AddScoped<ICommerceProjection, CommerceProjection>();
 builder.AddPlatformMessaging();
 builder.Services.AddTenantProvisioning(builder.Configuration);
 builder.Services.AddProblemDetails();
@@ -68,5 +70,6 @@ var tenantApi = api.MapGroup("").AddEndpointFilter<TenantResolutionFilter>();
 tenantApi.MapMeEndpoints();
 tenantApi.MapTenantEndpoints();
 tenantApi.MapSubscriptionEndpoints();
+tenantApi.MapCommerceEndpoints();
 
 app.Run();

@@ -1,8 +1,13 @@
 using JasperFx;
+using JasperFx.CodeGeneration.Model;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using OneBiz.Contracts;
+using OneBiz.Platform.Commerce;
 using OneBiz.Platform.Data.Messaging;
 using Wolverine;
 using Wolverine.EntityFrameworkCore;
+using Wolverine.ErrorHandling;
 using Wolverine.Postgresql;
 using Wolverine.RabbitMQ;
 
@@ -15,10 +20,19 @@ internal static class PlatformMessaging
         builder.Host.UseWolverine(options =>
         {
             options.ApplicationAssembly = typeof(PlatformMessaging).Assembly;
+            options.UseRuntimeCompilation();
+            // CommerceProjection and TenantContext are internal and PlatformDbContext uses a scoped interceptor factory,
+            // so generated handlers resolve ICommerceProjection through the message's DI scope rather than direct construction.
+            options.ServiceLocationPolicy = ServiceLocationPolicy.AlwaysAllowed;
             options.AutoBuildMessageStorageOnStartup = AutoCreate.None;
             options.PersistMessagesWithPostgresqlUsingNamedConnection("platformdb", WolverineStorage.Schema);
             options.UseEntityFrameworkCoreTransactions();
             options.UseSystemTextJsonForSerialization(_ => { });
+
+            // Register AMQP type aliases for plain-JSON Medusa publishers that send no Wolverine headers.
+            options.RegisterMessageType(typeof(CommerceOrderPlaced), EventTypes.CommerceOrderPlaced);
+            options.RegisterMessageType(typeof(CommerceCustomerCreated), EventTypes.CommerceCustomerCreated);
+            options.RegisterMessageType(typeof(CommercePaymentCaptured), EventTypes.CommercePaymentCaptured);
 
             // The AppHost supplies this connection. Wolverine validates named connections at startup.
             var rabbit = options.UseRabbitMqUsingNamedConnection("rabbitmq")
@@ -42,7 +56,24 @@ internal static class PlatformMessaging
                     .ToQueue(EventTypes.GatewayEntitlementsQueue, queue => queue.IsDurable = true);
                 exchange.BindTopic(EventTypes.TenantRoutingPattern)
                     .ToQueue(EventTypes.ProvisioningTenantsQueue, queue => queue.IsDurable = true);
+                exchange.BindTopic(EventTypes.CommerceRoutingPattern)
+                    .ToQueue(EventTypes.PlatformCommerceQueue, queue => queue.IsDurable = true);
             });
+
+            // Inline processing acknowledges only after the projection transaction commits.
+            // Idempotency lives in inbox_events (not Wolverine's durable inbox) because Medusa is not a Wolverine publisher.
+            options.ListenToRabbitQueue(EventTypes.PlatformCommerceQueue).ProcessInline();
+
+            options.OnException<UnknownTenantException>().MoveToErrorQueue();
+            options.OnException<OrderNotProjectedException>()
+                .Or<NpgsqlException>()
+                .Or<DbUpdateException>()
+                .Or<TimeoutException>()
+                .RetryWithCooldown(
+                    TimeSpan.FromMilliseconds(100),
+                    TimeSpan.FromMilliseconds(500),
+                    TimeSpan.FromSeconds(2))
+                .Then.MoveToErrorQueue();
 
             options.PublishMessage<SubscriptionChanged>()
                 .ToRabbitRoutingKey(EventTypes.Exchange, EventTypes.SubscriptionChanged)
