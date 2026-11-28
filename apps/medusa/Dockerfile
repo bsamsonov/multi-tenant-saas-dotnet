@@ -1,0 +1,18 @@
+# One image for every tenant store; the AppHost runs one container per tenant with its own database.
+FROM node:22.22-bookworm-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY . .
+# The build loads medusa-config.ts, which requires the secrets; real values are set only at run time.
+RUN JWT_SECRET=build COOKIE_SECRET=build npx medusa build
+
+FROM node:22.22-bookworm-slim
+ENV NODE_ENV=production
+WORKDIR /app/.medusa/server
+COPY --from=build /app/.medusa/server ./
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+COPY docker-entrypoint.sh /usr/local/bin/
+USER node
+EXPOSE 9000
+ENTRYPOINT ["docker-entrypoint.sh"]
