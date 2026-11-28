@@ -18,6 +18,8 @@ public sealed class Tenant
     public DateTimeOffset CreatedAt { get; init; }
 
     public List<Subscription> Subscriptions { get; } = [];
+
+    public CommerceStore? CommerceStore { get; set; }
 }
 
 public enum ReleaseChannel

@@ -158,6 +158,52 @@ public sealed class RowLevelSecurityTests(IsolationDatabase database) : IClassFi
     }
 
     [Fact]
+    public async Task CommerceStoresAreIsolatedByTenantAndHiddenWithoutTenant()
+    {
+        await using (var withoutTenant = await database.OpenAppConnectionAsync(tenant: null))
+        {
+            Assert.Equal(0L, await CountAsync(withoutTenant, "SELECT count(*) FROM commerce_stores"));
+        }
+
+        await using (var tenantB = await database.OpenAppConnectionAsync(database.TenantB))
+        {
+            Assert.Equal(1L, await CountAsync(tenantB, "SELECT count(*) FROM commerce_stores"));
+            Assert.Equal(0L, await CountAsync(tenantB, $"SELECT count(*) FROM commerce_stores WHERE tenant_id = '{database.TenantA}'"));
+        }
+
+        await using var db = database.CreateAppContext(database.TenantB);
+        var visibleTenants = await db.CommerceStores.IgnoreQueryFilters().Select(s => s.TenantId).ToListAsync(Ct);
+        Assert.Equal([database.TenantB], visibleTenants);
+    }
+
+    /// <summary>The API only reads commerce_stores; provisioning writes them with owner rights.</summary>
+    [Theory]
+    [InlineData("DELETE FROM commerce_stores")]
+    [InlineData("UPDATE commerce_stores SET url = 'http://evil.test'")]
+    public async Task ApplicationRoleCannotModifyCommerceStores(string sql)
+    {
+        await using var connection = await database.OpenAppConnectionAsync(database.TenantA);
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connection, sql));
+
+        Assert.Equal(InsufficientPrivilege, error.SqlState);
+    }
+
+    [Fact]
+    public async Task ApplicationRoleCannotInsertIntoCommerceStores()
+    {
+        await using var connection = await database.OpenAppConnectionAsync(database.TenantA);
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connection,
+            $"""
+            INSERT INTO commerce_stores (tenant_id, url, publishable_key, registered_at, updated_at)
+            VALUES ('{database.TenantA}', 'http://evil.test', 'pk_evil', now(), now())
+            """));
+
+        Assert.Equal(InsufficientPrivilege, error.SqlState);
+    }
+
+    [Fact]
     public async Task ApplicationRoleCanProvisionATenantThroughTheFunction()
     {
         var tenantId = Guid.CreateVersion7();

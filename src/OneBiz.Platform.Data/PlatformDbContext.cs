@@ -15,6 +15,8 @@ public sealed class PlatformDbContext(DbContextOptions<PlatformDbContext> option
 
     public DbSet<Subscription> Subscriptions => Set<Subscription>();
 
+    public DbSet<CommerceStore> CommerceStores => Set<CommerceStore>();
+
     // Read by the query filters below. EF evaluates it per query, for this context instance.
     private Guid? CurrentTenantId => currentTenant?.TenantId;
 
@@ -28,5 +30,6 @@ public sealed class PlatformDbContext(DbContextOptions<PlatformDbContext> option
         // Second line of defence after PostgreSQL RLS: EF adds "WHERE tenant_id = @current" itself.
         // The first line is the database, which also covers raw SQL and IgnoreQueryFilters().
         modelBuilder.Entity<Subscription>().HasQueryFilter(s => s.TenantId == CurrentTenantId);
+        modelBuilder.Entity<CommerceStore>().HasQueryFilter(s => s.TenantId == CurrentTenantId);
     }
 }

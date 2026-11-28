@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using OneBiz.Platform.Data;
+using OneBiz.Platform.Data.Entities;
 using OneBiz.Platform.Data.Tenancy;
 using Testcontainers.PostgreSql;
 
@@ -33,6 +34,26 @@ public sealed class IsolationDatabase : IAsyncLifetime
 
         TenantA = await db.Tenants.Where(t => t.Slug == "bakery-a").Select(t => t.Id).SingleAsync();
         TenantB = await db.Tenants.Where(t => t.Slug == "bakery-b").Select(t => t.Id).SingleAsync();
+
+        var now = TimeProvider.System.GetUtcNow();
+        db.CommerceStores.AddRange(
+            new CommerceStore
+            {
+                TenantId = TenantA,
+                Url = "http://medusa-bakery-a",
+                PublishableKey = "pk_bakery_a",
+                RegisteredAt = now,
+                UpdatedAt = now,
+            },
+            new CommerceStore
+            {
+                TenantId = TenantB,
+                Url = "http://medusa-bakery-b",
+                PublishableKey = "pk_bakery_b",
+                RegisteredAt = now,
+                UpdatedAt = now,
+            });
+        await db.SaveChangesAsync();
     }
 
     public async ValueTask DisposeAsync() => await _postgres.DisposeAsync();

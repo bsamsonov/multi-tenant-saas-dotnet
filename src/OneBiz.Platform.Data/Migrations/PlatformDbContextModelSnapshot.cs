@@ -24,6 +24,38 @@ namespace OneBiz.Platform.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.CommerceStore", b =>
+                {
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<string>("PublishableKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("publishable_key");
+
+                    b.Property<DateTimeOffset>("RegisteredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("registered_at");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("Url")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("url");
+
+                    b.HasKey("TenantId")
+                        .HasName("pk_commerce_stores");
+
+                    b.ToTable("commerce_stores", (string)null);
+                });
+
             modelBuilder.Entity("OneBiz.Platform.Data.Entities.Plan", b =>
                 {
                     b.Property<string>("Code")
@@ -294,6 +326,18 @@ namespace OneBiz.Platform.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.CommerceStore", b =>
+                {
+                    b.HasOne("OneBiz.Platform.Data.Entities.Tenant", "Tenant")
+                        .WithOne("CommerceStore")
+                        .HasForeignKey("OneBiz.Platform.Data.Entities.CommerceStore", "TenantId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_commerce_stores_tenants_tenant_id");
+
+                    b.Navigation("Tenant");
+                });
+
             modelBuilder.Entity("OneBiz.Platform.Data.Entities.Subscription", b =>
                 {
                     b.HasOne("OneBiz.Platform.Data.Entities.Plan", "Plan")
@@ -317,6 +361,8 @@ namespace OneBiz.Platform.Data.Migrations
 
             modelBuilder.Entity("OneBiz.Platform.Data.Entities.Tenant", b =>
                 {
+                    b.Navigation("CommerceStore");
+
                     b.Navigation("Subscriptions");
                 });
 #pragma warning restore 612, 618
