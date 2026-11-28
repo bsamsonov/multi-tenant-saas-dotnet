@@ -257,6 +257,12 @@ then sends a plain-text email over SMTP to MailPit with MailKit (`Notifications:
 SMTP failures retry with cooldown before moving to the error queue; delivery is at-least-once, and a deterministic
 `Message-Id` (`<order-{orderId}.{tenantSlug}@onebiz.test>`) lets mail clients collapse duplicates.
 
+The owner dashboard reads `GET /api/reports/summary?period=YYYY-MM` (tenant admins; `/api/platform/reports/summary` through the BFF),
+a Pro-plan module (`reports`) enforced at the gateway with the same upgrade response as other gated modules. For one UTC calendar month
+(default: current) it returns per-currency orders placed and order value (by `placed_at`), revenue, commission and net revenue
+(by capture time, from the commission ledger), a per-day series, and the top 5 customers by revenue per currency. Currencies are never
+summed together, and all queries run in one read-only `REPEATABLE READ` transaction, so the figures reconcile.
+
 ### Rate limits
 
 `/api/platform/**` and `/apps/**` (except the static admin SPA under `/apps/commerce/app/**`) share per-tenant token buckets: Free 60, Growth 300, Pro 1200,
