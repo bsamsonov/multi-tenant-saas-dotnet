@@ -113,6 +113,34 @@ The console prints the Aspire dashboard URL. It starts PostgreSQL (+ pgAdmin), R
 Keycloak with the `onebiz` realm imported from `infra/keycloak/`, MailPit, and the Platform and Gateway services.
 Keycloak is served over HTTPS with the ASP.NET Core dev certificate on `https://localhost:8080`.
 
+Open the gateway at `https://localhost:7008` and log in. Demo users (local Keycloak only, password `demo`):
+
+| User | Tenants (Keycloak organizations) |
+|---|---|
+| `alice` | `bakery-a`, `bakery-b`: switch between them without logging in again |
+| `bob` | `bakery-a` |
+
+On Linux, if the services cannot reach Keycloak over TLS, trust the dev certificate for OpenSSL:
+`dotnet dev-certs https --trust` and `export SSL_CERT_DIR="$HOME/.aspnet/dev-certs/trust:/usr/lib/ssl/certs"`.
+
+```bash
+dotnet test
+```
+
+### How a request is authenticated
+
+1. The browser talks only to the gateway. It holds one `__Host-onebiz` cookie with a random session id.
+2. Login is OIDC Authorization Code + PKCE (and PAR) against Keycloak. Tokens never reach the browser:
+   the session (claims, tokens, selected tenant) is stored in Redis, encrypted with ASP.NET Core Data Protection.
+3. Close to expiry the gateway refreshes the access token with the refresh token on the next request.
+4. `/api/platform/**` is proxied by YARP. The gateway drops the browser's `Cookie`, `Authorization` and
+   `X-Tenant-Id`, then adds `Authorization: Bearer <access token>` and `X-Tenant-Id: <selected tenant>`.
+5. The platform validates the JWT (issuer, audience `onebiz-platform`, signature) and accepts `X-Tenant-Id`
+   only if the tenant is in the token's `organization` claim. Otherwise `403`.
+6. Cookie-authenticated calls must send `X-CSRF: 1`; logout requires the session id (`sid`).
+7. When the Keycloak session ends anywhere (logout in another app, admin action), Keycloak calls
+   `POST /bff/backchannel-logout` with a signed logout token and the gateway deletes the matching session.
+
 ## Repository layout
 
 ```
@@ -126,14 +154,14 @@ src/
 apps/medusa/               Medusa project + event adapter (planned)
 web/shell/                 React shell (planned)
 infra/keycloak/            realm export
-tests/                     unit, integration, tenant-isolation tests (planned)
+tests/                     integration tests; tenant-isolation tests (planned)
 docs/adr/                  architecture decision records
 ```
 
 ## Roadmap
 
 - [x] **0. Skeleton:** Aspire AppHost with Postgres, Redis, RabbitMQ, Keycloak, MailPit. [ADR-001](docs/adr/0001-module-boundaries-and-data-ownership.md) boundaries, [ADR-002](docs/adr/0002-tenant-isolation-models.md) isolation.
-- [ ] **1. One login:** Keycloak Organizations, BFF with OIDC + PKCE, token refresh, single logout, tenant switcher.
+- [x] **1. One login:** Keycloak Organizations, BFF with OIDC + PKCE, sessions in Redis, token refresh, tenant switcher, RP-initiated and back-channel logout.
 - [ ] **2. Control plane:** tenants, plans, subscriptions, entitlements, RLS, isolation tests, per-plan rate limits.
 - [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
