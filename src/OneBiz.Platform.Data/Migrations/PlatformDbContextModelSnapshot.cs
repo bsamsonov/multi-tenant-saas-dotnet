@@ -120,6 +120,9 @@ namespace OneBiz.Platform.Data.Migrations
                     b.HasKey("TenantId", "OrderId")
                         .HasName("pk_commerce_orders");
 
+                    b.HasIndex("TenantId", "CustomerId")
+                        .HasDatabaseName("ix_commerce_orders_tenant_id_customer_id");
+
                     b.HasIndex("TenantId", "PlacedAt")
                         .IsDescending(false, true)
                         .HasDatabaseName("ix_commerce_orders_tenant_id_placed_at");

@@ -27,6 +27,9 @@ internal sealed class CommerceOrderConfiguration : IEntityTypeConfiguration<Comm
         order.HasIndex(o => new { o.TenantId, o.PlacedAt })
             .IsDescending(false, true)
             .HasDatabaseName("ix_commerce_orders_tenant_id_placed_at");
+
+        order.HasIndex(o => new { o.TenantId, o.CustomerId })
+            .HasDatabaseName("ix_commerce_orders_tenant_id_customer_id");
     }
 
     private static string ToDatabaseValue(CommercePaymentStatus status) => status switch
