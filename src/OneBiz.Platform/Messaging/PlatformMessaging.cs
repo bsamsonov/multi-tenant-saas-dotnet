@@ -1,11 +1,14 @@
+using System.Net.Sockets;
 using JasperFx;
 using JasperFx.CodeGeneration.Model;
+using MailKit.Net.Smtp;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using OneBiz.Contracts;
 using OneBiz.Platform.Billing;
 using OneBiz.Platform.Commerce;
 using OneBiz.Platform.Data.Messaging;
+using OneBiz.Platform.Notifications;
 using Wolverine;
 using Wolverine.EntityFrameworkCore;
 using Wolverine.ErrorHandling;
@@ -76,6 +79,19 @@ internal static class PlatformMessaging
                     TimeSpan.FromMilliseconds(500),
                     TimeSpan.FromSeconds(2))
                 .Then.MoveToErrorQueue();
+            options.OnException<SmtpCommandException>()
+                .Or<SmtpProtocolException>()
+                .Or<IOException>()
+                .Or<SocketException>()
+                .RetryWithCooldown(
+                    TimeSpan.FromSeconds(1),
+                    TimeSpan.FromSeconds(5),
+                    TimeSpan.FromSeconds(30))
+                .Then.MoveToErrorQueue();
+
+            options.PublishMessage<OrderPlacedNotification>()
+                .ToLocalQueue("order-notifications")
+                .UseDurableInbox();
 
             options.PublishMessage<SubscriptionChanged>()
                 .ToRabbitRoutingKey(EventTypes.Exchange, EventTypes.SubscriptionChanged)

@@ -348,6 +348,34 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
         Assert.False(await db.Tenants.AnyAsync(t => t.Slug == slug, Ct));
     }
 
+    [Fact]
+    public async Task SignUpStoresVerifiedEmailAsNotificationEmail()
+    {
+        var slug = NewSlug();
+        using var client = _factory.CreateClientFor([], email: "owner@acme.test", emailVerified: true);
+
+        using var response = await SignUpAsync(client, slug, "Acme Verified");
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        await using var db = _factory.CreateOwnerContext();
+        var tenant = await db.Tenants.SingleAsync(t => t.Slug == slug, Ct);
+        Assert.Equal("owner@acme.test", tenant.NotificationEmail);
+    }
+
+    [Fact]
+    public async Task SignUpLeavesNotificationEmailNullWhenEmailIsNotVerified()
+    {
+        var slug = NewSlug();
+        using var client = _factory.CreateClientFor([], email: "unverified@acme.test", emailVerified: false);
+
+        using var response = await SignUpAsync(client, slug, "Acme Unverified");
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        await using var db = _factory.CreateOwnerContext();
+        var tenant = await db.Tenants.SingleAsync(t => t.Slug == slug, Ct);
+        Assert.Null(tenant.NotificationEmail);
+    }
+
     private void AssertNoDirectoryCalls()
     {
         Assert.Empty(_factory.Organizations.Created);

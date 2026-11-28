@@ -99,6 +99,7 @@ internal static partial class SignupEndpoints
 
         var tenantId = Guid.CreateVersion7();
         var now = time.GetUtcNow();
+        var notificationEmail = VerifiedEmail(user);
         DbContextOutbox<PlatformDbContext>? outbox = null;
         try
         {
@@ -112,7 +113,7 @@ internal static partial class SignupEndpoints
                 // and it sets app.tenant_id for its own subscription insert. The connection interceptor has set
                 // an empty tenant here (no TenantContext on this route), and the function restores that on exit.
                 await db.Database.ExecuteSqlAsync(
-                    $"SELECT provision_tenant({tenantId}, {slug}, {name}, {PlanCatalog.Free}, {now})", ct);
+                    $"SELECT provision_tenant({tenantId}, {slug}, {name}, {PlanCatalog.Free}, {now}, {notificationEmail})", ct);
                 await outbox.PublishAsync(new TenantCreated(Guid.CreateVersion7(), tenantId, now,
                     new TenantCreatedPayload(slug, name, PlanCatalog.Free, userId)));
                 await db.SaveChangesAsync(ct);
@@ -157,6 +158,21 @@ internal static partial class SignupEndpoints
         }
 
         return TypedResults.Created($"/api/tenants/{slug}", new SignupResponse(tenantId, slug, name, PlanCatalog.Free));
+    }
+
+    /// <summary>
+    /// Reads the caller's email claim only when the identity provider marked it verified,
+    /// avoiding operational mail to unverified addresses.
+    /// </summary>
+    private static string? VerifiedEmail(ClaimsPrincipal user)
+    {
+        if (!string.Equals(user.FindFirstValue("email_verified"), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var email = user.FindFirstValue("email")?.Trim();
+        return string.IsNullOrEmpty(email) || email.Length > 320 || email.Any(char.IsControl) ? null : email;
     }
 
     private static Dictionary<string, string[]> Validate(SignupRequest request, out string slug, out string name)

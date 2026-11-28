@@ -13,6 +13,7 @@ using Microsoft.IdentityModel.Tokens;
 using Npgsql;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Messaging;
+using OneBiz.Platform.Notifications;
 using OneBiz.Platform.Provisioning;
 using Testcontainers.PostgreSql;
 using Wolverine;
@@ -38,8 +39,13 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
 
     internal DbCommandInterceptor? CommandInterceptor { get; set; }
 
+    internal DbTransactionInterceptor? TransactionInterceptor { get; set; }
+
     /// <summary>Stands in for Keycloak's organization API; tests inspect its calls and switch on failures.</summary>
     internal FakeOrganizationDirectory Organizations { get; } = new();
+
+    /// <summary>Stands in for MailPit SMTP delivery; tests inspect sent mails without running an SMTP server.</summary>
+    internal FakeOwnerMailer Mailer { get; } = new();
 
     internal static DateTimeOffset Now { get; } = new(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
 
@@ -82,6 +88,7 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
         builder.UseSetting("Jwt:Authority", Issuer);
         builder.UseSetting("ConnectionStrings:platformdb", AppConnectionString);
         builder.UseSetting("ConnectionStrings:rabbitmq", "amqp://guest:guest@localhost");
+        builder.UseSetting("ConnectionStrings:mailpit", "Endpoint=smtp://localhost:1025");
         // Validated on start; the fake directory below never uses them.
         builder.UseSetting("Keycloak:Provisioner:AdminUrl", "https://keycloak.test");
         builder.UseSetting("Keycloak:Provisioner:Realm", "onebiz");
@@ -92,11 +99,17 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
             services.UseWolverineSoloMode();
             services.AddSingleton<TimeProvider>(new FixedTimeProvider());
             services.AddSingleton<IOrganizationDirectory>(Organizations);
+            services.AddSingleton<IOwnerMailer>(Mailer);
             services.AddDbContext<PlatformDbContext>((_, options) =>
             {
                 if (CommandInterceptor is { } interceptor)
                 {
                     options.AddInterceptors(interceptor);
+                }
+
+                if (TransactionInterceptor is { } transactionInterceptor)
+                {
+                    options.AddInterceptors(transactionInterceptor);
                 }
             });
             // Configure (not PostConfigure) runs before the JwtBearer handler builds its metadata manager,
@@ -111,14 +124,18 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
     }
 
     /// <param name="subject">The <c>sub</c> claim; null leaves it out of the token.</param>
-    public HttpClient CreateClientFor(string[] tenants, string audience = Audience, string[]? roles = null, string? subject = "user-1")
+    public HttpClient CreateClientFor(
+        string[] tenants, string audience = Audience, string[]? roles = null, string? subject = "user-1",
+        string? email = null, bool? emailVerified = null)
     {
         var client = CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(tenants, audience, roles ?? [], subject));
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", CreateToken(tenants, audience, roles ?? [], subject, email, emailVerified));
         return client;
     }
 
-    private static string CreateToken(string[] tenants, string audience, string[] roles, string? subject)
+    private static string CreateToken(
+        string[] tenants, string audience, string[] roles, string? subject, string? email, bool? emailVerified)
     {
         var claims = new Dictionary<string, object>
         {
@@ -129,6 +146,16 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
         if (subject is not null)
         {
             claims["sub"] = subject;
+        }
+
+        if (email is not null)
+        {
+            claims["email"] = email;
+        }
+
+        if (emailVerified is not null)
+        {
+            claims["email_verified"] = emailVerified.Value;
         }
 
         return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor

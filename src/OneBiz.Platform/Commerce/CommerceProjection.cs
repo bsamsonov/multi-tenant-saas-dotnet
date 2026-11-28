@@ -3,7 +3,10 @@ using OneBiz.Contracts;
 using OneBiz.Platform.Billing;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Entities;
+using OneBiz.Platform.Notifications;
 using OneBiz.Platform.Tenancy;
+using Wolverine.EntityFrameworkCore;
+using Wolverine.Runtime;
 
 namespace OneBiz.Platform.Commerce;
 
@@ -27,16 +30,18 @@ internal sealed partial class CommerceProjection(
     ICommissionLedger commissionLedger,
     TenantContext tenantContext,
     TimeProvider time,
+    IWolverineRuntime messaging,
     ILogger<CommerceProjection> logger) : ICommerceProjection
 {
     public Task HandleAsync(CommerceOrderPlaced message, CancellationToken cancellationToken) =>
-        ApplyAsync(message, async (tenantId, now, ct) =>
+        ApplyAsync(message, async (tenantId, now, enrollOutbox, ct) =>
         {
             var payload = message.Payload;
             await LockOrderAsync(tenantId, payload.OrderId, ct);
             var order = await db.CommerceOrders
                 .SingleOrDefaultAsync(o => o.TenantId == tenantId && o.OrderId == payload.OrderId, ct);
 
+            var isNewOrder = order is null;
             if (order is null)
             {
                 order = new CommerceOrder
@@ -78,10 +83,16 @@ internal sealed partial class CommerceProjection(
             }
 
             db.CommercePendingCaptures.RemoveRange(pendingCaptures);
+
+            // Notify only when the order row is inserted for the first time, never on duplicate events or replay updates.
+            if (isNewOrder)
+            {
+                await enrollOutbox().PublishAsync(new OrderPlacedNotification(tenantId, message.TenantSlug, payload.OrderId));
+            }
         }, cancellationToken);
 
     public Task HandleAsync(CommerceCustomerCreated message, CancellationToken cancellationToken) =>
-        ApplyAsync(message, async (tenantId, now, ct) =>
+        ApplyAsync(message, async (tenantId, now, _, ct) =>
         {
             var payload = message.Payload;
             var customer = await db.CommerceCustomers
@@ -108,7 +119,7 @@ internal sealed partial class CommerceProjection(
         }, cancellationToken);
 
     public Task HandleAsync(CommercePaymentCaptured message, CancellationToken cancellationToken) =>
-        ApplyAsync(message, async (tenantId, now, ct) =>
+        ApplyAsync(message, async (tenantId, now, _, ct) =>
         {
             var payload = message.Payload;
             await LockOrderAsync(tenantId, payload.OrderId, ct);
@@ -160,7 +171,7 @@ internal sealed partial class CommerceProjection(
 
     private async Task ApplyAsync(
         ICommerceEvent message,
-        Func<Guid, DateTimeOffset, CancellationToken, Task> project,
+        Func<Guid, DateTimeOffset, Func<DbContextOutbox<PlatformDbContext>>, CancellationToken, Task> project,
         CancellationToken cancellationToken)
     {
         var tenantId = await db.Tenants
@@ -179,10 +190,12 @@ internal sealed partial class CommerceProjection(
         tenantContext.Set(message.TenantSlug, tenantId.Value);
 
         var resolvedTenantId = tenantId.Value;
+        DbContextOutbox<PlatformDbContext>? outbox = null;
         await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
-            // A retry after a transient failure must not reuse tracked entities from a rolled-back attempt.
+            // A retry after a transient failure must not reuse tracked entities or envelopes from a rolled-back attempt.
             db.ChangeTracker.Clear();
+            outbox = null;
 
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             var now = time.GetUtcNow();
@@ -200,11 +213,29 @@ internal sealed partial class CommerceProjection(
                 return;
             }
 
-            await project(resolvedTenantId, now, cancellationToken);
+            // Each attempt gets a fresh outbox enrolled in this DbContext only when the projection emits a message.
+            DbContextOutbox<PlatformDbContext> EnrollOutbox() =>
+                outbox ??= new DbContextOutbox<PlatformDbContext>(messaging, db, []);
+
+            await project(resolvedTenantId, now, EnrollOutbox, cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             LogEventApplied(logger, message.Type, message.EventId, message.TenantSlug);
         });
+
+        // Flush outside the retry strategy: the envelope is already committed in Wolverine storage,
+        // so a flush failure only delays delivery until the durability agent picks it up.
+        if (outbox is not null)
+        {
+            try
+            {
+                await outbox.FlushOutgoingMessagesAsync();
+            }
+            catch (Exception exception)
+            {
+                LogOutboxFlushFailed(logger, exception, message.Type, message.EventId, message.TenantSlug);
+            }
+        }
     }
 
     [LoggerMessage(Level = LogLevel.Information,
@@ -223,4 +254,9 @@ internal sealed partial class CommerceProjection(
         Message = "Deferring capture for payment {PaymentId} ({EventId}) until order {OrderId} is projected for tenant {TenantSlug}")]
     private static partial void LogPendingCapture(
         ILogger logger, string paymentId, string orderId, string tenantSlug, Guid eventId);
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Applied commerce event {EventType} ({EventId}) for tenant {TenantSlug}, but flushing the outbox failed; the durability agent will retry")]
+    private static partial void LogOutboxFlushFailed(
+        ILogger logger, Exception exception, string eventType, Guid eventId, string tenantSlug);
 }
