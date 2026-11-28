@@ -388,6 +388,10 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
     [InlineData("2026-00")]
     [InlineData("abc")]
     [InlineData("2026-1")]
+    [InlineData("2026-1\0")]
+    [InlineData("2026-1 ")]
+    [InlineData("\uFF12\uFF10\uFF12\uFF16-\uFF11\uFF11")]
+    [InlineData("2026-\uFF11\uFF11")]
     [InlineData("2026-11-01")]
     [InlineData("")]
     public async Task StatementRejectsInvalidPeriodWithValidationProblem(string period)
@@ -399,6 +403,9 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDto>(Ct);
+        Assert.NotNull(problem);
+        Assert.Contains("period", problem.Errors.Keys);
     }
 
     [Fact]
@@ -496,4 +503,6 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
         decimal RatePercent,
         decimal CommissionAmount,
         DateTimeOffset CapturedAt);
+
+    private sealed record ValidationProblemDto(Dictionary<string, string[]> Errors);
 }

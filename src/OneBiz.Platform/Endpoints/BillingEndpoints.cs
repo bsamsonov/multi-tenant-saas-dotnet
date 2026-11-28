@@ -97,6 +97,9 @@ internal static class BillingEndpoints
     {
         periodStart = default;
         if (value.Length != 7 || value[4] != '-'
+            || !char.IsAsciiDigit(value[0]) || !char.IsAsciiDigit(value[1])
+            || !char.IsAsciiDigit(value[2]) || !char.IsAsciiDigit(value[3])
+            || !char.IsAsciiDigit(value[5]) || !char.IsAsciiDigit(value[6])
             || !int.TryParse(value.AsSpan(0, 4), NumberStyles.None, CultureInfo.InvariantCulture, out var year)
             || !int.TryParse(value.AsSpan(5, 2), NumberStyles.None, CultureInfo.InvariantCulture, out var month)
             || year < 1 || month is < 1 or > 12)
