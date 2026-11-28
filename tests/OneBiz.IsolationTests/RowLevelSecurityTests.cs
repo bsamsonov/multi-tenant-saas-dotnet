@@ -86,6 +86,20 @@ public sealed class RowLevelSecurityTests(IsolationDatabase database) : IClassFi
         Assert.Equal(InsufficientPrivilege, error.SqlState);
     }
 
+    /// <summary>tenants has no RLS; a delete would cascade into another tenant's subscriptions past their policy.</summary>
+    [Theory]
+    [InlineData("DELETE FROM tenants")]
+    [InlineData("UPDATE tenants SET name = 'taken over'")]
+    [InlineData("INSERT INTO tenants (id, slug, name, created_at) VALUES (gen_random_uuid(), 'rogue', 'Rogue', now())")]
+    public async Task ApplicationRoleCannotChangeTheTenantCatalog(string sql)
+    {
+        await using var connection = await database.OpenAppConnectionAsync(database.TenantA);
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(connection, sql));
+
+        Assert.Equal(InsufficientPrivilege, error.SqlState);
+    }
+
     [Fact]
     public async Task ApplicationRoleCannotChangeTheSchema()
     {
