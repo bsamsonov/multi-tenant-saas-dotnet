@@ -13,6 +13,7 @@ using OneBiz.Platform.Endpoints;
 using OneBiz.Platform.Messaging;
 using OneBiz.Platform.Notifications;
 using OneBiz.Platform.Provisioning;
+using OneBiz.Platform.Reports;
 using OneBiz.Platform.Tenancy;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -51,6 +52,7 @@ builder.Services.AddOptions<CrmOptions>()
     .BindConfiguration(CrmOptions.Section)
     .ValidateOnStart();
 builder.Services.AddScoped<CustomerInsights>();
+builder.Services.AddScoped<ReportSummaryQuery>();
 builder.Services.AddOrderNotifications();
 builder.AddPlatformMessaging();
 builder.Services.AddTenantProvisioning(builder.Configuration);
@@ -84,5 +86,6 @@ tenantApi.MapSubscriptionEndpoints();
 tenantApi.MapCommerceEndpoints();
 tenantApi.MapBillingEndpoints();
 tenantApi.MapCrmEndpoints();
+tenantApi.MapReportEndpoints();
 
 app.Run();

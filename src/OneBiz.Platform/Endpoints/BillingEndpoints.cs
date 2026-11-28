@@ -93,7 +93,7 @@ internal static class BillingEndpoints
         return TypedResults.Ok(statement);
     }
 
-    private static bool TryParsePeriod(string value, out DateOnly periodStart)
+    internal static bool TryParsePeriod(string value, out DateOnly periodStart)
     {
         periodStart = default;
         if (value.Length != 7 || value[4] != '-'
