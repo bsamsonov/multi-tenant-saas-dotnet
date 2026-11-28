@@ -1,9 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using OneBiz.Platform.Data.Entities;
+using OneBiz.Platform.Data.Tenancy;
 
 namespace OneBiz.Platform.Data;
 
-public sealed class PlatformDbContext(DbContextOptions<PlatformDbContext> options) : DbContext(options)
+public sealed class PlatformDbContext(DbContextOptions<PlatformDbContext> options, ICurrentTenant? currentTenant = null)
+    : DbContext(options)
 {
     public DbSet<Plan> Plans => Set<Plan>();
 
@@ -11,6 +13,15 @@ public sealed class PlatformDbContext(DbContextOptions<PlatformDbContext> option
 
     public DbSet<Subscription> Subscriptions => Set<Subscription>();
 
-    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+    // Read by the query filters below. EF evaluates it per query, for this context instance.
+    private Guid? CurrentTenantId => currentTenant?.TenantId;
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(PlatformDbContext).Assembly);
+
+        // Second line of defence after PostgreSQL RLS: EF adds "WHERE tenant_id = @current" itself.
+        // The first line is the database, which also covers raw SQL and IgnoreQueryFilters().
+        modelBuilder.Entity<Subscription>().HasQueryFilter(s => s.TenantId == CurrentTenantId);
+    }
 }
