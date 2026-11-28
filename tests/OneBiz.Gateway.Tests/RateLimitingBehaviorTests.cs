@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
@@ -16,6 +18,7 @@ using OneBiz.Gateway.Entitlements;
 using OneBiz.Gateway.Proxy;
 using OneBiz.Gateway.RateLimiting;
 using Wolverine;
+using Yarp.ReverseProxy.Forwarder;
 
 namespace OneBiz.Gateway.Tests;
 
@@ -149,6 +152,84 @@ public sealed class RateLimitingBehaviorTests
     }
 
     [Fact]
+    public async Task BillingBypassesTheTenantBudgetAndLimitsEachUser()
+    {
+        const string path = "/api/platform/subscription";
+        const int billingLimit = 2;
+        var token = EntitlementTestSession.CreateAccessToken("""{"organization":["bakery-a"]}""");
+        var session = new EntitlementTestSession(accessToken: token);
+        var source = new FreeEntitlementSource();
+        using var platform = new HttpMessageInvoker(new PlatformHandler(token));
+        var builder = CreateBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["RateLimits:Billing"] = "2",
+            ["Services:platform:http:0"] = "http://platform.test",
+        });
+        builder.Services.AddAuthentication();
+        builder.Services.AddAuthorization();
+        builder.Services.AddDistributedMemoryCache();
+        builder.Services.AddHybridCache();
+        builder.Services.AddServiceDiscovery();
+        builder.Services.AddSingleton<IEntitlementSource>(source);
+        // Records the generation bump the proxy makes after a successful plan change.
+        var generations = new RecordingGenerations();
+        builder.Services.AddSingleton<IEntitlementGenerations>(generations);
+        session.Register(builder.Services);
+        builder.AddPlatformProxy();
+        builder.Services.AddSingleton<IForwarderHttpClientFactory>(new PlatformForwarderClientFactory(platform));
+        await using var app = builder.Build();
+        app.UseRouting();
+        app.Use((http, next) =>
+        {
+            http.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", http.Request.Query["user"].ToString())], "test"));
+            return next(http);
+        });
+        app.UseMiddleware<TenantPlanMiddleware>();
+        app.UseRateLimiter();
+        app.UseAuthorization();
+        app.MapReverseProxy();
+        await app.StartAsync(Ct);
+        using var client = app.GetTestClient();
+        client.DefaultRequestHeaders.Add("Cookie", "session=browser");
+        client.DefaultRequestHeaders.Add("X-Tenant-Id", "forged-tenant");
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "browser-token");
+
+        for (var i = 0; i < 2; i++)
+        {
+            using var allowed = await client.GetAsync(path + "?user=alice", Ct);
+            Assert.Equal(HttpStatusCode.NoContent, allowed.StatusCode);
+        }
+
+        using var tenantDenied = await client.GetAsync(path + "?user=alice", Ct);
+        Assert.Equal(HttpStatusCode.TooManyRequests, tenantDenied.StatusCode);
+        Assert.Equal(3, source.Calls);
+
+        for (var i = 0; i < billingLimit; i++)
+        {
+            using var upgrade = await client.PostAsync(path + "?user=alice", null, Ct);
+            Assert.Equal(HttpStatusCode.NoContent, upgrade.StatusCode);
+        }
+
+        using var denied = await client.PostAsync(path + "?user=alice", null, Ct);
+        Assert.Equal(HttpStatusCode.TooManyRequests, denied.StatusCode);
+        Assert.Equal("application/problem+json", denied.Content.Headers.ContentType?.MediaType);
+        Assert.True(denied.Headers.RetryAfter?.Delta > TimeSpan.Zero);
+        using var problem = await JsonDocument.ParseAsync(await denied.Content.ReadAsStreamAsync(Ct), cancellationToken: Ct);
+        Assert.Equal(429, problem.RootElement.GetProperty("status").GetInt32());
+        Assert.Equal("https://onebiz.dev/problems/rate-limited", problem.RootElement.GetProperty("type").GetString());
+        Assert.Equal("Too many requests", problem.RootElement.GetProperty("title").GetString());
+        Assert.Equal("billing", problem.RootElement.GetProperty("plan").GetString());
+        Assert.Equal(billingLimit, problem.RootElement.GetProperty("limit").GetInt32());
+
+        using var otherUser = await client.PostAsync(path + "?user=bob", null, Ct);
+        Assert.Equal(HttpStatusCode.NoContent, otherUser.StatusCode);
+        Assert.Equal(3, source.Calls);
+        var cache = app.Services.GetRequiredService<IDistributedCache>();
+        Assert.Contains("bakery-a", generations.Advanced);
+    }
+
+    [Fact]
     public async Task YarpExposesThePolicyAsEndpointMetadataForPlanResolution()
     {
         var builder = CreateBuilder();
@@ -157,10 +238,14 @@ public sealed class RateLimitingBehaviorTests
         await using var app = builder.Build();
         app.MapReverseProxy();
 
-        var endpoint = Assert.Single(((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints));
+        var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(source => source.Endpoints)
+            .OrderBy(endpoint => endpoint.DisplayName, StringComparer.Ordinal);
 
-        Assert.Equal(TenantPlanRateLimiterPolicy.Name,
-            endpoint.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName);
+        Assert.Collection(endpoints,
+            endpoint => Assert.Equal(TenantPlanRateLimiterPolicy.Name,
+                endpoint.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName),
+            endpoint => Assert.Equal(BillingRateLimiterPolicy.Name,
+                endpoint.Metadata.GetMetadata<EnableRateLimitingAttribute>()?.PolicyName));
     }
 
     private static WebApplicationBuilder CreateBuilder()
@@ -190,5 +275,35 @@ public sealed class RateLimitingBehaviorTests
 
         public ValueTask<EntitlementPlan[]> GetPlansAsync(string accessToken, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("An allowed request must not load the plan catalog.");
+    }
+
+    private sealed class PlatformForwarderClientFactory(HttpMessageInvoker platform) : IForwarderHttpClientFactory
+    {
+        public HttpMessageInvoker CreateClient(ForwarderHttpClientContext context) => platform;
+    }
+
+    private sealed class PlatformHandler(string token) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal("/api/subscription", request.RequestUri?.AbsolutePath);
+            Assert.False(request.Headers.Contains("Cookie"));
+            Assert.Equal("bakery-a", Assert.Single(request.Headers.GetValues("X-Tenant-Id")));
+            Assert.Equal(new AuthenticationHeaderValue("Bearer", token), request.Headers.Authorization);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+        }
+    }
+
+    private sealed class RecordingGenerations : IEntitlementGenerations
+    {
+        public ConcurrentQueue<string> Advanced { get; } = new();
+
+        public ValueTask<string?> GetAsync(string tenant, CancellationToken cancellationToken) => ValueTask.FromResult<string?>(null);
+
+        public ValueTask<string?> AdvanceAsync(string tenant, Guid? eventId, CancellationToken cancellationToken)
+        {
+            Advanced.Enqueue(tenant);
+            return ValueTask.FromResult<string?>(null);
+        }
     }
 }

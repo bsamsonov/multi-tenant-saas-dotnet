@@ -16,6 +16,7 @@ namespace OneBiz.Gateway.Proxy;
 internal static class PlatformProxy
 {
     private const string RouteId = "platform";
+    private const string BillingRouteId = "platform-billing";
     private const string TenantHeader = "X-Tenant-Id";
 
     public static WebApplicationBuilder AddPlatformProxy(this WebApplicationBuilder builder)
@@ -30,6 +31,18 @@ internal static class PlatformProxy
                 RateLimiterPolicy = TenantPlanRateLimiterPolicy.Name,
                 Match = new RouteMatch { Path = "/api/platform/{**rest}" },
                 Transforms = [new Dictionary<string, string> { ["PathPattern"] = "/api/{**rest}" }],
+            },
+            new()
+            {
+                // Put billing before the catch-all so upgrades stay reachable after the tenant spends its budget.
+                // The billing policy bounds abuse per user.
+                Order = -1,
+                RouteId = BillingRouteId,
+                ClusterId = RouteId,
+                AuthorizationPolicy = "default",
+                RateLimiterPolicy = BillingRateLimiterPolicy.Name,
+                Match = new RouteMatch { Path = "/api/platform/subscription", Methods = ["POST"] },
+                Transforms = [new Dictionary<string, string> { ["PathPattern"] = "/api/subscription" }],
             },
         ];
 
@@ -51,7 +64,7 @@ internal static class PlatformProxy
             .AddServiceDiscoveryDestinationResolver()
             .AddTransforms(context =>
             {
-                if (context.Route.RouteId != RouteId)
+                if (context.Route.RouteId is not (RouteId or BillingRouteId))
                 {
                     return;
                 }

@@ -125,12 +125,14 @@ public sealed class TenantPlanRateLimiterPolicyTests
     [InlineData("Business", 0)]
     [InlineData("Enterprise", 0)]
     [InlineData("Anonymous", 0)]
+    [InlineData("Billing", 0)]
     [InlineData("Free", -1)]
     [InlineData("Growth", -1)]
     [InlineData("Pro", -1)]
     [InlineData("Business", -1)]
     [InlineData("Enterprise", -1)]
     [InlineData("Anonymous", -1)]
+    [InlineData("Billing", -1)]
     public async Task NonpositiveConfiguredLimitsFailAtStartup(string plan, int limit)
     {
         // These in-memory hosts do not need file watchers or configuration reloads.

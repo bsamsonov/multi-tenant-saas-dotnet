@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
@@ -54,23 +53,9 @@ internal sealed class TenantPlanRateLimiterPolicy(IOptions<RateLimitOptions> opt
     // Round the refill rate down, with at least one token per period so small budgets can recover.
     private static int TokensPerPeriod(int limit) => Math.Max(1, limit / 6);
 
-    private async ValueTask RejectAsync(OnRejectedContext context, CancellationToken cancellationToken)
+    private ValueTask RejectAsync(OnRejectedContext context, CancellationToken cancellationToken)
     {
-        var http = context.HttpContext;
-        var (_, plan, limit) = Resolve(http);
-        // The partitioned limiter replenishes proportionally to elapsed time.
-        var retryAfter = context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retry)
-            ? retry : RateLimitOptions.ReplenishmentPeriod / TokensPerPeriod(limit);
-        http.Response.Headers.RetryAfter = Math.Max(1, Math.Ceiling(retryAfter.TotalSeconds))
-            .ToString(CultureInfo.InvariantCulture);
-        await TypedResults.Problem(
-            statusCode: StatusCodes.Status429TooManyRequests,
-            type: "https://onebiz.dev/problems/rate-limited",
-            title: "Too many requests",
-            extensions: new Dictionary<string, object?>
-            {
-                ["plan"] = plan,
-                ["limit"] = limit,
-            }).ExecuteAsync(http);
+        var (_, plan, limit) = Resolve(context.HttpContext);
+        return RateLimitResponse.RejectAsync(context, plan, limit, RateLimitOptions.ReplenishmentPeriod / TokensPerPeriod(limit));
     }
 }

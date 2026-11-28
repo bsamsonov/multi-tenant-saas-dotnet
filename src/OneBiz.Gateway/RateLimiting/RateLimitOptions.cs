@@ -18,6 +18,8 @@ internal sealed class RateLimitOptions
 
     public int Anonymous { get; set; } = 30;
 
+    public int Billing { get; set; } = 5;
+
     public (string Plan, int Limit) Resolve(string? plan) => plan switch
     {
         "growth" => ("growth", Growth),
