@@ -6,6 +6,7 @@ using OneBiz.Platform.Auth;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Tenancy;
 using OneBiz.Platform.Endpoints;
+using OneBiz.Platform.Messaging;
 using OneBiz.Platform.Tenancy;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -37,6 +38,7 @@ builder.Services.AddDbContext<PlatformDbContext>((sp, options) => options
         ?? throw new InvalidOperationException("Connection string 'platformdb' is not configured."))
     .AddInterceptors(sp.GetRequiredService<TenantConnectionInterceptor>()));
 builder.EnrichNpgsqlDbContext<PlatformDbContext>();
+builder.AddPlatformMessaging();
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower)));

@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using OneBiz.Platform.Data.Entities;
+using OneBiz.Platform.Data.Messaging;
 using OneBiz.Platform.Data.Tenancy;
+using Wolverine.EntityFrameworkCore;
 
 namespace OneBiz.Platform.Data;
 
@@ -19,6 +21,9 @@ public sealed class PlatformDbContext(DbContextOptions<PlatformDbContext> option
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(PlatformDbContext).Assembly);
+
+        // Wolverine excludes these mappings from EF migrations. The owner provisions them separately.
+        modelBuilder.MapWolverineEnvelopeStorage(WolverineStorage.Schema);
 
         // Second line of defence after PostgreSQL RLS: EF adds "WHERE tenant_id = @current" itself.
         // The first line is the database, which also covers raw SQL and IgnoreQueryFilters().

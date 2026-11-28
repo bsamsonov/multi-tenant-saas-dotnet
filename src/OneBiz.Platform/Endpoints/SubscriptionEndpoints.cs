@@ -1,10 +1,13 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using OneBiz.Contracts;
 using OneBiz.Platform.Auth;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Entities;
 using OneBiz.Platform.Tenancy;
+using Wolverine.EntityFrameworkCore;
+using Wolverine.Runtime;
 
 namespace OneBiz.Platform.Endpoints;
 
@@ -19,7 +22,7 @@ internal static class SubscriptionEndpoints
 
     private static async Task<Results<Ok<TenantResponse>, ValidationProblem, ProblemHttpResult>> ChangePlanAsync(
         ChangePlanRequest request, TenantContext tenant, PlatformDbContext db, TimeProvider time,
-        CancellationToken cancellationToken)
+        IWolverineRuntime messaging, CancellationToken cancellationToken)
     {
         if (!await db.Plans.AnyAsync(p => p.Code == request.PlanCode, cancellationToken))
         {
@@ -29,15 +32,19 @@ internal static class SubscriptionEndpoints
             });
         }
 
+        DbContextOutbox<PlatformDbContext>? outbox = null;
+        Guid? subscriptionId = null;
+        Results<Ok<TenantResponse>, ValidationProblem, ProblemHttpResult> result;
         try
         {
-            return await db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
+            result = await db.Database.CreateExecutionStrategy().ExecuteInTransactionAsync(async ct =>
             {
                 // A retry must not reuse Added entities from a rolled-back attempt.
                 db.ChangeTracker.Clear();
-                await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+                outbox = null;
+                subscriptionId = null;
                 var active = await db.Subscriptions.AsNoTracking()
-                    .SingleOrDefaultAsync(s => s.Status == SubscriptionStatus.Active, cancellationToken);
+                    .SingleOrDefaultAsync(s => s.Status == SubscriptionStatus.Active, ct);
                 if (active?.PlanCode == request.PlanCode)
                 {
                     return (Results<Ok<TenantResponse>, ValidationProblem, ProblemHttpResult>)TypedResults.Problem(
@@ -53,7 +60,7 @@ internal static class SubscriptionEndpoints
                         .Where(s => s.Id == active.Id && s.Status == SubscriptionStatus.Active)
                         .ExecuteUpdateAsync(setters => setters
                             .SetProperty(s => s.Status, SubscriptionStatus.Ended)
-                            .SetProperty(s => s.EndedAt, now), cancellationToken);
+                            .SetProperty(s => s.EndedAt, now), ct);
                     if (ended != 1)
                     {
                         return ConcurrentChange();
@@ -62,18 +69,35 @@ internal static class SubscriptionEndpoints
 
                 // ExecuteUpdate has already ended the old row in the database, so the insert below does not
                 // trip the partial unique index on our own change.
-                db.Subscriptions.Add(new Subscription { TenantId = tenant.Id, PlanCode = request.PlanCode, StartedAt = now });
-                await db.SaveChangesAsync(cancellationToken);
-                var response = await TenantEndpoints.ProjectAsync(tenant, db, cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
+                var subscription = new Subscription { TenantId = tenant.Id, PlanCode = request.PlanCode, StartedAt = now };
+                db.Subscriptions.Add(subscription);
+
+                // Each attempt gets a fresh envelope buffer enrolled in the request's tenant-scoped DbContext.
+                outbox = new DbContextOutbox<PlatformDbContext>(messaging, db, []);
+                await outbox.PublishAsync(new SubscriptionChanged(Guid.CreateVersion7(), tenant.Id, now,
+                    new SubscriptionChangedPayload(tenant.Slug, subscription.PlanCode, active?.PlanCode, subscription.Id)));
+                await db.SaveChangesAsync(ct);
+                var response = await TenantEndpoints.ProjectAsync(tenant, db, ct);
+                subscriptionId = subscription.Id;
                 return TypedResults.Ok(response);
-            });
+            }, // If the commit acknowledgment is lost, the new subscription also proves the outbox committed.
+            ct => subscriptionId is { } id ? db.Subscriptions.AnyAsync(s => s.Id == id, ct) : Task.FromResult(false),
+            cancellationToken);
         }
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException
             { SqlState: PostgresErrorCodes.UniqueViolation })
         {
             return ConcurrentChange();
         }
+
+        // The durable sender queues delivery in the background. Keeping this outside the strategy
+        // prevents a flush failure from replaying a committed change.
+        if (outbox is not null)
+        {
+            await outbox.FlushOutgoingMessagesAsync();
+        }
+
+        return result;
     }
 
     private static ProblemHttpResult ConcurrentChange() => TypedResults.Problem(

@@ -4,7 +4,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using OneBiz.Contracts;
 using OneBiz.Platform.Data.Entities;
+using Wolverine.Tracking;
 
 namespace OneBiz.Platform.Tests;
 
@@ -18,7 +20,8 @@ public sealed class ChangePlanTests(PlatformApiFactory factory) : IClassFixture<
         var tenant = await CreateTenantAsync();
         using var client = AdminClient(tenant.Slug);
 
-        using var response = await ChangeAsync(client, "growth");
+        var (tracked, result) = await TrackChangeAsync(client, "growth");
+        using var response = result;
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var body = await response.Content.ReadFromJsonAsync<TenantDto>(Ct);
@@ -41,6 +44,15 @@ public sealed class ChangePlanTests(PlatformApiFactory factory) : IClassFixture<
         Assert.Equal("growth", active.PlanCode);
         Assert.Equal(PlatformApiFactory.Now, active.StartedAt);
         Assert.Null(active.EndedAt);
+
+        var envelope = Assert.Single(tracked.Sent.Envelopes(), e => e.Message is SubscriptionChanged);
+        var @event = Assert.IsType<SubscriptionChanged>(envelope.Message);
+        Assert.Equal(7, @event.EventId.Version);
+        Assert.Equal(tenant.Id, @event.TenantId);
+        Assert.Equal(PlatformApiFactory.Now, @event.OccurredAt);
+        Assert.Equal(EventTypes.SubscriptionChanged, envelope.MessageType);
+        Assert.Equal(EventTypes.SubscriptionChanged, @event.Type);
+        Assert.Equal(new SubscriptionChangedPayload(tenant.Slug, "growth", "free", active.Id), @event.Payload);
     }
 
     [Theory]
@@ -51,7 +63,8 @@ public sealed class ChangePlanTests(PlatformApiFactory factory) : IClassFixture<
         var tenant = await CreateTenantAsync();
         using var client = AdminClient(tenant.Slug);
 
-        using var response = await ChangeAsync(client, plan);
+        var (tracked, result) = await TrackChangeAsync(client, plan);
+        using var response = result;
 
         Assert.Equal(expected, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
@@ -66,6 +79,7 @@ public sealed class ChangePlanTests(PlatformApiFactory factory) : IClassFixture<
         }
 
         await AssertSingleActiveAsync(tenant.Id, "free");
+        Assert.Empty(tracked.Sent.MessagesOf<SubscriptionChanged>());
     }
 
     [Fact]
@@ -151,6 +165,22 @@ public sealed class ChangePlanTests(PlatformApiFactory factory) : IClassFixture<
 
     private static Task<HttpResponseMessage> ChangeAsync(HttpClient client, string plan) =>
         client.PostAsJsonAsync(new Uri("/api/subscription", UriKind.Relative), new { planCode = plan }, Ct);
+
+    private async Task<(ITrackedSession Tracked, HttpResponseMessage Response)> TrackChangeAsync(HttpClient client, string plan)
+    {
+        HttpResponseMessage? response = null;
+        try
+        {
+            var tracked = await factory.Services.TrackActivity()
+                .ExecuteAndWaitAsync(async Task (_) => { response = await ChangeAsync(client, plan); });
+            return (tracked, response!);
+        }
+        catch
+        {
+            response?.Dispose();
+            throw;
+        }
+    }
 
     private async Task<Tenant> CreateTenantAsync(bool withSubscription = true)
     {

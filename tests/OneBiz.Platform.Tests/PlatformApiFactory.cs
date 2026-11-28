@@ -12,7 +12,9 @@ using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
 using OneBiz.Platform.Data;
+using OneBiz.Platform.Data.Messaging;
 using Testcontainers.PostgreSql;
+using Wolverine;
 
 namespace OneBiz.Platform.Tests;
 
@@ -48,12 +50,13 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
     {
         await _postgres.StartAsync();
 
-        // Same order as the migration service: schema as owner, then the app role login, then seed data.
+        // Use the same schema and grants as the migration service before starting the API.
         var options = new DbContextOptionsBuilder<PlatformDbContext>();
         options.UsePlatformDb(_postgres.GetConnectionString());
         await using var db = new PlatformDbContext(options.Options);
         await db.Database.MigrateAsync();
         await AppRoleLogin.EnableAsync(db, AppRolePassword, CancellationToken.None);
+        await WolverineStorage.ProvisionAsync(db, CancellationToken.None);
         await DevDataSeeder.SeedAsync(db, TimeProvider.System, CancellationToken.None);
     }
 
@@ -74,8 +77,11 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
     {
         builder.UseSetting("Jwt:Authority", Issuer);
         builder.UseSetting("ConnectionStrings:platformdb", AppConnectionString);
+        builder.UseSetting("ConnectionStrings:rabbitmq", "amqp://guest:guest@localhost");
         builder.ConfigureTestServices(services =>
         {
+            services.DisableAllExternalWolverineTransports();
+            services.UseWolverineSoloMode();
             services.AddSingleton<TimeProvider>(new FixedTimeProvider());
             services.AddDbContext<PlatformDbContext>((_, options) =>
             {

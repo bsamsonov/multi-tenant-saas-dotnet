@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using OneBiz.Platform.Data;
+using OneBiz.Platform.Data.Messaging;
 
 namespace OneBiz.MigrationService;
 
@@ -36,6 +37,8 @@ internal sealed partial class MigrationWorker(
                 await AppRoleLogin.EnableAsync(db, appRolePassword, stoppingToken);
                 LogAppRole(logger, PlatformDbOptions.AppRole);
             }
+
+            await WolverineStorage.ProvisionAsync(db, stoppingToken);
 
             if (environment.IsDevelopment())
             {
