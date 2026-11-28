@@ -1,9 +1,13 @@
+using Microsoft.EntityFrameworkCore;
+using OneBiz.Platform.Data;
+
 namespace OneBiz.Platform.Tenancy;
 
 /// <summary>
 /// Resolves the tenant for the request from the <c>X-Tenant-Id</c> header and checks it against
 /// the tenants in the access token. The header only says which tenant the caller wants;
 /// the token says which tenants the caller may use. A forged header cannot widen access.
+/// Then maps the organization alias to the tenant row (the tenants catalog has no RLS).
 /// </summary>
 internal sealed class TenantResolutionFilter : IEndpointFilter
 {
@@ -34,7 +38,20 @@ internal sealed class TenantResolutionFilter : IEndpointFilter
                 title: "Not a member of this tenant");
         }
 
-        http.RequestServices.GetRequiredService<TenantContext>().Set(requested);
+        var db = http.RequestServices.GetRequiredService<PlatformDbContext>();
+        var tenantId = await db.Tenants
+            .Where(t => t.Slug == requested)
+            .Select(t => (Guid?)t.Id)
+            .FirstOrDefaultAsync(http.RequestAborted);
+        if (tenantId is null)
+        {
+            return TypedResults.Problem(
+                statusCode: StatusCodes.Status404NotFound,
+                title: "Tenant is not provisioned",
+                detail: $"The organization '{requested}' exists in the identity provider but not in the control plane.");
+        }
+
+        http.RequestServices.GetRequiredService<TenantContext>().Set(requested, tenantId.Value);
         return await next(context);
     }
 }

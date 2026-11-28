@@ -10,6 +10,16 @@ var postgres = builder.AddPostgres("postgres")
     .WithPgAdmin();
 var platformDb = postgres.AddDatabase("platformdb");
 
+// The platform API connects as onebiz_app: not the table owner, not a superuser, so PostgreSQL row-level
+// security applies to it. The migration service connects as the owner and gives the role this password.
+var platformDbAppPassword = builder.AddParameter(
+    "platformdb-app-password",
+    new GenerateParameterDefault { MinLength = 32, Special = false },
+    secret: true,
+    persist: true);
+var platformDbAppConnection = ReferenceExpression.Create(
+    $"Host={postgres.Resource.Host};Port={postgres.Resource.Port};Database=platformdb;Username=onebiz_app;Password={platformDbAppPassword}");
+
 var redis = builder.AddRedis("redis");
 
 var rabbitmq = builder.AddRabbitMQ("rabbitmq")
@@ -34,11 +44,12 @@ var mailpit = builder.AddMailPit("mailpit");
 // Services
 // Applies EF Core migrations and exits; the platform starts only after it completed successfully.
 var migrations = builder.AddDotnetProject("migrations", "../OneBiz.MigrationService/OneBiz.MigrationService.csproj")
-    .WithReference(platformDb).WaitFor(platformDb);
+    .WithReference(platformDb).WaitFor(platformDb)
+    .WithEnvironment("PlatformDb__AppRolePassword", platformDbAppPassword);
 
 var platform = builder.AddDotnetProject("platform", "../OneBiz.Platform/OneBiz.Platform.csproj",
         options => options.LaunchProfileName = "https")
-    .WithReference(platformDb).WaitForCompletion(migrations)
+    .WithEnvironment("ConnectionStrings__platformdb", platformDbAppConnection).WaitForCompletion(migrations)
     .WithReference(redis).WaitFor(redis)
     .WithReference(rabbitmq).WaitFor(rabbitmq)
     .WithReference(keycloak).WaitFor(keycloak)

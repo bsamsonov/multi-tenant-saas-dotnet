@@ -15,13 +15,13 @@ internal static class TenantEndpoints
     }
 
     /// <summary>The current tenant with its active plan: what the shell needs to draw navigation.</summary>
-    private static async Task<Results<Ok<TenantResponse>, ProblemHttpResult>> GetCurrentTenantAsync(
+    private static async Task<Ok<TenantResponse>> GetCurrentTenantAsync(
         TenantContext tenant, PlatformDbContext db, CancellationToken cancellationToken)
     {
         // One SQL query: tenant + active subscription + plan, projected straight into the response shape.
         var response = await db.Tenants
             .AsNoTracking()
-            .Where(t => t.Slug == tenant.TenantId)
+            .Where(t => t.Id == tenant.Id)
             .Select(t => new TenantResponse(
                 t.Slug,
                 t.Name,
@@ -30,14 +30,10 @@ internal static class TenantEndpoints
                     .Where(s => s.Status == SubscriptionStatus.Active)
                     .Select(s => new ActivePlan(s.Plan!.Code, s.Plan.Name, s.StartedAt, s.Plan.Modules))
                     .FirstOrDefault()))
-            .FirstOrDefaultAsync(cancellationToken);
+            .FirstAsync(cancellationToken);
 
-        return response is null
-            ? TypedResults.Problem(
-                statusCode: StatusCodes.Status404NotFound,
-                title: "Tenant is not provisioned",
-                detail: $"The organization '{tenant.TenantId}' exists in the identity provider but not in the control plane.")
-            : TypedResults.Ok(response);
+        // Subscriptions are filtered twice on the way: by the EF query filter and by PostgreSQL RLS.
+        return TypedResults.Ok(response);
     }
 }
 

@@ -11,6 +11,7 @@ namespace OneBiz.MigrationService;
 internal sealed partial class MigrationWorker(
     IServiceProvider services,
     IHostEnvironment environment,
+    IConfiguration configuration,
     IHostApplicationLifetime lifetime,
     TimeProvider time,
     ILogger<MigrationWorker> logger) : BackgroundService
@@ -28,6 +29,13 @@ internal sealed partial class MigrationWorker(
 
             await db.Database.MigrateAsync(stoppingToken);
             LogMigrated(logger);
+
+            // The API connects as this role. In production the login is usually managed by IaC or a DBA instead.
+            if (configuration["PlatformDb:AppRolePassword"] is { Length: > 0 } appRolePassword)
+            {
+                await AppRoleLogin.EnableAsync(db, appRolePassword, stoppingToken);
+                LogAppRole(logger, PlatformDbOptions.AppRole);
+            }
 
             if (environment.IsDevelopment())
             {
@@ -51,6 +59,9 @@ internal sealed partial class MigrationWorker(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Platform database migrated")]
     private static partial void LogMigrated(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Login enabled for application role {Role}")]
+    private static partial void LogAppRole(ILogger logger, string role);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Development data seeded")]
     private static partial void LogSeeded(ILogger logger);

@@ -18,7 +18,7 @@ internal static class MeEndpoints
             UserId: user.FindFirstValue("sub") ?? string.Empty,
             UserName: user.Identity?.Name,
             Email: user.FindFirstValue("email"),
-            Tenant: tenant.TenantId,
+            Tenant: tenant.Slug,
             Tenants: TenantClaims.Tenants(user));
 }
 

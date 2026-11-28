@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
+using Npgsql;
 using OneBiz.Platform.Data;
 using Testcontainers.PostgreSql;
 
@@ -27,18 +28,29 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
     private static readonly SymmetricSecurityKey SigningKey =
         new(Encoding.UTF8.GetBytes("test-signing-key-that-is-long-enough-for-hs256"));
 
+    private const string AppRolePassword = "app-role-test-password";
+
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:18.6").Build();
 
     public async ValueTask InitializeAsync()
     {
         await _postgres.StartAsync();
 
+        // Same order as the migration service: schema as owner, then the app role login, then seed data.
         var options = new DbContextOptionsBuilder<PlatformDbContext>();
         options.UsePlatformDb(_postgres.GetConnectionString());
         await using var db = new PlatformDbContext(options.Options);
         await db.Database.MigrateAsync();
+        await AppRoleLogin.EnableAsync(db, AppRolePassword, CancellationToken.None);
         await DevDataSeeder.SeedAsync(db, TimeProvider.System, CancellationToken.None);
     }
+
+    /// <summary>The API runs as the application role, exactly like in the AppHost, so RLS is part of every test.</summary>
+    private string AppConnectionString => new NpgsqlConnectionStringBuilder(_postgres.GetConnectionString())
+    {
+        Username = PlatformDbOptions.AppRole,
+        Password = AppRolePassword,
+    }.ConnectionString;
 
     public override async ValueTask DisposeAsync()
     {
@@ -49,7 +61,7 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseSetting("Jwt:Authority", Issuer);
-        builder.UseSetting("ConnectionStrings:platformdb", _postgres.GetConnectionString());
+        builder.UseSetting("ConnectionStrings:platformdb", AppConnectionString);
         builder.ConfigureTestServices(services =>
             // Configure (not PostConfigure) runs before the JwtBearer handler builds its metadata manager,
             // so a static configuration here means "do not download keys from the authority".

@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using OneBiz.Platform.Data;
+using OneBiz.Platform.Data.Tenancy;
 using OneBiz.Platform.Endpoints;
 using OneBiz.Platform.Tenancy;
 
@@ -22,12 +23,16 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     });
 builder.Services.AddAuthorization();
 
-builder.Services.AddDbContext<PlatformDbContext>(options =>
-    options.UsePlatformDb(builder.Configuration.GetConnectionString("platformdb")
-        ?? throw new InvalidOperationException("Connection string 'platformdb' is not configured.")));
-builder.EnrichNpgsqlDbContext<PlatformDbContext>();
-
+// Connects as the least-privilege role onebiz_app (see the AppHost), so PostgreSQL RLS applies.
+// The interceptor is scoped like the request: it reads this request's TenantContext.
 builder.Services.AddScoped<TenantContext>();
+builder.Services.AddScoped<ICurrentTenant>(sp => sp.GetRequiredService<TenantContext>());
+builder.Services.AddScoped<TenantConnectionInterceptor>();
+builder.Services.AddDbContext<PlatformDbContext>((sp, options) => options
+    .UsePlatformDb(builder.Configuration.GetConnectionString("platformdb")
+        ?? throw new InvalidOperationException("Connection string 'platformdb' is not configured."))
+    .AddInterceptors(sp.GetRequiredService<TenantConnectionInterceptor>()));
+builder.EnrichNpgsqlDbContext<PlatformDbContext>();
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower)));
