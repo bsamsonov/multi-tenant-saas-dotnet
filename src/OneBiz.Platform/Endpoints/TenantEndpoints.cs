@@ -18,10 +18,10 @@ internal static class TenantEndpoints
     private static async Task<Ok<TenantResponse>> GetCurrentTenantAsync(
         TenantContext tenant, PlatformDbContext db, CancellationToken cancellationToken)
     {
-        // One SQL query: tenant + active subscription + plan, projected straight into the response shape.
+        // One SQL query: tenant + active subscription + plan + commerce store, projected straight into the response shape.
         var response = await ProjectAsync(tenant, db, cancellationToken);
 
-        // Subscriptions are filtered twice on the way: by the EF query filter and by PostgreSQL RLS.
+        // Subscriptions and commerce stores are filtered twice: by EF query filters and by PostgreSQL RLS.
         return TypedResults.Ok(response);
     }
 
@@ -37,10 +37,16 @@ internal static class TenantEndpoints
                 t.Subscriptions
                     .Where(s => s.Status == SubscriptionStatus.Active)
                     .Select(s => new ActivePlan(s.Plan!.Code, s.Plan.Name, s.StartedAt, s.Plan.Modules))
-                    .FirstOrDefault()))
+                    .FirstOrDefault(),
+                t.CommerceStore == null
+                    ? null
+                    : new CommerceStoreInfo(t.CommerceStore.Url, t.CommerceStore.PublishableKey)))
             .FirstAsync(cancellationToken);
 }
 
-internal sealed record TenantResponse(string Slug, string Name, ReleaseChannel ReleaseChannel, ActivePlan? Plan);
+internal sealed record TenantResponse(
+    string Slug, string Name, ReleaseChannel ReleaseChannel, ActivePlan? Plan, CommerceStoreInfo? Commerce);
 
 internal sealed record ActivePlan(string Code, string Name, DateTimeOffset Since, IReadOnlyList<string> Modules);
+
+internal sealed record CommerceStoreInfo(string Url, string PublishableKey);

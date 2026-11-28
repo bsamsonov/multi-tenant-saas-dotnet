@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\OneBiz.Platform\OneBiz.Platform.csproj" />
+    <ProjectReference Include="..\..\src\OneBiz.MigrationService\OneBiz.MigrationService.csproj" />
   </ItemGroup>
 
   <ItemGroup>
