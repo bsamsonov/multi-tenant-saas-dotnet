@@ -4,6 +4,7 @@ internal static class BffPaths
 {
     public const string Api = "/api";
     public const string Bff = "/bff";
+    public const string CommerceStore = "/apps/commerce/store";
     public const string Login = "/bff/login";
     public const string Logout = "/bff/logout";
     public const string BackchannelLogout = "/bff/backchannel-logout";
@@ -14,6 +15,7 @@ internal static class BffPaths
     /// </summary>
     public static bool IsApiCall(HttpRequest request) =>
         request.Path.StartsWithSegments(Api)
+        || request.Path.StartsWithSegments(CommerceStore)
         || (request.Path.StartsWithSegments(Bff)
             && !request.Path.StartsWithSegments(Login)
             && !request.Path.StartsWithSegments(Logout)

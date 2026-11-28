@@ -7,7 +7,10 @@ internal interface IEntitlementSource
     ValueTask<EntitlementPlan[]> GetPlansAsync(string accessToken, CancellationToken cancellationToken);
 }
 
-internal sealed record TenantEntitlements(string Tenant, string? PlanCode, IReadOnlySet<string> Modules);
+internal sealed record TenantEntitlements(
+    string Tenant, string? PlanCode, IReadOnlySet<string> Modules, CommerceStore? Commerce = null);
+
+internal sealed record CommerceStore(Uri Url, string PublishableKey);
 
 internal sealed record EntitlementPlan(string Code, int SortOrder, string[] Modules);
 

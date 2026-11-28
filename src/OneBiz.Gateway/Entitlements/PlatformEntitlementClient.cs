@@ -33,8 +33,9 @@ internal sealed class PlatformEntitlementClient(
             using var response = await http.SendAsync(request, ct);
             response.EnsureSuccessStatusCode();
             var value = await response.Content.ReadFromJsonAsync<TenantSnapshot>(ct);
-            if (value is null || value.Slug != tenant || (value.Plan is not null
-                && (string.IsNullOrWhiteSpace(value.Plan.Code) || value.Plan.Modules is null)))
+            if (value is null || value.Slug != tenant
+                || (value.Plan is not null && (string.IsNullOrWhiteSpace(value.Plan.Code) || value.Plan.Modules is null))
+                || (value.Commerce is not null && !TryParseCommerceStore(value.Commerce, out _)))
             {
                 throw new JsonException("Invalid tenant entitlements response.");
             }
@@ -46,8 +47,14 @@ internal sealed class PlatformEntitlementClient(
             LocalCacheExpiration = options.Value.LocalExpiration,
         }, tags: [$"tenant:{tenant}"], cancellationToken: cancellationToken);
 
+        CommerceStore? commerce = null;
+        if (snapshot.Commerce is not null && !TryParseCommerceStore(snapshot.Commerce, out commerce))
+        {
+            throw new JsonException("Invalid tenant entitlements response.");
+        }
+
         return new TenantEntitlements(snapshot.Slug, snapshot.Plan?.Code,
-            new HashSet<string>(snapshot.Plan?.Modules ?? [], StringComparer.Ordinal));
+            new HashSet<string>(snapshot.Plan?.Modules ?? [], StringComparer.Ordinal), commerce);
     }
 
     public ValueTask<EntitlementPlan[]> GetPlansAsync(string accessToken, CancellationToken cancellationToken) =>
@@ -76,7 +83,23 @@ internal sealed class PlatformEntitlementClient(
 
     private static string CacheKey(string tenant, string? generation) => $"entitlements:{generation ?? "0"}:{tenant}";
 
-    internal sealed record TenantSnapshot(string Slug, PlanSnapshot? Plan);
+    private static bool TryParseCommerceStore(CommerceStoreSnapshot snapshot, out CommerceStore? store)
+    {
+        if (Uri.TryCreate(snapshot.Url, UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            && !string.IsNullOrWhiteSpace(snapshot.PublishableKey))
+        {
+            store = new CommerceStore(uri, snapshot.PublishableKey);
+            return true;
+        }
+
+        store = null;
+        return false;
+    }
+
+    internal sealed record TenantSnapshot(string Slug, PlanSnapshot? Plan, CommerceStoreSnapshot? Commerce = null);
 
     internal sealed record PlanSnapshot(string Code, string[] Modules);
+
+    internal sealed record CommerceStoreSnapshot(string? Url, string? PublishableKey);
 }

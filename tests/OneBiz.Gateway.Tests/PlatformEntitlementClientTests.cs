@@ -353,6 +353,56 @@ public sealed class PlatformEntitlementClientTests
         Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IOptions<EntitlementOptions>>().Value);
     }
 
+    [Fact]
+    public async Task CommerceStoreRoundTripsThroughDistributedCache()
+    {
+        var shared = new SharedCache(expectedWrites: 1);
+        using var handler = new PlatformHandler
+        {
+            Commerce = new { url = "http://medusa-bakery-a", publishableKey = "pk_bakery_a" },
+        };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://platform.test") };
+        using var firstNode = CreateProvider(shared);
+        using var secondNode = CreateProvider(shared);
+        var first = CreateClient(http, firstNode);
+        var second = CreateClient(http, secondNode);
+
+        var loaded = await first.GetAsync("bakery-a", "token", Ct);
+        await shared.WritesCompleted.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        var fromCache = await second.GetAsync("bakery-a", "token", Ct);
+
+        Assert.Equal(new Uri("http://medusa-bakery-a"), loaded.Commerce?.Url);
+        Assert.Equal("pk_bakery_a", loaded.Commerce?.PublishableKey);
+        Assert.Equal(loaded.Commerce, fromCache.Commerce);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Theory]
+    [InlineData(null, "pk_valid")]
+    [InlineData("", "pk_valid")]
+    [InlineData("/relative/store", "pk_valid")]
+    [InlineData("ftp://medusa-bakery-a", "pk_valid")]
+    [InlineData("http://medusa-bakery-a", null)]
+    [InlineData("http://medusa-bakery-a", "")]
+    [InlineData("http://medusa-bakery-a", "   ")]
+    public async Task InvalidCommerceSnapshotFailsClosedAndIsNotCached(string? url, string? publishableKey)
+    {
+        using var handler = new PlatformHandler
+        {
+            Commerce = new { url, publishableKey },
+        };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://platform.test") };
+        using var provider = CreateProvider();
+        var client = CreateClient(http, provider);
+
+        await Assert.ThrowsAsync<JsonException>(() => client.GetAsync("bakery-a", "token", Ct).AsTask());
+
+        handler.Commerce = null;
+        var recovered = await client.GetAsync("bakery-a", "token", Ct);
+        Assert.Null(recovered.Commerce);
+        Assert.Equal(2, handler.Calls);
+    }
+
     private static PlatformEntitlementClient CreateClient(HttpClient http, IServiceProvider provider) =>
         new(http, provider.GetRequiredService<HybridCache>(), provider.GetRequiredService<IEntitlementGenerations>(),
             Options.Create(new EntitlementOptions()));
@@ -383,6 +433,8 @@ public sealed class PlatformEntitlementClientTests
 
         public string[] Modules { get; set; } = ["crm", "commerce"];
 
+        public object? Commerce { get; set; }
+
         public Func<CancellationToken, Task>? BeforeFirstResponse { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -401,6 +453,7 @@ public sealed class PlatformEntitlementClientTests
                 {
                     slug = Assert.Single(request.Headers.GetValues("X-Tenant-Id")),
                     plan = new { code = PlanCode, modules = Modules },
+                    commerce = Commerce,
                 });
             var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
             if (Calls == 1 && BeforeFirstResponse is not null)

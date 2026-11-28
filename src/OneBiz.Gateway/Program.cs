@@ -1,5 +1,6 @@
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Bff;
+using OneBiz.Gateway.Commerce;
 using OneBiz.Gateway.Entitlements;
 using OneBiz.Gateway.Proxy;
 using OneBiz.Gateway.RateLimiting;
@@ -19,6 +20,7 @@ builder.AddEntitlementMessaging();
 builder.Services.AddTenantPlanRateLimiting(builder.Configuration);
 
 builder.AddPlatformProxy();
+builder.AddCommerceProxy();
 
 var app = builder.Build();
 
@@ -37,6 +39,7 @@ app.UseAuthorization();
 app.MapDefaultEndpoints();
 app.MapBffEndpoints();
 app.MapModuleEndpoints();
+app.MapCommerceProxy();
 app.MapReverseProxy();
 
 app.Run();
