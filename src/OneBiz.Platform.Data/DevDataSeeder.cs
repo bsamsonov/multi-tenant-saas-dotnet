@@ -22,24 +22,42 @@ public static class DevDataSeeder
         PlatformDbContext db, string slug, string name, string plan, ReleaseChannel channel,
         string notificationEmail, TimeProvider time, CancellationToken cancellationToken)
     {
+        var now = time.GetUtcNow();
         var existing = await db.Tenants.SingleOrDefaultAsync(t => t.Slug == slug, cancellationToken);
         if (existing is not null)
         {
-            // Backfill dev databases created before tenants.notification_email existed without overwriting custom edits.
-            existing.NotificationEmail ??= notificationEmail;
+            // Backfill dev databases created before notification settings existed; an existing row is never overwritten.
+            // The settings table has forced RLS; the seeder's connection bypasses RLS (as for subscriptions), so the lookup is by explicit tenant id.
+            var hasSettings = await db.TenantNotificationSettings
+                .IgnoreQueryFilters()
+                .AnyAsync(s => s.TenantId == existing.Id, cancellationToken);
+            if (!hasSettings)
+            {
+                db.TenantNotificationSettings.Add(new TenantNotificationSettings
+                {
+                    TenantId = existing.Id,
+                    Email = notificationEmail,
+                    UpdatedAt = now,
+                });
+            }
+
             return;
         }
 
-        var now = time.GetUtcNow();
         var tenant = new Tenant
         {
             Slug = slug,
             Name = name,
             ReleaseChannel = channel,
-            NotificationEmail = notificationEmail,
             CreatedAt = now,
         };
         tenant.Subscriptions.Add(new Subscription { PlanCode = plan, StartedAt = now });
         db.Tenants.Add(tenant);
+        db.TenantNotificationSettings.Add(new TenantNotificationSettings
+        {
+            TenantId = tenant.Id,
+            Email = notificationEmail,
+            UpdatedAt = now,
+        });
     }
 }

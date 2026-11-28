@@ -204,6 +204,48 @@ public sealed class RowLevelSecurityTests(IsolationDatabase database) : IClassFi
     }
 
     [Fact]
+    public async Task TenantNotificationSettingsAreIsolatedByTenantAndCrossTenantWritesAreRejected()
+    {
+        await using (var withoutTenant = await database.OpenAppConnectionAsync(tenant: null))
+        {
+            Assert.Equal(0L, await CountAsync(withoutTenant, "SELECT count(*) FROM tenant_notification_settings"));
+        }
+
+        await using (var tenantA = await database.OpenAppConnectionAsync(database.TenantA))
+        {
+            Assert.Equal(1L, await CountAsync(tenantA, "SELECT count(*) FROM tenant_notification_settings"));
+            Assert.Equal(0L, await CountAsync(tenantA, $"SELECT count(*) FROM tenant_notification_settings WHERE tenant_id = '{database.TenantB}'"));
+
+            // A cross-tenant UPDATE matches no visible row, so it changes nothing instead of failing.
+            await using (var update = new NpgsqlCommand(
+                $"UPDATE tenant_notification_settings SET email = 'evil@example.test' WHERE tenant_id = '{database.TenantB}'", tenantA))
+            {
+                Assert.Equal(0, await update.ExecuteNonQueryAsync(Ct));
+            }
+
+            var moveOther = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(tenantA,
+                $"UPDATE tenant_notification_settings SET tenant_id = '{database.TenantB}'"));
+            Assert.Equal(InsufficientPrivilege, moveOther.SqlState);
+        }
+
+        await using (var tenantA = await database.OpenAppConnectionAsync(database.TenantA))
+        {
+            var insertOther = await Assert.ThrowsAsync<PostgresException>(() => ExecuteAsync(tenantA,
+                $"""
+                INSERT INTO tenant_notification_settings (tenant_id, email, updated_at)
+                VALUES ('{database.TenantB}', 'forged@example.test', now())
+                """));
+            Assert.Equal(InsufficientPrivilege, insertOther.SqlState);
+        }
+
+        await using var db = database.CreateAppContext(database.TenantB);
+        var visible = await db.TenantNotificationSettings.IgnoreQueryFilters().ToListAsync(Ct);
+        var own = Assert.Single(visible);
+        Assert.Equal(database.TenantB, own.TenantId);
+        Assert.Equal("alice@onebiz.test", own.Email);
+    }
+
+    [Fact]
     public async Task CommerceOrdersAreIsolatedByTenantAndCrossTenantWritesAreRejected()
     {
         await using (var withoutTenant = await database.OpenAppConnectionAsync(tenant: null))

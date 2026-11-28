@@ -1,26 +1,48 @@
-﻿using Microsoft.EntityFrameworkCore.Migrations;
+﻿using System;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
 namespace OneBiz.Platform.Data.Migrations
 {
-    /// <summary>
-    /// Adds <c>tenants.notification_email</c> and extends <c>provision_tenant</c> with an optional
-    /// <c>p_notification_email</c> argument so self-service signup can record the verified owner address
-    /// without granting <c>onebiz_app</c> direct write privileges on <c>tenants</c> (ADR-003).
-    /// </summary>
-    public partial class TenantNotificationEmail : Migration
+    /// <inheritdoc />
+    public partial class TenantNotificationSettings : Migration
     {
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.AddColumn<string>(
-                name: "notification_email",
-                table: "tenants",
-                type: "character varying(320)",
-                maxLength: 320,
-                nullable: true);
+            migrationBuilder.CreateTable(
+                name: "tenant_notification_settings",
+                columns: table => new
+                {
+                    tenant_id = table.Column<Guid>(type: "uuid", nullable: false),
+                    email = table.Column<string>(type: "character varying(320)", maxLength: 320, nullable: false),
+                    updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("pk_tenant_notification_settings", x => x.tenant_id);
+                    table.ForeignKey(
+                        name: "fk_tenant_notification_settings_tenants_tenant_id",
+                        column: x => x.tenant_id,
+                        principalTable: "tenants",
+                        principalColumn: "id",
+                        onDelete: ReferentialAction.Cascade);
+                });
 
+            // Forced tenant isolation: the address is PII, so unlike the tenants catalog it must not be readable
+            // across tenants by the application role. Default DML grants stay, as on the commerce read models.
+            migrationBuilder.Sql("""
+                ALTER TABLE tenant_notification_settings ENABLE ROW LEVEL SECURITY;
+                ALTER TABLE tenant_notification_settings FORCE ROW LEVEL SECURITY;
+                CREATE POLICY tenant_isolation ON tenant_notification_settings
+                    USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid)
+                    WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid);
+                """);
+
+            // Extends provision_tenant with an optional owner address so self-service signup can record it without
+            // granting onebiz_app direct write privileges on tenants (ADR-003). The settings row is written after
+            // app.tenant_id is set, as for subscriptions.
             migrationBuilder.Sql("""
                 DROP FUNCTION provision_tenant(uuid, text, text, text, timestamptz);
 
@@ -60,13 +82,18 @@ namespace OneBiz.Platform.Data.Migrations
                     END IF;
 
                     -- A taken slug fails here with unique_violation on ix_tenants_slug.
-                    INSERT INTO tenants (id, slug, name, release_channel, notification_email, created_at)
-                    VALUES (p_id, p_slug, p_name, 'Stable', p_notification_email, p_created_at);
+                    INSERT INTO tenants (id, slug, name, release_channel, created_at)
+                    VALUES (p_id, p_slug, p_name, 'Stable', p_created_at);
 
                     -- is_local = true, and the function's SET clause restores the previous value on exit.
                     PERFORM set_config('app.tenant_id', p_id::text, true);
                     INSERT INTO subscriptions (id, tenant_id, plan_code, status, started_at, ended_at)
                     VALUES (uuidv7(), p_id, p_plan_code, 'Active', p_created_at, NULL);
+
+                    IF p_notification_email IS NOT NULL THEN
+                        INSERT INTO tenant_notification_settings (tenant_id, email, updated_at)
+                        VALUES (p_id, p_notification_email, p_created_at);
+                    END IF;
 
                     RETURN p_id;
                 END
@@ -124,9 +151,14 @@ namespace OneBiz.Platform.Data.Migrations
                 GRANT EXECUTE ON FUNCTION provision_tenant(uuid, text, text, text, timestamptz) TO onebiz_app;
                 """);
 
-            migrationBuilder.DropColumn(
-                name: "notification_email",
-                table: "tenants");
+            migrationBuilder.Sql("""
+                DROP POLICY IF EXISTS tenant_isolation ON tenant_notification_settings;
+                ALTER TABLE tenant_notification_settings NO FORCE ROW LEVEL SECURITY;
+                ALTER TABLE tenant_notification_settings DISABLE ROW LEVEL SECURITY;
+                """);
+
+            migrationBuilder.DropTable(
+                name: "tenant_notification_settings");
         }
     }
 }

@@ -13,8 +13,8 @@ using OneBiz.Platform.Data;
 namespace OneBiz.Platform.Data.Migrations
 {
     [DbContext(typeof(PlatformDbContext))]
-    [Migration("20261128192007_TenantNotificationEmail")]
-    partial class TenantNotificationEmail
+    [Migration("20261128202238_TenantNotificationSettings")]
+    partial class TenantNotificationSettings
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -469,11 +469,6 @@ namespace OneBiz.Platform.Data.Migrations
                         .HasColumnType("character varying(200)")
                         .HasColumnName("name");
 
-                    b.Property<string>("NotificationEmail")
-                        .HasMaxLength(320)
-                        .HasColumnType("character varying(320)")
-                        .HasColumnName("notification_email");
-
                     b.Property<string>("ReleaseChannel")
                         .IsRequired()
                         .HasMaxLength(16)
@@ -494,6 +489,28 @@ namespace OneBiz.Platform.Data.Migrations
                         .HasDatabaseName("ix_tenants_slug");
 
                     b.ToTable("tenants", (string)null);
+                });
+
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.TenantNotificationSettings", b =>
+                {
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)")
+                        .HasColumnName("email");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("TenantId")
+                        .HasName("pk_tenant_notification_settings");
+
+                    b.ToTable("tenant_notification_settings", (string)null);
                 });
 
             modelBuilder.Entity("Wolverine.EntityFrameworkCore.Internals.IncomingMessage", b =>
@@ -679,6 +696,18 @@ namespace OneBiz.Platform.Data.Migrations
                         .HasConstraintName("fk_subscriptions_tenants_tenant_id");
 
                     b.Navigation("Plan");
+
+                    b.Navigation("Tenant");
+                });
+
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.TenantNotificationSettings", b =>
+                {
+                    b.HasOne("OneBiz.Platform.Data.Entities.Tenant", "Tenant")
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_tenant_notification_settings_tenants_tenant_id");
 
                     b.Navigation("Tenant");
                 });

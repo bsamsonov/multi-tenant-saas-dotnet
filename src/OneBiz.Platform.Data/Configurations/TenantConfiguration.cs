@@ -13,6 +13,5 @@ internal sealed class TenantConfiguration : IEntityTypeConfiguration<Tenant>
         tenant.HasIndex(t => t.Slug).IsUnique();
         tenant.Property(t => t.Name).HasMaxLength(200);
         tenant.Property(t => t.ReleaseChannel).HasConversion<string>().HasMaxLength(16);
-        tenant.Property(t => t.NotificationEmail).HasMaxLength(320);
     }
 }
