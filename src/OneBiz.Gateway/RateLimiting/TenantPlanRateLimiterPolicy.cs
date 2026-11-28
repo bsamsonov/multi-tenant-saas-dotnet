@@ -24,8 +24,7 @@ internal sealed class TenantPlanRateLimiterPolicy(IOptions<RateLimitOptions> opt
         return RateLimitPartition.GetTokenBucketLimiter(key, _ => new TokenBucketRateLimiterOptions
         {
             TokenLimit = limit,
-            // Whole-token chunks round down, with at least one token so small configured budgets can recover.
-            TokensPerPeriod = Math.Max(1, limit / 6),
+            TokensPerPeriod = TokensPerPeriod(limit),
             ReplenishmentPeriod = RateLimitOptions.ReplenishmentPeriod,
             QueueLimit = 0,
             AutoReplenishment = true,
@@ -39,7 +38,7 @@ internal sealed class TenantPlanRateLimiterPolicy(IOptions<RateLimitOptions> opt
             if (http.Features.Get<ITenantPlanFeature>() is { Tenant.Length: > 0 } feature)
             {
                 var (plan, limit) = _options.Resolve(feature.PlanCode);
-                // A plan change gets a fresh budget immediately; the old partition becomes idle and is cleaned up.
+                // A plan change switches the tenant to that plan's bucket at once.
                 return ($"tenant:{feature.Tenant}:{plan}", plan, limit);
             }
 
@@ -52,12 +51,16 @@ internal sealed class TenantPlanRateLimiterPolicy(IOptions<RateLimitOptions> opt
         return ($"ip:{http.Connection.RemoteIpAddress}", "anonymous", _options.Anonymous);
     }
 
+    // Round the refill rate down, with at least one token per period so small budgets can recover.
+    private static int TokensPerPeriod(int limit) => Math.Max(1, limit / 6);
+
     private async ValueTask RejectAsync(OnRejectedContext context, CancellationToken cancellationToken)
     {
         var http = context.HttpContext;
         var (_, plan, limit) = Resolve(http);
+        // The partitioned limiter replenishes proportionally to elapsed time.
         var retryAfter = context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retry)
-            ? retry : RateLimitOptions.ReplenishmentPeriod;
+            ? retry : RateLimitOptions.ReplenishmentPeriod / TokensPerPeriod(limit);
         http.Response.Headers.RetryAfter = Math.Max(1, Math.Ceiling(retryAfter.TotalSeconds))
             .ToString(CultureInfo.InvariantCulture);
         await TypedResults.Problem(

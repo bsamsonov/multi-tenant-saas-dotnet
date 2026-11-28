@@ -23,13 +23,14 @@ var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
+// Reject API calls without the CSRF header before session authentication or tenant rate limiting.
+app.UseBffCsrfHeader();
 app.UseAuthentication();
 // Routing has selected endpoint metadata; authentication and the plan feature must precede the limiter.
 // Reject before authorization so exhausted budgets do not trigger another Platform entitlement check.
 app.UseMiddleware<TenantPlanMiddleware>();
 app.UseRateLimiter();
 app.UseAuthorization();
-app.UseBffCsrfHeader();
 
 app.MapDefaultEndpoints();
 app.MapBffEndpoints();

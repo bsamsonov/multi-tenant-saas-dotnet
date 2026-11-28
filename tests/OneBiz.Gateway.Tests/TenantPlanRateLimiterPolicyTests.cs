@@ -44,6 +44,31 @@ public sealed class TenantPlanRateLimiterPolicyTests
         Assert.True(retry > TimeSpan.Zero);
     }
 
+    [Fact]
+    [Trait("Category", "Timing")]
+    public async Task PartitionedBucketRefillsBeforeTheTenSecondPeriod()
+    {
+        var http = CreateContext();
+        http.Features.Set<ITenantPlanFeature>(new TenantPlanFeature("bakery-a", "free"));
+        var policy = new TenantPlanRateLimiterPolicy(Options.Create(new RateLimitOptions()));
+        using var limiter = PartitionedRateLimiter.Create<HttpContext, string>(policy.GetPartition);
+        using var drained = limiter.AttemptAcquire(http, 60);
+        using var denied = limiter.AttemptAcquire(http);
+        Assert.True(drained.IsAcquired);
+        Assert.False(denied.IsAcquired);
+
+        var ct = TestContext.Current.CancellationToken;
+        await Task.Delay(TimeSpan.FromSeconds(1.5), ct);
+        var available = limiter.GetStatistics(http)!.CurrentAvailablePermits;
+        Assert.True(available > 0);
+        using var drainedAgain = limiter.AttemptAcquire(http, (int)available);
+        Assert.True(drainedAgain.IsAcquired);
+
+        await Task.Delay(TimeSpan.FromSeconds(10.5), ct);
+        using var refilled = limiter.AttemptAcquire(http, 10);
+        Assert.True(refilled.IsAcquired);
+    }
+
     [Theory]
     [InlineData(true, "user-1", "user:user-1")]
     [InlineData(true, "user-2", "user:user-2")]
@@ -67,8 +92,8 @@ public sealed class TenantPlanRateLimiterPolicyTests
 
     [Theory]
     [InlineData(true, "3")]
-    [InlineData(false, "10")]
-    public async Task RejectionUsesLeaseRetryMetadataOrTheReplenishmentPeriod(bool withMetadata, string expectedRetry)
+    [InlineData(false, "5")]
+    public async Task RejectionUsesLeaseRetryMetadataOrTimeToRefillOneToken(bool withMetadata, string expectedRetry)
     {
         var services = new ServiceCollection();
         services.AddLogging();

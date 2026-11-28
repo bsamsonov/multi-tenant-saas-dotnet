@@ -1,12 +1,14 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Options;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Entitlements;
 
 namespace OneBiz.Gateway.RateLimiting;
 
 /// <summary>Bridges the asynchronous cached plan lookup to the limiter's synchronous partitioner.</summary>
-internal sealed class TenantPlanMiddleware(RequestDelegate next)
+internal sealed class TenantPlanMiddleware(RequestDelegate next, IMemoryCache cache, IOptions<RateLimitOptions> options)
 {
     public async Task InvokeAsync(HttpContext http, IEntitlementSource source)
     {
@@ -20,27 +22,31 @@ internal sealed class TenantPlanMiddleware(RequestDelegate next)
 
         var auth = await http.AuthenticateAsync();
         var tenant = auth.Properties is null ? null : TenantSelection.Get(auth.Properties);
-        if (auth.Succeeded && !string.IsNullOrWhiteSpace(tenant))
+        var accessToken = auth.Properties?.GetTokenValue("access_token");
+        if (auth.Succeeded && !string.IsNullOrWhiteSpace(tenant) && accessToken is not null
+            && TenantClaims.HasMembership(accessToken, tenant))
         {
-            // Keep the tenant even without a token or a successful lookup: its budget must fall back to free.
-            http.Features.Set<ITenantPlanFeature>(new TenantPlanFeature(tenant, null));
-            var accessToken = auth.Properties?.GetTokenValue("access_token");
-            if (!string.IsNullOrWhiteSpace(accessToken))
+            string? planCode = null;
+            var failureKey = (typeof(TenantPlanMiddleware), tenant);
+            // During the cooldown, authorization can still look up entitlements if the request passes the limiter.
+            if (!cache.TryGetValue(failureKey, out _))
             {
                 try
                 {
-                    var entitlements = await source.GetAsync(tenant, accessToken, http.RequestAborted);
+                    var entitlements = await RequestTenantEntitlements.GetAsync(http, source, tenant, accessToken);
                     if (entitlements.Tenant == tenant)
                     {
-                        http.Features.Set<ITenantPlanFeature>(new TenantPlanFeature(tenant, entitlements.PlanCode));
+                        planCode = entitlements.PlanCode;
                     }
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException
                     || !http.RequestAborted.IsCancellationRequested)
                 {
-                    // Authorization or Platform still decides access; an unavailable plan only reduces the budget.
+                    cache.Set(failureKey, true, options.Value.FailureCooldown);
                 }
             }
+
+            http.Features.Set<ITenantPlanFeature>(new TenantPlanFeature(tenant, planCode));
         }
 
         await next(http);

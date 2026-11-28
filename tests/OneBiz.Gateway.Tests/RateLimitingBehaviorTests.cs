@@ -2,12 +2,17 @@ using System.Net;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using OneBiz.Gateway.Entitlements;
 using OneBiz.Gateway.Proxy;
 using OneBiz.Gateway.RateLimiting;
 
@@ -18,7 +23,7 @@ public sealed class RateLimitingBehaviorTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task TenantBudgetIsSharedAcrossRoutesAndUsersAndPlanChangesGetAFreshBudget()
+    public async Task TenantBudgetIsSharedAcrossRoutesAndUsersAndPlanChangesSwitchBuckets()
     {
         var builder = CreateBuilder();
         await using var app = builder.Build();
@@ -74,7 +79,43 @@ public sealed class RateLimitingBehaviorTests
         Assert.Equal(HttpStatusCode.TooManyRequests, upgradedDenied.StatusCode);
         using var downgraded = await client.GetAsync("/apps/crm?tenant=bakery-a&plan=free&user=alice", Ct);
         Assert.Equal(HttpStatusCode.TooManyRequests, downgraded.StatusCode);
+        using var backToGrowth = await client.GetAsync("/apps/crm?tenant=bakery-a&plan=growth&user=alice", Ct);
+        Assert.Equal(HttpStatusCode.TooManyRequests, backToGrowth.StatusCode);
         Assert.Equal(6, authorizationCalls);
+    }
+
+    [Fact]
+    public async Task MissingCsrfHeaderRejectsBeforePlanLookupAndLeavesTheTenantBucketUntouched()
+    {
+        var session = new EntitlementTestSession(accessToken: EntitlementTestSession.CreateAccessToken(
+            """{"organization":["bakery-a"]}"""));
+        var source = new FreeEntitlementSource();
+        await using var factory = new WebApplicationFactory<Program>();
+        await using var gateway = factory.WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting("hostBuilder:reloadConfigOnChange", "false");
+            builder.UseSetting("Oidc:Authority", "https://identity.test");
+            builder.UseSetting("RateLimits:Free", "1");
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IDistributedCache>();
+                services.AddDistributedMemoryCache();
+                session.Register(services);
+                services.AddSingleton<IEntitlementSource>(source);
+            });
+        });
+        using var client = gateway.CreateClient();
+
+        using var rejected = await client.GetAsync("/api/platform/tenant", Ct);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        Assert.Equal("Missing X-CSRF header.", await rejected.Content.ReadAsStringAsync(Ct));
+        Assert.Equal(0, source.Calls);
+
+        using var allowed = await client.GetAsync("/apps/crm", Ct);
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        Assert.Equal(1, source.Calls);
+        using var limited = await client.GetAsync("/apps/crm", Ct);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
     }
 
     [Fact]
@@ -132,5 +173,19 @@ public sealed class RateLimitingBehaviorTests
         });
         builder.Services.AddTenantPlanRateLimiting(builder.Configuration);
         return builder;
+    }
+
+    private sealed class FreeEntitlementSource : IEntitlementSource
+    {
+        public int Calls { get; private set; }
+
+        public ValueTask<TenantEntitlements> GetAsync(string tenant, string accessToken, CancellationToken cancellationToken)
+        {
+            Calls++;
+            return ValueTask.FromResult(new TenantEntitlements(tenant, "free", new HashSet<string> { "crm" }));
+        }
+
+        public ValueTask<EntitlementPlan[]> GetPlansAsync(string accessToken, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("An allowed request must not load the plan catalog.");
     }
 }

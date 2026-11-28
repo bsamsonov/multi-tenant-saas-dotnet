@@ -4,6 +4,8 @@ internal sealed class RateLimitOptions
 {
     public static TimeSpan ReplenishmentPeriod => TimeSpan.FromSeconds(10);
 
+    public TimeSpan FailureCooldown { get; set; } = TimeSpan.FromSeconds(5);
+
     public int Free { get; set; } = 60;
 
     public int Growth { get; set; } = 300;

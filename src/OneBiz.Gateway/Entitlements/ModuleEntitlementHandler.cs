@@ -36,7 +36,7 @@ internal sealed class ModuleEntitlementHandler(IEntitlementSource source)
         TenantEntitlements entitlements;
         try
         {
-            entitlements = await source.GetAsync(tenant, accessToken, http.RequestAborted);
+            entitlements = await RequestTenantEntitlements.GetAsync(http, source, tenant, accessToken);
         }
         catch (Exception exception) when (exception is HttpRequestException or JsonException or TimeoutRejectedException
             or BrokenCircuitException or RedisException

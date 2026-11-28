@@ -172,11 +172,17 @@ tenant. Subsequent lookups on any gateway use the new generation. Phase 3 adds v
 ### Rate limits
 
 `/api/platform/**` and `/apps/**` share per-tenant token buckets: Free 60, Growth 300, Pro 1200,
-Business 3000 and Enterprise 10000 requests per minute; callers without a tenant get 30 per user or IP.
-Configure these values in `RateLimits` (for example, `RateLimits:Free`); unknown or unavailable plans use Free.
-Buckets hold one minute's budget and refill every 10 seconds in whole-token chunks (one sixth, rounded down,
-at least one). Plan changes select a fresh bucket once the cached plan updates. Rejections return `429`
-with a problem body and `Retry-After`. BFF, health and static files are excluded.
+Business 3000 and Enterprise 10000 requests per minute. Callers without current membership in the selected
+tenant get 30 per user or IP. Configure these values in `RateLimits` (for example, `RateLimits:Free`).
+Unknown or unavailable plans use Free. After a failed plan lookup, `RateLimits:FailureCooldown` (default
+`00:00:05`) controls how long each gateway uses Free before retrying plan resolution for that tenant.
+Module authorization can still check entitlements during the cooldown.
+
+Buckets hold one minute's budget and refill proportionally to elapsed time at a rate of one sixth of the
+budget per 10 seconds (rounded down, at least one token per 10 seconds). Free recovers about one token
+per second. Once the gateway sees a plan change, it switches the tenant to that plan's bucket at once.
+Rejections return `429` with a problem body and `Retry-After` from the limiter lease, or an estimate of
+the time to refill one token if the lease omits it. BFF, health and static files are excluded.
 Limits are in memory per gateway instance: N instances allow up to N times the budget. Production needs
 a Redis-backed distributed limiter or limiting at the edge.
 
