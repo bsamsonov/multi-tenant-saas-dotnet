@@ -209,7 +209,7 @@ docs/adr/                  architecture decision records
 
 - [x] **0. Skeleton:** Aspire AppHost with Postgres, Redis, RabbitMQ, Keycloak, MailPit. [ADR-001](docs/adr/0001-module-boundaries-and-data-ownership.md) boundaries, [ADR-002](docs/adr/0002-tenant-isolation-models.md) isolation.
 - [x] **1. One login:** Keycloak Organizations, BFF with OIDC + PKCE, sessions in Redis, token refresh, tenant switcher, RP-initiated and back-channel logout.
-- [ ] **2. Control plane:** tenants, plans, subscriptions, entitlements, RLS, isolation tests, per-plan rate limits.
+- [x] **2. Control plane:** tenants, plans, subscriptions, entitlements, RLS, isolation tests, per-plan rate limits. [ADR-003](docs/adr/0003-row-level-security-and-app-role.md) RLS and the app role, [ADR-004](docs/adr/0004-entitlements-and-rate-limits-at-the-gateway.md) entitlements and rate limits. Tenant signup moves to phase 3 with the events.
   Done so far: data model, migrations, plan catalog and current-tenant API, RLS with a least-privilege role, isolation tests.
   - [x] **2.3 Entitlements:** plan changes, gateway module policies, cached entitlements and upgrade prompts.
   - [x] **2.4 Rate limiting per plan:** tenant budgets, token buckets and retry hints on the gateway.
