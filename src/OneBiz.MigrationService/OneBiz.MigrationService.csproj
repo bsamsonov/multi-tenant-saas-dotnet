@@ -13,4 +13,8 @@
     <PackageReference Include="WolverineFx.Postgresql" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="OneBiz.Platform.Tests" />
+  </ItemGroup>
+
 </Project>

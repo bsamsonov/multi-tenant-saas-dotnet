@@ -45,6 +45,9 @@ internal sealed partial class MigrationWorker(
                 await DevDataSeeder.SeedAsync(db, time, stoppingToken);
                 LogSeeded(logger);
             }
+
+            var registrar = scope.ServiceProvider.GetRequiredService<CommerceStoreRegistrar>();
+            await registrar.RegisterAsync(db, stoppingToken);
         }
         catch (Exception ex)
         {
