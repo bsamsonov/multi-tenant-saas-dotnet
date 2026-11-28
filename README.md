@@ -251,8 +251,8 @@ Orders without a customer id are not attributed to any profile and do not count 
 
 Inserting a new order from `commerce.order.placed` also writes an `OrderPlacedNotification` message to the
 PostgreSQL outbox in the same projection transaction, routed to Wolverine's durable local queue
-`order-notifications`. Its handler loads the tenant's `notification_email` (stored on the tenant at signup from
-the verified `email` claim, or seeded in dev, avoiding Keycloak calls on the hot path) and the order under RLS,
+`order-notifications`. Its handler loads the owner address from `tenant_notification_settings` (a tenant-owned table with forced RLS,
+written at signup from the verified `email` claim or seeded in dev, avoiding Keycloak calls on the hot path) and the order under RLS,
 then sends a plain-text email over SMTP to MailPit with MailKit (`Notifications:From` and `Notifications:AppBaseUrl`).
 SMTP failures retry with cooldown before moving to the error queue; delivery is at-least-once, and a deterministic
 `Message-Id` (`<order-{orderId}.{tenantSlug}@onebiz.test>`) lets mail clients collapse duplicates.
