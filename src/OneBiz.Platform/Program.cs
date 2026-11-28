@@ -1,6 +1,8 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using OneBiz.Platform.Auth;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Tenancy;
 using OneBiz.Platform.Endpoints;
@@ -21,7 +23,9 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         options.MapInboundClaims = false;
         options.TokenValidationParameters.NameClaimType = "preferred_username";
     });
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options => options.AddPolicy(RealmRoles.TenantAdmin, policy =>
+    policy.RequireAuthenticatedUser().RequireAssertion(context => RealmRoles.HasRole(context.User, "tenant-admin"))));
+builder.Services.TryAddSingleton(TimeProvider.System);
 
 // Connects as the least-privilege role onebiz_app (see the AppHost), so PostgreSQL RLS applies.
 // The interceptor is scoped like the request: it reads this request's TenantContext.
@@ -57,5 +61,6 @@ api.MapPlanEndpoints();
 var tenantApi = api.MapGroup("").AddEndpointFilter<TenantResolutionFilter>();
 tenantApi.MapMeEndpoints();
 tenantApi.MapTenantEndpoints();
+tenantApi.MapSubscriptionEndpoints();
 
 app.Run();

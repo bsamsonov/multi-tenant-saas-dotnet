@@ -19,7 +19,15 @@ internal static class TenantEndpoints
         TenantContext tenant, PlatformDbContext db, CancellationToken cancellationToken)
     {
         // One SQL query: tenant + active subscription + plan, projected straight into the response shape.
-        var response = await db.Tenants
+        var response = await ProjectAsync(tenant, db, cancellationToken);
+
+        // Subscriptions are filtered twice on the way: by the EF query filter and by PostgreSQL RLS.
+        return TypedResults.Ok(response);
+    }
+
+    internal static Task<TenantResponse> ProjectAsync(
+        TenantContext tenant, PlatformDbContext db, CancellationToken cancellationToken) =>
+        db.Tenants
             .AsNoTracking()
             .Where(t => t.Id == tenant.Id)
             .Select(t => new TenantResponse(
@@ -31,10 +39,6 @@ internal static class TenantEndpoints
                     .Select(s => new ActivePlan(s.Plan!.Code, s.Plan.Name, s.StartedAt, s.Plan.Modules))
                     .FirstOrDefault()))
             .FirstAsync(cancellationToken);
-
-        // Subscriptions are filtered twice on the way: by the EF query filter and by PostgreSQL RLS.
-        return TypedResults.Ok(response);
-    }
 }
 
 internal sealed record TenantResponse(string Slug, string Name, ReleaseChannel ReleaseChannel, ActivePlan? Plan);

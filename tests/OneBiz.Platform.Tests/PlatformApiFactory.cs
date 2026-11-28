@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
@@ -31,6 +32,17 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
     private const string AppRolePassword = "app-role-test-password";
 
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:18.6").Build();
+
+    internal DbCommandInterceptor? CommandInterceptor { get; set; }
+
+    internal static DateTimeOffset Now { get; } = new(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+
+    internal PlatformDbContext CreateOwnerContext()
+    {
+        var options = new DbContextOptionsBuilder<PlatformDbContext>();
+        options.UsePlatformDb(_postgres.GetConnectionString());
+        return new PlatformDbContext(options.Options);
+    }
 
     public async ValueTask InitializeAsync()
     {
@@ -63,6 +75,15 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
         builder.UseSetting("Jwt:Authority", Issuer);
         builder.UseSetting("ConnectionStrings:platformdb", AppConnectionString);
         builder.ConfigureTestServices(services =>
+        {
+            services.AddSingleton<TimeProvider>(new FixedTimeProvider());
+            services.AddDbContext<PlatformDbContext>((_, options) =>
+            {
+                if (CommandInterceptor is { } interceptor)
+                {
+                    options.AddInterceptors(interceptor);
+                }
+            });
             // Configure (not PostConfigure) runs before the JwtBearer handler builds its metadata manager,
             // so a static configuration here means "do not download keys from the authority".
             services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
@@ -70,17 +91,18 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
                 var configuration = new OpenIdConnectConfiguration { Issuer = Issuer };
                 configuration.SigningKeys.Add(SigningKey);
                 options.Configuration = configuration;
-            }));
+            });
+        });
     }
 
-    public HttpClient CreateClientFor(string[] tenants, string audience = Audience)
+    public HttpClient CreateClientFor(string[] tenants, string audience = Audience, string[]? roles = null)
     {
         var client = CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(tenants, audience));
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(tenants, audience, roles ?? []));
         return client;
     }
 
-    private static string CreateToken(string[] tenants, string audience) =>
+    private static string CreateToken(string[] tenants, string audience, string[] roles) =>
         new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = Issuer,
@@ -91,7 +113,13 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
                 ["sub"] = "user-1",
                 ["preferred_username"] = "alice",
                 ["organization"] = tenants,
+                ["realm_access"] = new Dictionary<string, object> { ["roles"] = roles },
             },
             SigningCredentials = new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256),
         });
+
+    private sealed class FixedTimeProvider : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
 }

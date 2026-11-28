@@ -9,6 +9,14 @@
   "accessTokenLifespan": 300,
   "ssoSessionIdleTimeout": 1800,
   "ssoSessionMaxLifespan": 36000,
+  "roles": {
+    "realm": [
+      {
+        "name": "tenant-admin",
+        "description": "May change the tenant's plan (POC: realm-wide, not per organization)"
+      }
+    ]
+  },
   "clients": [
     {
       "clientId": "onebiz-gateway",
@@ -51,6 +59,7 @@
   "users": [
     {
       "username": "alice",
+      "realmRoles": ["tenant-admin"],
       "email": "alice@onebiz.test",
       "emailVerified": true,
       "firstName": "Alice",

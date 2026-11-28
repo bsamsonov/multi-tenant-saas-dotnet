@@ -16,7 +16,7 @@ internal static class PlanEndpoints
         await db.Plans
             .AsNoTracking()
             .OrderBy(p => p.SortOrder)
-            .Select(p => new PlanResponse(p.Code, p.Name, p.MonthlyPrice, p.TransactionFeePercent, p.MaxUsers, p.Modules))
+            .Select(p => new PlanResponse(p.Code, p.Name, p.MonthlyPrice, p.TransactionFeePercent, p.MaxUsers, p.Modules, p.SortOrder))
             .ToListAsync(cancellationToken);
 }
 
@@ -26,4 +26,5 @@ internal sealed record PlanResponse(
     decimal MonthlyPrice,
     decimal TransactionFeePercent,
     int? MaxUsers,
-    IReadOnlyList<string> Modules);
+    IReadOnlyList<string> Modules,
+    int SortOrder);
