@@ -13,9 +13,12 @@ public interface IIntegrationEvent
 public static class EventTypes
 {
     public const string SubscriptionChanged = "subscription.changed";
+    public const string TenantCreated = "tenant.created";
     public const string Exchange = "onebiz.events";
     public const string SubscriptionRoutingPattern = "subscription.*";
+    public const string TenantRoutingPattern = "tenant.*";
     public const string GatewayEntitlementsQueue = "gateway.entitlements";
+    public const string ProvisioningTenantsQueue = "provisioning.tenants";
 }
 
 public sealed record SubscriptionChanged(

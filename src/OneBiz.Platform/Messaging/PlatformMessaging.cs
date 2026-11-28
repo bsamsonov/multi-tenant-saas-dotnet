@@ -31,13 +31,17 @@ internal static class PlatformMessaging
                 // and remove AutoProvision().
                 .AutoProvision();
 
-            // Declare the binding on the publisher too so events can queue before the Gateway starts.
+            // Declare the bindings on the publisher too so events can queue before their consumers start.
+            // A topic exchange drops a message that no queue is bound for, so tenant.created waits in
+            // provisioning.tenants until the provisioning worker consumes it.
             rabbit.DeclareExchange(EventTypes.Exchange, exchange =>
             {
                 exchange.ExchangeType = ExchangeType.Topic;
                 exchange.IsDurable = true;
                 exchange.BindTopic(EventTypes.SubscriptionRoutingPattern)
                     .ToQueue(EventTypes.GatewayEntitlementsQueue, queue => queue.IsDurable = true);
+                exchange.BindTopic(EventTypes.TenantRoutingPattern)
+                    .ToQueue(EventTypes.ProvisioningTenantsQueue, queue => queue.IsDurable = true);
             });
 
             options.PublishMessage<SubscriptionChanged>()
@@ -45,6 +49,11 @@ internal static class PlatformMessaging
                 // The default RabbitMQ mapper copies MessageType to AMQP type. JSON member names
                 // come from the contracts, so Wolverine and HTTP keep their own serializer settings.
                 .CustomizeOutgoingMessagesOfType<SubscriptionChanged>((envelope, message) => envelope.MessageType = message.Type)
+                .UseDurableOutbox();
+
+            options.PublishMessage<TenantCreated>()
+                .ToRabbitRoutingKey(EventTypes.Exchange, EventTypes.TenantCreated)
+                .CustomizeOutgoingMessagesOfType<TenantCreated>((envelope, message) => envelope.MessageType = message.Type)
                 .UseDurableOutbox();
         });
     }

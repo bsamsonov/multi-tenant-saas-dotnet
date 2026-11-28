@@ -7,6 +7,7 @@ using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Tenancy;
 using OneBiz.Platform.Endpoints;
 using OneBiz.Platform.Messaging;
+using OneBiz.Platform.Provisioning;
 using OneBiz.Platform.Tenancy;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -39,6 +40,7 @@ builder.Services.AddDbContext<PlatformDbContext>((sp, options) => options
     .AddInterceptors(sp.GetRequiredService<TenantConnectionInterceptor>()));
 builder.EnrichNpgsqlDbContext<PlatformDbContext>();
 builder.AddPlatformMessaging();
+builder.Services.AddTenantProvisioning(builder.Configuration);
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower)));
@@ -57,6 +59,8 @@ app.MapGet("/", () => "OneBiz.Platform is running");
 
 var api = app.MapGroup("/api").RequireAuthorization();
 api.MapPlanEndpoints();
+// Signup runs before the caller has a tenant, so it sits outside the tenant filter.
+api.MapSignupEndpoints();
 
 // Everything below runs inside a tenant. The filter rejects the request before the handler
 // if the tenant is missing or the caller is not a member of it.

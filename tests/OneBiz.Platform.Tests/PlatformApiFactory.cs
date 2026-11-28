@@ -13,6 +13,7 @@ using Microsoft.IdentityModel.Tokens;
 using Npgsql;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Messaging;
+using OneBiz.Platform.Provisioning;
 using Testcontainers.PostgreSql;
 using Wolverine;
 
@@ -36,6 +37,9 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:18.6").Build();
 
     internal DbCommandInterceptor? CommandInterceptor { get; set; }
+
+    /// <summary>Stands in for Keycloak's organization API; tests inspect its calls and switch on failures.</summary>
+    internal FakeOrganizationDirectory Organizations { get; } = new();
 
     internal static DateTimeOffset Now { get; } = new(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
 
@@ -78,11 +82,16 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
         builder.UseSetting("Jwt:Authority", Issuer);
         builder.UseSetting("ConnectionStrings:platformdb", AppConnectionString);
         builder.UseSetting("ConnectionStrings:rabbitmq", "amqp://guest:guest@localhost");
+        // Validated on start; the fake directory below never uses them.
+        builder.UseSetting("Keycloak:Provisioner:AdminUrl", "https://keycloak.test");
+        builder.UseSetting("Keycloak:Provisioner:Realm", "onebiz");
+        builder.UseSetting("Keycloak:Provisioner:ClientSecret", "provisioner-test-secret");
         builder.ConfigureTestServices(services =>
         {
             services.DisableAllExternalWolverineTransports();
             services.UseWolverineSoloMode();
             services.AddSingleton<TimeProvider>(new FixedTimeProvider());
+            services.AddSingleton<IOrganizationDirectory>(Organizations);
             services.AddDbContext<PlatformDbContext>((_, options) =>
             {
                 if (CommandInterceptor is { } interceptor)
@@ -101,28 +110,36 @@ public sealed class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncL
         });
     }
 
-    public HttpClient CreateClientFor(string[] tenants, string audience = Audience, string[]? roles = null)
+    /// <param name="subject">The <c>sub</c> claim; null leaves it out of the token.</param>
+    public HttpClient CreateClientFor(string[] tenants, string audience = Audience, string[]? roles = null, string? subject = "user-1")
     {
         var client = CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(tenants, audience, roles ?? []));
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken(tenants, audience, roles ?? [], subject));
         return client;
     }
 
-    private static string CreateToken(string[] tenants, string audience, string[] roles) =>
-        new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+    private static string CreateToken(string[] tenants, string audience, string[] roles, string? subject)
+    {
+        var claims = new Dictionary<string, object>
+        {
+            ["preferred_username"] = "alice",
+            ["organization"] = tenants,
+            ["realm_access"] = new Dictionary<string, object> { ["roles"] = roles },
+        };
+        if (subject is not null)
+        {
+            claims["sub"] = subject;
+        }
+
+        return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
             Issuer = Issuer,
             Audience = audience,
             Expires = DateTime.UtcNow.AddMinutes(5),
-            Claims = new Dictionary<string, object>
-            {
-                ["sub"] = "user-1",
-                ["preferred_username"] = "alice",
-                ["organization"] = tenants,
-                ["realm_access"] = new Dictionary<string, object> { ["roles"] = roles },
-            },
+            Claims = claims,
             SigningCredentials = new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256),
         });
+    }
 
     private sealed class FixedTimeProvider : TimeProvider
     {
