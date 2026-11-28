@@ -161,13 +161,27 @@ is harmless, a tenant without an organization could not be used. A taken slug re
 is never retried automatically, so a lost response cannot turn into a false `409`.
 `onebiz_app` still cannot insert tenants: it may only execute the `SECURITY DEFINER` function `provision_tenant`,
 which validates its arguments and sets `app.tenant_id` only for its own subscription insert. `tenant.created` waits
-in the durable queue `provisioning.tenants` for the provisioning worker (step 3.3). The current token does not list
+in the durable queue `provisioning.tenants` for a future provisioning worker (stores are static for now, see Commerce). The current token does not list
 the new organization yet: the shell re-logs in silently (`GET /bff/login`, no prompt while the Keycloak session
 lives) and then selects the tenant.
 The service account has `manage-realm` (create and delete organizations) and `manage-users` (add members), which
 is broader than needed. Organization-scoped admin roles in Keycloak 26.7+ require fine-grained admin permissions;
 narrowing it is a production follow-up. Since Keycloak 26.8.2 the Admin REST API also rejects tokens without the
 `kc-admin-api` client scope (401), so the client lists it among its default scopes.
+
+### Commerce
+
+Each tenant has its own Medusa store: a container built from `apps/medusa` and its own database (silo model).
+`bakery-a` and `bakery-b` are defined in the AppHost; the container migrates and seeds itself on start (admin user,
+EUR region, courier shipping, three products, a publishable key titled `OneBiz storefront`). The migration service
+then logs in to each store's admin API, reads that key and records the store in `commerce_stores`
+(URL + key, forced RLS, read-only for `onebiz_app`). `GET /api/tenant` returns it as `commerce`.
+
+The gateway forwards `/apps/commerce/store/**` to `/store/**` of the selected tenant's store, resolved by service
+discovery. It injects the tenant's publishable key and drops what the browser sent in `Cookie`, `Authorization`,
+`X-Tenant-Id` and `x-publishable-api-key`, as well as any `Set-Cookie` from the store. The calls need `X-CSRF: 1`
+like other API calls. A tenant without a store (for example one created by signup) gets `404`; provisioning stores
+for new tenants is not implemented yet. The Medusa admin is not exposed through the gateway until single sign-on.
 
 ### Plans and module access
 
@@ -229,7 +243,7 @@ src/
   OneBiz.Gateway/          YARP BFF
   OneBiz.Contracts/        integration event schemas
   OneBiz.Storefront/       Orchard Core module (planned)
-apps/medusa/               Medusa project + event adapter (planned)
+apps/medusa/               Medusa store app (one container per tenant); event adapter (planned)
 web/shell/                 React shell (planned)
 infra/keycloak/            realm export
 tests/                     integration tests; tenant-isolation tests (planned)
@@ -247,6 +261,7 @@ docs/adr/                  architecture decision records
 - [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
   - [x] **3.1 Event bus:** transactional outbox, `subscription.changed`, and gateway entitlement invalidation ([ADR-005](docs/adr/0005-integration-events-with-a-transactional-outbox.md)).
   - [x] **3.2 Tenant signup:** Keycloak organization with compensation, privileged `provision_tenant` function, `tenant.created` ([ADR-006](docs/adr/0006-tenant-signup-across-keycloak-and-postgres.md)).
+  - [x] **3.3 Medusa per tenant:** a store container and database per tenant, store registry in the control plane, gateway forwarding with the tenant's publishable key ([ADR-007](docs/adr/0007-commerce-store-per-tenant.md)).
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
 - [ ] **6. React shell:** app switcher, upgrade prompts.
