@@ -47,7 +47,10 @@ provisioning on each Medusa store.
     Product images uploaded in the admin are stored by the store's local file provider; `medusa-config.ts` makes their
     public URL `${MEDUSA_BACKEND_URL}/static/...` (through the gateway, not the container's own port), and `OneBiz.AppHost`
     mounts a named volume per store (`medusa-<tenant>-static`) on the upload directory so images survive container
-    recreation.
+    recreation. Uploaded files are untrusted: every response on this route carries
+    `Content-Security-Policy: default-src 'none'; img-src 'self'; sandbox` and `X-Content-Type-Options: nosniff`, and
+    is a download (`Content-Disposition: attachment`) unless it is a raster image (PNG, JPEG, GIF, WebP, AVIF; not SVG),
+    so an uploaded HTML or SVG cannot run script on the gateway origin with the viewer's session.
 - All three routes reject dot segments, backslashes, and deeply nested percent-encoding (`CommerceProxy.HasUnsafePathSegment`,
   `400`) and verify the resolved destination path prefix. `CommerceStoreTransformer` clears `Host`, strips browser
   `Cookie`, `Authorization`, `X-CSRF`, `X-Tenant-Id`, `x-publishable-api-key`, and `x-onebiz-sso-secret`, and strips
@@ -70,7 +73,9 @@ provisioning on each Medusa store.
 - Secret API keys and invites created in the Medusa admin would work directly against the store and outlive the OneBiz
   session. The gateway refuses unsafe methods (everything except `GET`, `HEAD`, `OPTIONS`) on `/admin/api-keys[/**]` and
   `/admin/invites[/**]` with `403 application/problem+json` (`Managed by OneBiz`), checked on the upstream path after
-  normalisation (per segment, case-insensitive, after percent-decoding); reads stay allowed.
+  normalisation (per segment, case-insensitive, after percent-decoding); reads stay allowed. The same rule covers
+  `/admin/users/{id}/reset-password` and `/admin/users/{id}/auth-providers` (and anything below them), which would
+  hand out a password-reset token; the profile update `POST /admin/users/me` stays allowed.
 
 **Server-to-server token exchange and caching**
 
@@ -99,8 +104,10 @@ provisioning on each Medusa store.
   `503`; any upstream error, invalid payload, or transport/timeout failure returns `502` without leaking upstream
   details.
 - Issued tokens are cached in local `IMemoryCache` under `commerce-admin-token:<tenant>:<subject>` for
-  `min(expires_in - 60 s, 10 min)` (uncached if `expires_in <= 60 s`). Sixteen striped `SemaphoreSlim` locks, shared because the source is a singleton, coalesce
-  parallel SPA requests on cold load into a single upstream SSO call per user.
+  `min(expires_in - 60 s, 10 min)` (uncached if `expires_in <= 60 s`). Exchanges in flight are coalesced per `(tenant, subject)` in a
+  `ConcurrentDictionary` shared because the source is a singleton: parallel SPA requests on cold load share a single
+  upstream SSO call and its result or failure. The exchange runs on its own timeout, so a caller that gives up does not
+  cancel it for the others, and a slow store of one tenant never delays another tenant.
 - The Medusa token never reaches the browser and is never written to Redis. Ending the OneBiz session cuts admin
   access immediately because the BFF session is the only way through the proxy. If a store answers `401` to a forwarded
   admin call (for example after secret rotation or early expiry), `CommerceAdminProxy` evicts the cached token
@@ -184,7 +191,7 @@ provisioning on each Medusa store.
   tokens. In local development the store container port is still published on localhost: direct access with the shared
   secret, or with a credential that already exists in the store, bypasses the gateway and its checks. Production
   deployments keep stores on a private network.
-- **Credentials are managed outside the Medusa admin.** Tenant admins cannot create API keys or invites there (`403`),
+- **Credentials are managed outside the Medusa admin.** Tenant admins cannot create API keys or invites, or reset passwords or change auth providers of users, there (`403`),
   so no credential outlives the OneBiz session; the cost is that these features of the Medusa admin are unavailable.
 - **A dashboard belongs to one tenant.** After switching tenants, an older tab fails with `409` until it is reloaded.
   Admin pages and assets pass through the gateway uncompressed, and a page without a `<head>` or `<script` tag would
