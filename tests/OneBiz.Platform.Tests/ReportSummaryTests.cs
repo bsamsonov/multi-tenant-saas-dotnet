@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using OneBiz.Contracts;
 using OneBiz.Platform.Commerce;
@@ -177,6 +180,10 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
     [InlineData("2026-13")]
     [InlineData("2026-00")]
     [InlineData("2026-1")]
+    [InlineData("2026-1\0")]
+    [InlineData("2026-1 ")]
+    [InlineData("\uFF12\uFF10\uFF12\uFF16-\uFF11\uFF11")]
+    [InlineData("2026-\uFF11\uFF11")]
     [InlineData("26-11")]
     [InlineData("abcd-ef")]
     public async Task InvalidPeriodReturnsValidationProblemOnPeriod(string period)
@@ -184,12 +191,87 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
         var slug = await CreateTenantAsync();
         using var client = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
 
-        using var response = await client.GetAsync(new Uri($"/api/reports/summary?period={period}", UriKind.Relative), Ct);
+        using var response = await client.GetAsync(
+            new Uri($"/api/reports/summary?period={Uri.EscapeDataString(period)}", UriKind.Relative), Ct);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         var problem = await response.Content.ReadFromJsonAsync<ValidationProblemDto>(Ct);
         Assert.NotNull(problem);
         Assert.Contains("period", problem.Errors.Keys);
+    }
+
+    [Fact]
+    public async Task MaxMonth999912ReturnsOkWithEmptyArrays()
+    {
+        var slug = await CreateTenantAsync();
+        using var client = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+
+        using var response = await client.GetAsync(new Uri("/api/reports/summary?period=9999-12", UriKind.Relative), Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var report = await response.Content.ReadFromJsonAsync<ReportDto>(Ct);
+        Assert.NotNull(report);
+        Assert.Equal("9999-12", report.Period);
+        Assert.Empty(report.Currencies);
+        Assert.Empty(report.Daily);
+        Assert.Empty(report.TopCustomers);
+    }
+
+    [Fact]
+    public async Task ReportRunsInsideReadOnlyRepeatableReadTransaction()
+    {
+        var slug = await CreateTenantAsync();
+        var interceptor = new ReadOnlyTransactionProbeInterceptor();
+        factory.CommandInterceptor = interceptor;
+        try
+        {
+            var report = await GetReportAsync(slug, "2026-11");
+            Assert.Equal("2026-11", report.Period);
+        }
+        finally
+        {
+            factory.CommandInterceptor = null;
+        }
+
+        Assert.True(interceptor.ObservedReadOnlySettings.Count >= 5);
+        Assert.All(interceptor.ObservedReadOnlySettings, setting => Assert.Equal("on", setting));
+        Assert.All(interceptor.ObservedIsolationLevels, level => Assert.Equal("repeatable read", level));
+    }
+
+    [Fact]
+    public async Task TopCustomerWithoutProfileUsesLatestOrderEmailEvenWhenNull()
+    {
+        var slug = await CreateTenantAsync();
+        await SeedPaidOrderAsync(slug, "ord_older", 1, "cus_no_profile", "eur", 50.00m, "old@example.test", Utc(11, 5));
+        await SeedPaidOrderAsync(slug, "ord_newer", 2, "cus_no_profile", "eur", 60.00m, null, Utc(11, 20));
+
+        var report = await GetReportAsync(slug, "2026-11");
+
+        var top = Assert.Single(report.TopCustomers);
+        Assert.Equal("cus_no_profile", top.CustomerId);
+        Assert.Null(top.Email);
+        Assert.Equal(110.00m, top.Revenue);
+        Assert.Equal(2, top.Orders);
+    }
+
+    [Fact]
+    public async Task MixedCaseCurrenciesNormalizeUnderCCollationAcrossAllSections()
+    {
+        var slug = await CreateTenantAsync();
+        await SeedPaidOrderAsync(slug, "ord_inr_lower", 1, "cus_i", "inr", 100.00m, "i@example.test", Utc(11, 4, 9));
+        await SeedPaidOrderAsync(slug, "ord_inr_upper", 2, "cus_i", "INR", 50.00m, "i@example.test", Utc(11, 4, 15));
+
+        var report = await GetReportAsync(slug, "2026-11");
+
+        var inr = Assert.Single(report.Currencies);
+        Assert.Equal("INR", inr.Currency);
+        Assert.Equal(2, inr.OrdersPlaced);
+        Assert.Equal(150.00m, inr.OrderValue);
+        Assert.Equal(150.00m, inr.Revenue);
+        var day = Assert.Single(report.Daily);
+        Assert.Equal(new DailyDto("2026-11-04", "INR", 2, 150.00m), day);
+        var top = Assert.Single(report.TopCustomers);
+        Assert.Equal(new TopDto("cus_i", "i@example.test", "INR", 150.00m, 2), top);
     }
 
     [Fact]
@@ -317,4 +399,33 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
     private sealed record TopDto(string CustomerId, string? Email, string Currency, decimal Revenue, int Orders);
 
     private sealed record ValidationProblemDto(Dictionary<string, string[]> Errors);
+
+    private sealed class ReadOnlyTransactionProbeInterceptor : DbCommandInterceptor
+    {
+        public ConcurrentQueue<string?> ObservedReadOnlySettings { get; } = new();
+
+        public ConcurrentQueue<string?> ObservedIsolationLevels { get; } = new();
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.Transaction is not null && command.Connection is not null)
+            {
+                await using var readOnlyProbe = command.Connection.CreateCommand();
+                readOnlyProbe.Transaction = command.Transaction;
+                readOnlyProbe.CommandText = "SELECT current_setting('transaction_read_only')";
+                ObservedReadOnlySettings.Enqueue((await readOnlyProbe.ExecuteScalarAsync(cancellationToken))?.ToString());
+
+                await using var isolationProbe = command.Connection.CreateCommand();
+                isolationProbe.Transaction = command.Transaction;
+                isolationProbe.CommandText = "SELECT current_setting('transaction_isolation')";
+                ObservedIsolationLevels.Enqueue((await isolationProbe.ExecuteScalarAsync(cancellationToken))?.ToString());
+            }
+
+            return await base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
 }

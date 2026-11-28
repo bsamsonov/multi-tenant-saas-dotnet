@@ -19,52 +19,56 @@ internal sealed class ReportSummaryQuery(PlatformDbContext db, TenantContext ten
     {
         var tenantId = tenant.Id;
         var from = new DateTimeOffset(periodStart.Year, periodStart.Month, 1, 0, 0, 0, TimeSpan.Zero);
-        var to = from.AddMonths(1);
 
-        // All queries read one RepeatableRead snapshot so totals, daily series and rankings reconcile
+        // All queries read one read-only RepeatableRead snapshot so totals, daily series and rankings reconcile
         // even when an order or capture commits while the report is being built.
         return db.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
             await using var transaction = await db.Database.BeginTransactionAsync(
                 IsolationLevel.RepeatableRead, cancellationToken);
+            await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", cancellationToken);
 
             var orderTotals = await db.Database.SqlQuery<OrderTotalRow>($"""
-                SELECT UPPER(o.currency_code) AS currency_code,
+                SELECT UPPER(o.currency_code COLLATE "C") AS currency_code,
                        COUNT(*)::int AS orders_placed,
                        SUM(o.total) AS order_value
                 FROM commerce_orders o
                 WHERE o.tenant_id = {tenantId}
-                  AND o.placed_at >= {from} AND o.placed_at < {to}
-                GROUP BY UPPER(o.currency_code)
+                  AND o.placed_at >= {from}
+                  AND o.placed_at < (({from} AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
+                GROUP BY UPPER(o.currency_code COLLATE "C")
                 """).ToListAsync(cancellationToken);
 
             var captureTotals = await db.Database.SqlQuery<CaptureTotalRow>($"""
-                SELECT UPPER(e.currency_code) AS currency_code,
+                SELECT UPPER(e.currency_code COLLATE "C") AS currency_code,
                        SUM(e.captured_amount) AS revenue,
                        SUM(e.commission_amount) AS commission
                 FROM commission_entries e
                 WHERE e.tenant_id = {tenantId}
-                  AND e.captured_at >= {from} AND e.captured_at < {to}
-                GROUP BY UPPER(e.currency_code)
+                  AND e.captured_at >= {from}
+                  AND e.captured_at < (({from} AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
+                GROUP BY UPPER(e.currency_code COLLATE "C")
                 """).ToListAsync(cancellationToken);
 
             var dailyOrders = await db.Database.SqlQuery<DailyOrderRow>($"""
                 SELECT (o.placed_at AT TIME ZONE 'UTC')::date AS day,
-                       UPPER(o.currency_code) AS currency_code,
+                       UPPER(o.currency_code COLLATE "C") AS currency_code,
                        COUNT(*)::int AS orders_placed
                 FROM commerce_orders o
                 WHERE o.tenant_id = {tenantId}
-                  AND o.placed_at >= {from} AND o.placed_at < {to}
+                  AND o.placed_at >= {from}
+                  AND o.placed_at < (({from} AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
                 GROUP BY 1, 2
                 """).ToListAsync(cancellationToken);
 
             var dailyCaptures = await db.Database.SqlQuery<DailyCaptureRow>($"""
                 SELECT (e.captured_at AT TIME ZONE 'UTC')::date AS day,
-                       UPPER(e.currency_code) AS currency_code,
+                       UPPER(e.currency_code COLLATE "C") AS currency_code,
                        SUM(e.captured_amount) AS revenue
                 FROM commission_entries e
                 WHERE e.tenant_id = {tenantId}
-                  AND e.captured_at >= {from} AND e.captured_at < {to}
+                  AND e.captured_at >= {from}
+                  AND e.captured_at < (({from} AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
                 GROUP BY 1, 2
                 """).ToListAsync(cancellationToken);
 
@@ -72,7 +76,7 @@ internal sealed class ReportSummaryQuery(PlatformDbContext db, TenantContext ten
             // Ties on revenue break by customer_id in byte order so the ranking is stable across collations.
             var topCustomers = await db.Database.SqlQuery<TopCustomerRow>($"""
                 WITH per_customer AS (
-                    SELECT UPPER(e.currency_code) AS currency_code,
+                    SELECT UPPER(e.currency_code COLLATE "C") AS currency_code,
                            o.customer_id AS customer_id,
                            SUM(e.captured_amount) AS revenue,
                            COUNT(DISTINCT e.order_id)::int AS orders
@@ -81,8 +85,9 @@ internal sealed class ReportSummaryQuery(PlatformDbContext db, TenantContext ten
                     WHERE e.tenant_id = {tenantId}
                       AND o.tenant_id = {tenantId}
                       AND o.customer_id IS NOT NULL
-                      AND e.captured_at >= {from} AND e.captured_at < {to}
-                    GROUP BY UPPER(e.currency_code), o.customer_id
+                      AND e.captured_at >= {from}
+                      AND e.captured_at < (({from} AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
+                    GROUP BY UPPER(e.currency_code COLLATE "C"), o.customer_id
                 ),
                 ranked AS (
                     SELECT p.*,
@@ -93,15 +98,15 @@ internal sealed class ReportSummaryQuery(PlatformDbContext db, TenantContext ten
                 )
                 SELECT r.currency_code,
                        r.customer_id,
-                       COALESCE(
-                           c.email,
-                           (SELECT lo.email
-                            FROM commerce_orders lo
-                            WHERE lo.tenant_id = {tenantId}
-                              AND lo.customer_id = r.customer_id
-                              AND lo.email IS NOT NULL
-                            ORDER BY lo.placed_at DESC, lo.order_id DESC
-                            LIMIT 1)) AS email,
+                       CASE
+                           WHEN c.customer_id IS NOT NULL THEN c.email
+                           ELSE (SELECT lo.email
+                                 FROM commerce_orders lo
+                                 WHERE lo.tenant_id = {tenantId}
+                                   AND lo.customer_id = r.customer_id
+                                 ORDER BY lo.placed_at DESC, lo.order_id DESC
+                                 LIMIT 1)
+                       END AS email,
                        r.revenue,
                        r.orders
                 FROM ranked r
