@@ -7,7 +7,12 @@ internal static class EntitlementServices
 {
     public static IServiceCollection AddModuleEntitlements(this IServiceCollection services, IConfiguration configuration)
     {
-        services.Configure<EntitlementOptions>(configuration.GetSection("Entitlements"));
+        services.AddOptions<EntitlementOptions>()
+            .Bind(configuration.GetSection("Entitlements"))
+            .Validate(options => options.GenerationRetention > TimeSpan.Zero
+                && options.GenerationRetention > options.Expiration && options.GenerationRetention > options.LocalExpiration,
+                "Entitlements:GenerationRetention must be positive and exceed both Expiration and LocalExpiration.")
+            .ValidateOnStart();
         services.AddHybridCache();
         services.AddHttpClient<IEntitlementSource, PlatformEntitlementClient>(http =>
             http.BaseAddress = new Uri("https+http://platform"));

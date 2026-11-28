@@ -17,11 +17,9 @@ internal static class EntitlementMessaging
             // The default RabbitMQ mapper reads AMQP type. Register its alias for plain JSON
             // publishers, including those that send no Wolverine headers.
             options.RegisterMessageType(typeof(SubscriptionChanged), EventTypes.SubscriptionChanged);
-            var rabbit = options.UseRabbitMqUsingNamedConnection("rabbitmq");
-            if (builder.Environment.IsDevelopment())
-            {
-                rabbit.AutoProvision();
-            }
+            // With a least-privilege broker user, move these declarations to broker definitions or IaC
+            // and remove AutoProvision().
+            var rabbit = options.UseRabbitMqUsingNamedConnection("rabbitmq").AutoProvision();
 
             rabbit.DeclareExchange(EventTypes.Exchange, exchange =>
             {

@@ -6,5 +6,7 @@ internal sealed class EntitlementOptions
 
     public TimeSpan LocalExpiration { get; set; } = TimeSpan.FromSeconds(30);
 
+    public TimeSpan GenerationRetention { get; set; } = TimeSpan.FromDays(1);
+
     public TimeSpan PlanExpiration { get; set; } = TimeSpan.FromMinutes(10);
 }

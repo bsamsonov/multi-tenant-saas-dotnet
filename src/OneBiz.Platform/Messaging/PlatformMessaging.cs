@@ -26,11 +26,10 @@ internal static class PlatformMessaging
                 {
                     channel.PublisherConfirmationsEnabled = true;
                     channel.PublisherConfirmationTrackingEnabled = true;
-                });
-            if (builder.Environment.IsDevelopment())
-            {
-                rabbit.AutoProvision();
-            }
+                })
+                // With a least-privilege broker user, move these declarations to broker definitions or IaC
+                // and remove AutoProvision().
+                .AutoProvision();
 
             // Declare the binding on the publisher too so events can queue before the Gateway starts.
             rabbit.DeclareExchange(EventTypes.Exchange, exchange =>

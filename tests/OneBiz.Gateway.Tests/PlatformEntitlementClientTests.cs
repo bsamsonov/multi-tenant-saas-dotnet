@@ -1,20 +1,29 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Hybrid;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using OneBiz.Contracts;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Entitlements;
 using OneBiz.Gateway.Proxy;
+using RabbitMQ.Client;
+using Wolverine;
+using Wolverine.RabbitMQ.Internal;
+using Wolverine.Runtime;
+using Wolverine.Tracking;
 using Yarp.ReverseProxy.Transforms;
 
 namespace OneBiz.Gateway.Tests;
@@ -274,13 +283,74 @@ public sealed class PlatformEntitlementClientTests
     }
 
     [Fact]
+    public async Task PlainJsonSubscriptionEventDispatchesToTheGatewayHandler()
+    {
+        const string tenant = "bakery-a";
+        const string initialKey = "entitlements:0:bakery-a";
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseTestServer();
+        builder.Configuration["ConnectionStrings:rabbitmq"] = "amqp://guest:guest@localhost";
+        builder.AddEntitlementMessaging();
+        builder.Services.DisableAllExternalWolverineTransports();
+        builder.Services.AddHybridCache();
+        builder.Services.AddSingleton<IEntitlementGenerations, TestGenerations>();
+
+        await using var app = builder.Build();
+        await app.StartAsync(Ct);
+        var cache = app.Services.GetRequiredService<HybridCache>();
+        await cache.SetAsync(initialKey, "free", cancellationToken: Ct);
+
+        var runtime = app.Services.GetRequiredService<IWolverineRuntime>();
+        var endpoint = runtime.Endpoints.EndpointFor(new Uri("rabbitmq://queue/gateway.entitlements"));
+        Assert.NotNull(endpoint);
+        var envelope = new Envelope
+        {
+            Data = Encoding.UTF8.GetBytes("""
+                {"event_id":"018ed123-4567-789a-8bcd-ef0123456789","tenant_id":"018ed123-4567-789a-8bcd-ef012345678a",
+                 "type":"subscription.changed","occurred_at":"2026-11-28T12:00:00Z",
+                 "payload":{"tenant_slug":"bakery-a","plan_code":"growth","previous_plan_code":"free",
+                            "subscription_id":"018ed123-4567-789a-8bcd-ef012345678b"}}
+                """),
+        };
+        new RabbitMqEnvelopeMapper(endpoint, runtime).MapIncomingToEnvelope(envelope,
+            new BasicProperties { Type = "subscription.changed", ContentType = "application/json" });
+        await runtime.Pipeline.TryDeserializeEnvelope(envelope);
+        var message = Assert.IsType<SubscriptionChanged>(envelope.Message);
+        Assert.Equal(new SubscriptionChanged(
+            Guid.Parse("018ed123-4567-789a-8bcd-ef0123456789"), Guid.Parse("018ed123-4567-789a-8bcd-ef012345678a"),
+            new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero),
+            new SubscriptionChangedPayload(tenant, "growth", "free", Guid.Parse("018ed123-4567-789a-8bcd-ef012345678b"))),
+            message);
+
+        var tracked = await app.Services.TrackActivity().ExecuteAndWaitAsync(context => context.InvokeAsync(message, Ct));
+
+        Assert.Equal(message, tracked.Executed.SingleMessage<SubscriptionChanged>());
+        var generations = app.Services.GetRequiredService<IEntitlementGenerations>();
+        Assert.Equal(message.EventId.ToString("N"), await generations.GetAsync(tenant, Ct));
+        Assert.Equal("fresh", await cache.GetOrCreateAsync(initialKey, _ => ValueTask.FromResult("fresh"), cancellationToken: Ct));
+    }
+
+    [Fact]
     public void CacheDurationsHaveTheDocumentedDefaults()
     {
         var options = new EntitlementOptions();
 
         Assert.Equal(TimeSpan.FromMinutes(5), options.Expiration);
         Assert.Equal(TimeSpan.FromSeconds(30), options.LocalExpiration);
+        Assert.Equal(TimeSpan.FromDays(1), options.GenerationRetention);
         Assert.Equal(TimeSpan.FromMinutes(10), options.PlanExpiration);
+    }
+
+    [Theory]
+    [InlineData("Expiration")]
+    [InlineData("LocalExpiration")]
+    public void GenerationRetentionMustExceedBothCacheDurations(string duration)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { [$"Entitlements:{duration}"] = "1.00:00:00" }).Build();
+        using var provider = new ServiceCollection().AddModuleEntitlements(configuration).BuildServiceProvider();
+
+        Assert.Throws<OptionsValidationException>(() => provider.GetRequiredService<IOptions<EntitlementOptions>>().Value);
     }
 
     private static PlatformEntitlementClient CreateClient(HttpClient http, IServiceProvider provider) =>
