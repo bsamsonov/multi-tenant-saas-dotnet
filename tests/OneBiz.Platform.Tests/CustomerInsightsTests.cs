@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using OneBiz.Contracts;
 using OneBiz.Platform.Commerce;
@@ -110,13 +111,20 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
         await SeedOrderAsync(slug, "ord_dual_eur", 5, "cus_dual_vip", "eur", 550.00m, baseTime.AddMinutes(23));
         await SeedCaptureAsync(slug, "pay_dual_eur", "ord_dual_eur", "eur", 550.00m, baseTime.AddMinutes(24));
 
+        // Crossing 500 in one currency while another stays below still classifies as vip ("any single currency").
+        await SeedCustomerAsync(slug, "cus_one_currency_vip", "onecurrency@example.test", true, baseTime.AddMinutes(30));
+        await SeedOrderAsync(slug, "ord_one_vip_eur", 6, "cus_one_currency_vip", "eur", 500.00m, baseTime.AddMinutes(31));
+        await SeedCaptureAsync(slug, "pay_one_vip_eur", "ord_one_vip_eur", "eur", 500.00m, baseTime.AddMinutes(32));
+        await SeedOrderAsync(slug, "ord_one_vip_usd", 7, "cus_one_currency_vip", "usd", 1.00m, baseTime.AddMinutes(33));
+        await SeedCaptureAsync(slug, "pay_one_vip_usd", "ord_one_vip_usd", "usd", 1.00m, baseTime.AddMinutes(34));
+
         using var client = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
         var list = await client.GetFromJsonAsync<CustomerListDto>(new Uri("/api/crm/customers", UriKind.Relative), Ct);
 
         Assert.NotNull(list);
-        Assert.Equal(new SegmentCountsDto(New: 1, Repeat: 1, Vip: 1), list.Segments);
-        Assert.Equal(3, list.Total);
-        Assert.Equal(3, list.Customers.Count);
+        Assert.Equal(new SegmentCountsDto(New: 1, Repeat: 1, Vip: 2), list.Segments);
+        Assert.Equal(4, list.Total);
+        Assert.Equal(4, list.Customers.Count);
 
         var byId = list.Customers.ToDictionary(c => c.CustomerId, StringComparer.Ordinal);
         Assert.Equal("new", byId["cus_partial"].Segment);
@@ -131,6 +139,11 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
         Assert.Equal(
             [new CurrencyAmountDto("eur", 550.00m), new CurrencyAmountDto("usd", 500.00m)],
             byId["cus_dual_vip"].LifetimeValue);
+
+        Assert.Equal("vip", byId["cus_one_currency_vip"].Segment);
+        Assert.Equal(
+            [new CurrencyAmountDto("eur", 500.00m), new CurrencyAmountDto("usd", 1.00m)],
+            byId["cus_one_currency_vip"].LifetimeValue);
     }
 
     [Fact]
@@ -191,6 +204,25 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
         Assert.Equal(new SegmentCountsDto(New: 2, Repeat: 2, Vip: 2), vipOnly.Segments);
         Assert.Equal(2, vipOnly.Total);
         Assert.Equal(["cus_vip_recent", "cus_vip_old"], vipOnly.Customers.Select(c => c.CustomerId));
+
+        var vipPage1 = await client.GetFromJsonAsync<CustomerListDto>(
+            new Uri("/api/crm/customers?segment=vip&limit=1&offset=0", UriKind.Relative), Ct);
+        var vipPage2 = await client.GetFromJsonAsync<CustomerListDto>(
+            new Uri("/api/crm/customers?segment=vip&limit=1&offset=1", UriKind.Relative), Ct);
+
+        Assert.NotNull(vipPage1);
+        Assert.NotNull(vipPage2);
+        Assert.Equal(new SegmentCountsDto(New: 2, Repeat: 2, Vip: 2), vipPage1.Segments);
+        Assert.Equal(2, vipPage1.Total);
+        Assert.Equal(1, vipPage1.Limit);
+        Assert.Equal(0, vipPage1.Offset);
+        Assert.Equal(["cus_vip_recent"], vipPage1.Customers.Select(c => c.CustomerId));
+
+        Assert.Equal(new SegmentCountsDto(New: 2, Repeat: 2, Vip: 2), vipPage2.Segments);
+        Assert.Equal(2, vipPage2.Total);
+        Assert.Equal(1, vipPage2.Limit);
+        Assert.Equal(1, vipPage2.Offset);
+        Assert.Equal(["cus_vip_old"], vipPage2.Customers.Select(c => c.CustomerId));
     }
 
     [Theory]
@@ -207,6 +239,24 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task ListReportsAllInvalidQueryParametersInOneValidationProblem()
+    {
+        using var client = factory.CreateClientFor(["bakery-a"], roles: ["tenant-admin"]);
+
+        using var response = await client.GetAsync(
+            new Uri("/api/crm/customers?segment=gold&limit=abc&offset=x", UriKind.Relative), Ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+        var errors = problem.GetProperty("errors");
+        Assert.True(errors.TryGetProperty("segment", out _));
+        Assert.True(errors.TryGetProperty("limit", out _));
+        Assert.True(errors.TryGetProperty("offset", out _));
     }
 
     [Fact]

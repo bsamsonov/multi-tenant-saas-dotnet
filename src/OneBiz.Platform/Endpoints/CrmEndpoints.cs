@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.AspNetCore.Http.HttpResults;
 using OneBiz.Platform.Auth;
 using OneBiz.Platform.Crm;
@@ -20,7 +21,7 @@ internal static class CrmEndpoints
     }
 
     private static async Task<Results<Ok<CustomerListResponse>, ValidationProblem>> ListCustomersAsync(
-        string? segment, int? limit, int? offset, CustomerInsights insights, CancellationToken cancellationToken)
+        string? segment, string? limit, string? offset, CustomerInsights insights, CancellationToken cancellationToken)
     {
         Dictionary<string, string[]>? errors = null;
 
@@ -37,14 +38,17 @@ internal static class CrmEndpoints
             }
         }
 
-        var pageLimit = limit ?? DefaultLimit;
-        if (pageLimit is < 1 or > MaxLimit)
+        var pageLimit = DefaultLimit;
+        if (limit is not null
+            && (!int.TryParse(limit, NumberStyles.None, CultureInfo.InvariantCulture, out pageLimit)
+                || pageLimit is < 1 or > MaxLimit))
         {
             (errors ??= new(StringComparer.Ordinal))["limit"] = [$"Limit must be between 1 and {MaxLimit}."];
         }
 
-        var pageOffset = offset ?? 0;
-        if (pageOffset < 0)
+        var pageOffset = 0;
+        if (offset is not null
+            && !int.TryParse(offset, NumberStyles.None, CultureInfo.InvariantCulture, out pageOffset))
         {
             (errors ??= new(StringComparer.Ordinal))["offset"] = ["Offset must be 0 or greater."];
         }

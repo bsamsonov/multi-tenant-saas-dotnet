@@ -247,6 +247,7 @@ and `offset`) and `GET /api/crm/customers/{customerId}` (or `/api/platform/crm/*
 per-currency captured lifetime value, order timelines, and database-evaluated segments: `vip` once a customer
 reaches `VipMinOrders` placed orders or `VipMinLifetimeValue` captured in any single currency, `repeat` at
 `RepeatMinOrders` placed orders, and `new` otherwise (configured under `Crm:Segments`, defaults 2 / 5 / 500).
+Orders without a customer id are not attributed to any profile and do not count toward lifetime value.
 
 ### Rate limits
 
