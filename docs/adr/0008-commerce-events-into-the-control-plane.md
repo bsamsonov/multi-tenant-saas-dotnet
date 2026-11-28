@@ -54,14 +54,19 @@ database or tenant UUIDs.
 **Medusa publisher**
 
 - Three Medusa subscribers (`apps/medusa/src/subscribers/order-placed.ts`, `customer-created.ts`,
-  `payment-captured.ts`) subscribe to `order.placed`, `customer.created`, and `payment.captured`. Each loads the
-  entity through `query.graph` and calls `publishCommerceEvent` in `apps/medusa/src/lib/onebiz-events.ts`.
+  `payment-captured.ts`) load entities through `query.graph` and call `publishCommerceEvent` in
+  `apps/medusa/src/lib/onebiz-events.ts`. The customer subscriber handles both the workflow event `customer.created`
+  and the module event `customer.customer.created` (used by guest checkout), with `customer.created` as the canonical
+  name for ID generation.
 - `payment.captured` resolves the order ID through Medusa's order–payment-collection link
   (`payment_collection.order.id`). If the entity or linked order is absent, the subscriber logs a warning and returns.
+  It waits until Medusa sets `captured_at` at full capture, then publishes the authorized payment amount as a decimal
+  string and uses `captured_at` for the event timestamp.
 - `onebiz-events.ts` publishes to the durable topic exchange `onebiz.events` using `amqplib` (`2.4.2`) on a confirm
   channel (`createConfirmChannel`) and waits for broker confirmation with a 5-second timeout. The routing key and AMQP
   `type` property are set to the event type, `message_id` (`messageId`) is set to `event_id`, `contentType` is
-  `application/json`, and `persistent` is `true`.
+  `application/json`, and `persistent` is `true`. Mandatory publishing surfaces unroutable messages as failures.
+  A confirmation timeout closes the channel and its connection.
 
 **Platform consumer and transactional inbox**
 
@@ -84,7 +89,8 @@ database or tenant UUIDs.
      ```
 
   4. If zero rows are inserted, the event is a duplicate: the transaction commits and the projection is skipped.
-     Otherwise the handler upserts the read model, calls `SaveChangesAsync`, and commits both writes atomically.
+     Otherwise the handler updates the read model or stores the pending capture, calls `SaveChangesAsync`, and commits
+     both writes atomically.
 - The control plane uses its own `inbox_events` table rather than Wolverine's durable inbox because Medusa is not a
   Wolverine publisher and the deduplication row must commit atomically with the projection under `onebiz_app` and RLS.
 
@@ -96,11 +102,14 @@ database or tenant UUIDs.
     `captured_amount` as `numeric(18,4)`, and `payment_status` stored as `awaiting` or `captured` (a re-emitted
     `order.placed` never downgrades `captured` back to `awaiting`).
   - `commerce_customers` — PK `(tenant_id, customer_id)`, columns `email`, `has_account`, `created_at`, `updated_at`.
-- All three tables have `ENABLE` and `FORCE ROW LEVEL SECURITY` with the standard `app.tenant_id` `USING`/`WITH CHECK`
+- Migration `CommercePendingCaptures` adds `commerce_pending_captures` with `ON DELETE CASCADE` to `tenants`,
+  PK `(tenant_id, payment_id)`, index on `(tenant_id, order_id)`, and columns `amount` (`numeric(18,4)`),
+  `currency_code`, `captured_at`, and `received_at`.
+- All four tables have `ENABLE` and `FORCE ROW LEVEL SECURITY` with the standard `app.tenant_id` `USING`/`WITH CHECK`
   policy ([ADR-003](0003-row-level-security-and-app-role.md)) and matching EF Core query filters in `PlatformDbContext`.
   `onebiz_app` retains DML privileges so the consumer can write inbox and read-model rows under RLS. The existing
   catalog guard test `EveryTenantOwnedTableHasForcedRowLevelSecurity` in `tests/OneBiz.IsolationTests` verifies all
-  three tables automatically.
+  four tables automatically.
 - `CommerceEndpoints` exposes `GET /api/commerce/orders` and `GET /api/commerce/customers`, returning the newest 50
   rows for the active tenant. Both endpoints require the `tenant-admin` role (`RealmRoles.TenantAdmin`) because
   customer emails are personal data, and are reached from browsers through the gateway's `/api/platform/{**rest}`
@@ -110,13 +119,15 @@ database or tenant UUIDs.
 
 - `UnknownTenantException` (slug missing from `tenants`) moves immediately to `wolverine-dead-letter-queue`
   (`MoveToErrorQueue`) with no retries.
-- `OrderNotProjectedException` (a `payment.captured` event arrives before its `order.placed` projection) throws inside
-  the transaction, rolling back the `inbox_events` insert so Wolverine retries with cooldown (`100 ms`, `500 ms`,
-  `2 s`) before moving the message to `wolverine-dead-letter-queue`. Transient database errors (`NpgsqlException`,
-  `DbUpdateException`, `TimeoutException`) share the same retry-with-cooldown schedule.
+- A `payment.captured` event that arrives before its `order.placed` projection commits a pending capture alongside
+  the inbox row. The order projection adds pending amounts to the order's captured amount, keeps the latest capture
+  timestamp, and deletes the pending rows in the same transaction. A transaction-scoped lock per tenant and order
+  serializes concurrent order and capture handlers.
+- Transient database errors (`NpgsqlException`, `DbUpdateException`, `TimeoutException`) retry with cooldown
+  (`100 ms`, `500 ms`, `2 s`) before moving the message to `wolverine-dead-letter-queue`.
 - Automated tests (`tests/OneBiz.Platform.Tests/CommerceEventTests.cs`) verify projection, tenant isolation, duplicate
-  suppression, out-of-order rollback, unknown-tenant rejection, plain-JSON alias dispatch, and admin authorization. On
-  the running stack, end-to-end verification confirmed that an order placed in `bakery-a`'s store appears in
+  suppression, out-of-order capture recovery, unknown-tenant rejection, plain-JSON alias dispatch, and admin
+  authorization. On the running stack, end-to-end verification confirmed that an order placed in `bakery-a`'s store appears in
   `bakery-a`'s read model and never in `bakery-b`'s, payment capture flips `payment_status` to `captured`, replaying
   the same `event_id` (recomputed in Python via `uuid.uuid5`) with a forged payload is dropped, and an unknown tenant
   lands in `wolverine-dead-letter-queue`.
@@ -132,9 +143,9 @@ database or tenant UUIDs.
   broker user per store with RabbitMQ topic permissions scoped to routing keys that include the tenant slug, or
   cryptographically signed envelopes.
 - **Effectively-once per `event_id`, no cross-event ordering.** At-least-once delivery combined with the transactional
-  inbox ensures each `event_id` is applied at most once. Ordering across event types is not guaranteed; payment before
-  order is absorbed by transaction rollback and retry. `inbox_events` grows without bound until a retention job is
-  added.
+  inbox ensures each `event_id` is applied at most once. A capture that arrives first waits in
+  `commerce_pending_captures` until the order is projected. `inbox_events` grows without bound until a retention job
+  is added.
 - **Eventual consistency and rebuildable projections.** Medusa remains the source of truth; control-plane orders and
   customers are read-only projections that lag behind store writes and can be rebuilt by replaying events.
 - **Self-service signup tenants emit no events yet.** Tenants created through signup
