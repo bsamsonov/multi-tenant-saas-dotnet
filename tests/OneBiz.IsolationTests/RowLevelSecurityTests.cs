@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace OneBiz.IsolationTests;
 
@@ -10,8 +11,27 @@ namespace OneBiz.IsolationTests;
 public sealed class RowLevelSecurityTests(IsolationDatabase database) : IClassFixture<IsolationDatabase>
 {
     private const string InsufficientPrivilege = "42501";
+    private const string InvalidParameterValue = "22023";
+    private const string UniqueViolation = "23505";
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public static TheoryData<string?, string?, string?> InvalidProvisionArguments => new()
+    {
+        { "ab", "Valid Name", "free" },
+        { "-abc", "Valid Name", "free" },
+        { "abc-", "Valid Name", "free" },
+        { "a--b", "Valid Name", "free" },
+        { "ABC", "Valid Name", "free" },
+        { new string('a', 41), "Valid Name", "free" },
+        { null, "Valid Name", "free" },
+        { "valid-slug", "Valid Name", "unknown-plan" },
+        { "valid-slug", "  Untrimmed  ", "free" },
+        { "valid-slug", "   ", "free" },
+        { "valid-slug", "", "free" },
+        { "valid-slug", new string('a', 101), "free" },
+        { "valid-slug", null, "free" },
+    };
 
     [Fact]
     public async Task WithoutTenantNoRowsAreVisible()
@@ -135,6 +155,120 @@ public sealed class RowLevelSecurityTests(IsolationDatabase database) : IClassFi
         }
 
         Assert.Empty(unprotected);
+    }
+
+    [Fact]
+    public async Task ApplicationRoleCanProvisionATenantThroughTheFunction()
+    {
+        var tenantId = Guid.CreateVersion7();
+        var slug = "iso-" + Guid.NewGuid().ToString("N")[..10];
+        var createdAt = DateTimeOffset.UtcNow;
+
+        await using (var connection = await database.OpenAppConnectionAsync(tenant: null))
+        {
+            var returnedId = await ProvisionTenantAsync(connection, tenantId, slug, "Iso Bakery", "free", createdAt);
+            Assert.Equal(tenantId, returnedId);
+
+            await using var tenantCheck = new NpgsqlCommand(
+                "SELECT slug, name, release_channel FROM tenants WHERE id = @id", connection);
+            tenantCheck.Parameters.AddWithValue("id", tenantId);
+            await using var reader = await tenantCheck.ExecuteReaderAsync(Ct);
+            Assert.True(await reader.ReadAsync(Ct));
+            Assert.Equal(slug, reader.GetString(0));
+            Assert.Equal("Iso Bakery", reader.GetString(1));
+            Assert.Equal("Stable", reader.GetString(2));
+        }
+
+        await using var tenantConnection = await database.OpenAppConnectionAsync(tenantId);
+        await using var subCheck = new NpgsqlCommand(
+            "SELECT plan_code, status, ended_at FROM subscriptions", tenantConnection);
+        await using var subReader = await subCheck.ExecuteReaderAsync(Ct);
+        Assert.True(await subReader.ReadAsync(Ct));
+        Assert.Equal("free", subReader.GetString(0));
+        Assert.Equal("Active", subReader.GetString(1));
+        Assert.True(await subReader.IsDBNullAsync(2, Ct));
+        Assert.False(await subReader.ReadAsync(Ct));
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidProvisionArguments))]
+    public async Task ProvisionTenantRejectsInvalidArguments(string? slug, string? name, string? plan)
+    {
+        await using var connection = await database.OpenAppConnectionAsync(tenant: null);
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() =>
+            ProvisionTenantAsync(connection, Guid.CreateVersion7(), slug, name, plan, DateTimeOffset.UtcNow));
+
+        Assert.Equal(InvalidParameterValue, error.SqlState);
+    }
+
+    [Fact]
+    public async Task ProvisionTenantRejectsDuplicateSlug()
+    {
+        await using var connection = await database.OpenAppConnectionAsync(tenant: null);
+
+        var error = await Assert.ThrowsAsync<PostgresException>(() =>
+            ProvisionTenantAsync(connection, Guid.CreateVersion7(), "bakery-a", "Duplicate Bakery", "free", DateTimeOffset.UtcNow));
+
+        Assert.Equal(UniqueViolation, error.SqlState);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProvisionTenantDoesNotLeakTenantSetting(bool hasPreviousTenant)
+    {
+        var previousTenant = hasPreviousTenant ? database.TenantA : (Guid?)null;
+        var expectedSetting = previousTenant?.ToString() ?? string.Empty;
+        var newTenantId = Guid.CreateVersion7();
+        var slug = "iso-" + Guid.NewGuid().ToString("N")[..10];
+
+        await using var connection = await database.OpenAppConnectionAsync(previousTenant);
+        await using (var transaction = await connection.BeginTransactionAsync(Ct))
+        {
+            await ProvisionTenantAsync(connection, newTenantId, slug, "No Leak Bakery", "free", DateTimeOffset.UtcNow, transaction);
+
+            var insideSetting = await CurrentTenantSettingAsync(connection, transaction);
+            Assert.NotEqual(newTenantId.ToString(), insideSetting);
+            Assert.Equal(expectedSetting, insideSetting);
+
+            await using var insideSubCheck = new NpgsqlCommand(
+                "SELECT count(*) FROM subscriptions WHERE tenant_id = @id", connection, transaction);
+            insideSubCheck.Parameters.AddWithValue("id", newTenantId);
+            Assert.Equal(0L, (long)(await insideSubCheck.ExecuteScalarAsync(Ct))!);
+
+            await transaction.CommitAsync(Ct);
+        }
+
+        var afterCommitSetting = await CurrentTenantSettingAsync(connection);
+        Assert.NotEqual(newTenantId.ToString(), afterCommitSetting);
+        Assert.Equal(expectedSetting, afterCommitSetting);
+
+        await using var afterSubCheck = new NpgsqlCommand(
+            "SELECT count(*) FROM subscriptions WHERE tenant_id = @id", connection);
+        afterSubCheck.Parameters.AddWithValue("id", newTenantId);
+        Assert.Equal(0L, (long)(await afterSubCheck.ExecuteScalarAsync(Ct))!);
+    }
+
+    private static async Task<Guid> ProvisionTenantAsync(
+        NpgsqlConnection connection, Guid id, string? slug, string? name, string? plan, DateTimeOffset createdAt,
+        NpgsqlTransaction? transaction = null)
+    {
+        await using var command = new NpgsqlCommand(
+            "SELECT provision_tenant(@id, @slug, @name, @plan, @created_at)", connection, transaction);
+        command.Parameters.AddWithValue("id", id);
+        command.Parameters.Add(new NpgsqlParameter("slug", NpgsqlDbType.Text) { Value = (object?)slug ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter("name", NpgsqlDbType.Text) { Value = (object?)name ?? DBNull.Value });
+        command.Parameters.Add(new NpgsqlParameter("plan", NpgsqlDbType.Text) { Value = (object?)plan ?? DBNull.Value });
+        command.Parameters.AddWithValue("created_at", createdAt);
+        return (Guid)(await command.ExecuteScalarAsync(Ct))!;
+    }
+
+    private static async Task<string?> CurrentTenantSettingAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction = null)
+    {
+        await using var command = new NpgsqlCommand("SELECT current_setting('app.tenant_id', true)", connection, transaction);
+        var value = await command.ExecuteScalarAsync(Ct);
+        return value is DBNull ? null : (string?)value;
     }
 
     private static async Task<long> CountAsync(NpgsqlConnection connection, string sql)
