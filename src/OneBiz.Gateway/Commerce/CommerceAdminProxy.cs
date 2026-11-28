@@ -25,7 +25,7 @@ namespace OneBiz.Gateway.Commerce;
 /// <item><c>/apps/commerce/admin/**</c> becomes <c>/admin/**</c> on the store with an <c>Authorization: Bearer</c> that the
 /// gateway obtained from the store's single sign-on endpoint for (tenant, user). The Medusa token never reaches the
 /// browser, so ending the OneBiz session ends admin access. These are fetch calls: status codes, never redirects.
-/// Writes to API keys and invites are refused (403): they would mint credentials that outlive the OneBiz session.</item>
+/// Writes to API keys, invites, password resets and auth providers are refused (403): they would mint credentials that outlive the OneBiz session.</item>
 /// <item><c>DELETE /apps/commerce/auth/session</c> is the SPA's "log out of Medusa". The only real session is the
 /// OneBiz one (<c>/bff/logout</c>), so it answers 204 without calling the store. Any other Medusa <c>/auth</c> call
 /// (login, providers, MFA) is not offered: 404.</item>
@@ -54,7 +54,7 @@ internal static partial class CommerceAdminProxy
         services.AddHttpClient(MedusaAdminTokenSource.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(5))
             .RemoveAllResilienceHandlers();
 #pragma warning restore EXTEXP0001
-        // A singleton, so the per-user locks that coalesce parallel first calls are shared by all requests.
+        // A singleton, so the in-flight exchanges that coalesce parallel first calls are shared by all requests.
         services.AddSingleton<ICommerceAdminTokenSource, MedusaAdminTokenSource>();
         services.AddScoped<IAuthorizationHandler, CommerceAdminHandler>();
         services.AddAuthorizationBuilder().AddPolicy(CommerceAdminRequirement.PolicyName, policy => policy
@@ -231,7 +231,8 @@ internal static partial class CommerceAdminProxy
                 destinationUri,
                 bearerToken: bearer,
                 onResponse: onResponse,
-                bindHtmlToTenant: gatewayPrefix == BffPaths.CommerceApp ? tenant : null),
+                bindHtmlToTenant: gatewayPrefix == BffPaths.CommerceApp ? tenant : null,
+                sandboxUploads: gatewayPrefix == BffPaths.CommerceStatic),
             logger);
     }
 
@@ -274,7 +275,7 @@ internal static partial class CommerceAdminProxy
         HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method);
 
     /// <summary>
-    /// API keys and invites mint credentials that work directly against the store and would outlive the OneBiz session
+    /// API keys, invites, and the password-reset and auth-provider endpoints of a user mint credentials that work directly against the store and would outlive the OneBiz session
     /// (revoking a user's role would not revoke a secret key they created), so they are managed by OneBiz, not in the
     /// Medusa admin. Reads stay allowed. The path is the upstream path after dot-segment checks; it is compared per segment,
     /// case-insensitively and after percent-decoding, so encoding or casing cannot slip past the check.
@@ -286,7 +287,11 @@ internal static partial class CommerceAdminProxy
         return segments.Length >= 2
             && segments[0].Equals("admin", StringComparison.OrdinalIgnoreCase)
             && (segments[1].Equals("api-keys", StringComparison.OrdinalIgnoreCase)
-                || segments[1].Equals("invites", StringComparison.OrdinalIgnoreCase));
+                || segments[1].Equals("invites", StringComparison.OrdinalIgnoreCase)
+                || (segments.Length >= 4
+                    && segments[1].Equals("users", StringComparison.OrdinalIgnoreCase)
+                    && (segments[3].Equals("reset-password", StringComparison.OrdinalIgnoreCase)
+                        || segments[3].Equals("auth-providers", StringComparison.OrdinalIgnoreCase))));
     }
 
     private static bool IsAppPath(string path) =>

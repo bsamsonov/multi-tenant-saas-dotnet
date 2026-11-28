@@ -273,6 +273,11 @@ internal static partial class CommerceProxy
 /// only what the route is entitled to: the tenant's publishable key for <c>/store</c>, or the tenant admin's Medusa
 /// token for <c>/admin</c>. Store cookies never reach the gateway origin.
 /// <para>
+/// With <paramref name="sandboxUploads"/> (tenant-uploaded files) every response gets a sandboxing CSP and
+/// <c>nosniff</c>, and is a download unless it is a raster image: an uploaded HTML or SVG would otherwise run script on
+/// the gateway origin with the viewer's OneBiz session.
+/// </para>
+/// <para>
 /// With <paramref name="bindHtmlToTenant"/> (the admin SPA route) the HTML pages of the dashboard are rewritten to carry
 /// the tenant binding script (<see cref="CommerceAdminTenantBinding"/>). To be able to rewrite them, <c>Accept-Encoding</c>
 /// is not forwarded on that route: the assets then travel uncompressed between the gateway and the store, which is
@@ -284,9 +289,18 @@ internal sealed class CommerceStoreTransformer(
     string? publishableKey = null,
     string? bearerToken = null,
     Action<HttpStatusCode>? onResponse = null,
-    string? bindHtmlToTenant = null)
+    string? bindHtmlToTenant = null,
+    bool sandboxUploads = false)
     : HttpTransformer
 {
+    private static readonly string[] ConditionalHeaders =
+        ["If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"];
+
+    private static readonly HashSet<string> InlineImageTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif",
+    };
+
     private const string PublishableKeyHeader = "x-publishable-api-key";
     private const string TenantHeader = "X-Tenant-Id";
 
@@ -309,6 +323,11 @@ internal sealed class CommerceStoreTransformer(
         if (bindHtmlToTenant is not null)
         {
             proxyRequest.Headers.Remove("Accept-Encoding");
+            // A 304 would reuse a cached page that was never stamped with the tenant binding; always fetch the page afresh.
+            foreach (var header in ConditionalHeaders)
+            {
+                proxyRequest.Headers.Remove(header);
+            }
         }
         if (publishableKey is not null)
         {
@@ -334,6 +353,22 @@ internal sealed class CommerceStoreTransformer(
         {
             // Store cookies must never land on the gateway origin.
             httpContext.Response.Headers.Remove("Set-Cookie");
+        }
+
+        if (copy && sandboxUploads && proxyResponse is not null)
+        {
+            var headers = httpContext.Response.Headers;
+            headers.ContentSecurityPolicy = "default-src 'none'; img-src 'self'; sandbox";
+            headers.XContentTypeOptions = "nosniff";
+            var mediaType = proxyResponse.Content.Headers.ContentType?.MediaType;
+            if (mediaType is null || !InlineImageTypes.Contains(mediaType))
+            {
+                headers.ContentDisposition = "attachment";
+            }
+            else
+            {
+                headers.Remove("Content-Disposition");
+            }
         }
 
         if (copy && proxyResponse is not null && bindHtmlToTenant is not null && IsRewritableHtml(httpContext, proxyResponse))

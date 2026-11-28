@@ -624,6 +624,83 @@ public sealed class CommerceAdminProxyTests
     }
 
     [Theory]
+    [InlineData("/apps/commerce/static/upload.html", "text/html", true)]
+    [InlineData("/apps/commerce/static/upload.svg", "image/svg+xml", true)]
+    [InlineData("/apps/commerce/static/upload.png", "image/png", false)]
+    public async Task UploadedFilesAreSandboxedAndOnlyRasterImagesStayInline(string path, string contentType, bool download)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient(bound: false);
+
+        using var response = await client.GetAsync(path, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(contentType, response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("default-src 'none'; img-src 'self'; sandbox", Assert.Single(response.Headers.GetValues("Content-Security-Policy")));
+        Assert.Equal("nosniff", Assert.Single(response.Headers.GetValues("X-Content-Type-Options")));
+        var disposition = response.Content.Headers.ContentDisposition?.DispositionType;
+        Assert.Equal(download ? "attachment" : null, disposition);
+    }
+
+    [Theory]
+    [InlineData("POST", "/apps/commerce/admin/users/usr_1/reset-password")]
+    [InlineData("POST", "/apps/commerce/admin/users/usr_1/auth-providers")]
+    [InlineData("DELETE", "/apps/commerce/admin/users/usr_1/auth-providers/emailpass")]
+    [InlineData("POST", "/apps/commerce/admin/Users/usr_1/Reset-Password")]
+    [InlineData("POST", "/apps/commerce/admin/users/usr_1/reset%2Dpassword")]
+    public async Task PasswordResetAndAuthProviderWritesAreManagedByOneBiz(string method, string path)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(new HttpMethod(method), path);
+        request.Headers.Add("Origin", "http://localhost");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var problem = await ReadJsonAsync(response);
+        Assert.Equal("Managed by OneBiz", problem.RootElement.GetProperty("title").GetString());
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Theory]
+    [InlineData("POST", "/apps/commerce/admin/users/me")]
+    [InlineData("POST", "/apps/commerce/admin/users/usr_1")]
+    [InlineData("GET", "/apps/commerce/admin/users/usr_1/auth-providers")]
+    public async Task OtherUserCallsStayAllowed(string method, string path)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(new HttpMethod(method), path);
+        request.Headers.Add("Origin", "http://localhost");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.True(response.IsSuccessStatusCode);
+        Assert.Single(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task ConditionalHeadersAreNotForwardedForThePageSoItIsAlwaysStamped()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/apps/commerce/app/spa");
+        request.Headers.TryAddWithoutValidation("If-None-Match", "\"v1\"");
+        request.Headers.TryAddWithoutValidation("If-Modified-Since", "Wed, 21 Oct 2026 07:28:00 GMT");
+        request.Headers.TryAddWithoutValidation("If-Match", "\"v1\"");
+        request.Headers.TryAddWithoutValidation("If-Unmodified-Since", "Wed, 21 Oct 2026 07:28:00 GMT");
+        request.Headers.TryAddWithoutValidation("If-Range", "\"v1\"");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("", Assert.Single(response.Headers.GetValues("X-Seen-Conditional")));
+        var html = await response.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("bakery-a", html, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("/apps/commerce/static/../admin/users")]
     [InlineData("/apps/commerce/static/%2e%2e/admin")]
     [InlineData("/apps/commerce/static/..%5cadmin")]
@@ -783,6 +860,9 @@ public sealed class CommerceAdminProxyTests
         public List<string> Requests { get; } = [];
     }
 
+    private static readonly string[] ConditionalHeaders =
+        ["If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"];
+
     private static async Task<WebApplication> StartFakeStoreAsync(StoreRecorder recorder)
     {
         var builder = WebApplication.CreateSlimBuilder();
@@ -792,6 +872,23 @@ public sealed class CommerceAdminProxyTests
         {
             recorder.Requests.Add($"{http.Request.Method} {http.Request.Path}");
             http.Response.Headers["X-Seen-Accept-Encoding"] = http.Request.Headers.AcceptEncoding.ToString();
+            http.Response.Headers["X-Seen-Conditional"] = string.Join(
+                ",", ConditionalHeaders.Where(http.Request.Headers.ContainsKey));
+            if (http.Request.Path.Value is { } upload && upload.StartsWith("/static/upload.", StringComparison.Ordinal))
+            {
+                var (type, content) = upload switch
+                {
+                    "/static/upload.html" => ("text/html", "<script>alert(1)</script>"),
+                    "/static/upload.svg" => ("image/svg+xml", "<svg onload=\"alert(1)\"/>"),
+                    _ => ("image/png", "png"),
+                };
+                http.Response.Headers.ContentSecurityPolicy = "script-src 'unsafe-inline'";
+                http.Response.Headers.ContentDisposition = "inline";
+                http.Response.ContentType = type;
+                await http.Response.WriteAsync(content, http.RequestAborted);
+                return;
+            }
+
             if (http.Request.Path.Value is "/apps/commerce/app/spa" or "/apps/commerce/app/nohead" or "/apps/commerce/app/headless")
             {
                 http.Response.Headers.Append("Set-Cookie", "connect.sid=medusa-cookie; Path=/; HttpOnly");

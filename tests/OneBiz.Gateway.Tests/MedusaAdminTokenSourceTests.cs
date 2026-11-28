@@ -100,6 +100,84 @@ public sealed class MedusaAdminTokenSourceTests
     }
 
     [Fact]
+    public async Task AFailingExchangeFailsAllWaitersAndTheNextCallTriesAgain()
+    {
+        var gate = new TaskCompletionSource();
+        var fail = true;
+        var handler = new ScriptedHandler(
+            _ => fail ? new HttpResponseMessage(HttpStatusCode.BadGateway) : Json("""{"token":"jwt","expires_in":900}"""),
+            gate.Task);
+        var source = CreateSource(handler, out _);
+
+        var calls = Enumerable.Range(0, 4)
+            .Select(_ => source.GetTokenAsync("bakery-a", Store, Alice, Ct).AsTask()).ToArray();
+        gate.SetResult();
+        foreach (var call in calls)
+        {
+            await Assert.ThrowsAsync<CommerceSsoException>(async () => await call);
+        }
+
+        Assert.Single(handler.Calls);
+        fail = false;
+        Assert.Equal("jwt", await source.GetTokenAsync("bakery-a", Store, Alice, Ct));
+        Assert.Equal(2, handler.Calls.Count);
+    }
+
+    [Fact]
+    public async Task AWaiterThatGivesUpDoesNotCancelTheExchangeOfTheOthers()
+    {
+        var gate = new TaskCompletionSource();
+        var handler = new ScriptedHandler(_ => Json("""{"token":"jwt","expires_in":900}"""), gate.Task);
+        var source = CreateSource(handler, out _);
+        using var cts = new CancellationTokenSource();
+
+        var impatient = source.GetTokenAsync("bakery-a", Store, Alice, cts.Token).AsTask();
+        var patient = source.GetTokenAsync("bakery-a", Store, Alice, Ct).AsTask();
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await impatient);
+        gate.SetResult();
+
+        Assert.Equal("jwt", await patient);
+        Assert.Single(handler.Calls);
+    }
+
+    [Fact]
+    public async Task ASlowStoreOfOneTenantDoesNotDelayAnotherTenant()
+    {
+        var hangA = new TaskCompletionSource();
+        var handler = new HostGatedHandler(hangA.Task);
+        var options = new CommerceSsoOptions();
+        options.Stores["bakery-a"] = new CommerceSsoStore { Secret = "s3cret-a" };
+        options.Stores["bakery-b"] = new CommerceSsoStore { Secret = "s3cret-b" };
+        var source = new MedusaAdminTokenSource(
+            new SingleHandlerClientFactory(handler), new CapturingMemoryCache(), Options.Create(options));
+
+        var slow = source.GetTokenAsync("bakery-a", Store, Alice, Ct).AsTask();
+        var fast = await source.GetTokenAsync("bakery-b", new Uri("http://store-b.test:9000"), Alice, Ct)
+            .AsTask().WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+        Assert.Equal("jwt-store-b.test", fast);
+        Assert.False(slow.IsCompleted);
+        hangA.SetResult();
+        Assert.Equal("jwt-store-a.test", await slow);
+    }
+
+    /// <summary>Answers at once, except the store of tenant A, which hangs until released.</summary>
+    private sealed class HostGatedHandler(Task releaseA) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var host = request.RequestUri!.Host;
+            if (host == "store-a.test")
+            {
+                await releaseA;
+            }
+
+            return Json($$"""{"token":"jwt-{{host}}","expires_in":900}""");
+        }
+    }
+
+    [Fact]
     public async Task TenantWithoutASecretFailsBeforeAnyHttpCall()
     {
         var handler = new ScriptedHandler(_ => Json("{}"));
