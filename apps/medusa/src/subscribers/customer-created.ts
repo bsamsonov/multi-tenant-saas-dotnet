@@ -37,5 +37,5 @@ export default async function customerCreatedHandler({
 }
 
 export const config: SubscriberConfig = {
-  event: "customer.created",
+  event: ["customer.created", "customer.customer.created"],
 }

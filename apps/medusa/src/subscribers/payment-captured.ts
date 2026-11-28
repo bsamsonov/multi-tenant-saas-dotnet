@@ -15,7 +15,7 @@ export default async function paymentCapturedHandler({
 
   const { data: payments } = await query.graph({
     entity: "payment",
-    fields: ["id", "amount", "currency_code", "captured_at", "payment_collection.order.id"],
+    fields: ["id", "amount", "currency_code", "captured_at", "captures.amount", "payment_collection.order.id"],
     filters: { id: data.id },
   })
 
@@ -33,6 +33,16 @@ export default async function paymentCapturedHandler({
     return
   }
 
+  if (payment.captured_at == null) {
+    logger.info(`Payment ${payment.id}: partial capture, waiting for full capture`)
+    return
+  }
+
+  const capturedAt = toIsoTimestamp(payment.captured_at)
+  if (capturedAt === null) {
+    throw new Error(`Invalid captured_at for payment ${payment.id}`)
+  }
+
   const linkedOrder = payment.payment_collection?.order
   const orderId = Array.isArray(linkedOrder) ? linkedOrder[0]?.id : linkedOrder?.id
   if (!orderId) {
@@ -40,7 +50,6 @@ export default async function paymentCapturedHandler({
     return
   }
 
-  const capturedAt = toIsoTimestamp(payment.captured_at) ?? new Date().toISOString()
   await publishCommerceEvent(
     "commerce.payment.captured",
     "payment.captured",
@@ -49,6 +58,7 @@ export default async function paymentCapturedHandler({
     {
       payment_id: payment.id,
       order_id: orderId,
+      // Medusa marks the payment captured once the authorized amount is reached at currency precision.
       amount: toDecimalString(payment.amount, "payment.amount"),
       currency_code: payment.currency_code,
       captured_at: capturedAt,

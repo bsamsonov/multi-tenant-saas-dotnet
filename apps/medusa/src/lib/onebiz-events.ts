@@ -1,5 +1,5 @@
-import { connect } from "amqplib"
-import { createHash } from "node:crypto"
+import { connect, type Options } from "amqplib"
+import { createHash, randomUUID } from "node:crypto"
 
 export const ONEBIZ_EVENTS_EXCHANGE = "onebiz.events"
 
@@ -15,12 +15,18 @@ const DECIMAL_PATTERN = /^-?\d+(?:\.\d+)?$/
 
 type ConfirmChannel = Awaited<ReturnType<Awaited<ReturnType<typeof connect>>["createConfirmChannel"]>>
 
+interface PublisherChannel {
+  channel: ConfirmChannel
+  pending: Map<string, { messageId: string; returned: boolean }>
+  recycle(): void
+}
+
 export interface EventLogger {
   error(message: string): void
   warn(message: string): void
 }
 
-let channelPromise: Promise<ConfirmChannel> | null = null
+let channelPromise: Promise<PublisherChannel> | null = null
 
 /**
  * Computes an RFC 9562 UUID v5 (SHA-1) from `${tenantSlug}:${medusaEventName}:${entityId}`
@@ -115,17 +121,16 @@ export async function publishCommerceEvent(
       payload,
     }
 
-    const channel = await getChannel()
+    const publisher = await getChannel()
     const body = Buffer.from(JSON.stringify(envelope), "utf8")
-    channel.publish(ONEBIZ_EVENTS_EXCHANGE, type, body, {
+    await publishWithConfirm(publisher, type, body, {
       type,
       messageId: eventId,
       contentType: "application/json",
+      mandatory: true,
       persistent: true,
       timestamp: Math.floor(Date.parse(occurredAtIso) / 1000),
     })
-
-    await waitForConfirmsWithTimeout(channel, CONFIRM_TIMEOUT_MS)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     logger.error(
@@ -135,7 +140,7 @@ export async function publishCommerceEvent(
   }
 }
 
-async function getChannel(): Promise<ConfirmChannel> {
+async function getChannel(): Promise<PublisherChannel> {
   if (channelPromise) {
     return channelPromise
   }
@@ -155,9 +160,25 @@ async function getChannel(): Promise<ConfirmChannel> {
       const channel = await connection.createConfirmChannel()
       channel.on("error", reset)
       channel.on("close", reset)
+      const inFlight: PublisherChannel["pending"] = new Map()
+      channel.on("return", ({ properties: { messageId, correlationId } }) => {
+        const publish = correlationId === undefined ? undefined : inFlight.get(correlationId)
+        if (publish && publish.messageId === messageId) {
+          publish.returned = true
+        }
+      })
       // Match Wolverine's exact exchange declaration (durable topic, no extra arguments).
       await channel.assertExchange(ONEBIZ_EVENTS_EXCHANGE, "topic", { durable: true })
-      return channel
+      let recycled = false
+      const recycle = () => {
+        if (recycled) {
+          return
+        }
+        recycled = true
+        reset()
+        void Promise.allSettled([channel.close(), connection.close()])
+      }
+      return { channel, pending: inFlight, recycle }
     } catch (error) {
       reset()
       await connection.close().catch(() => undefined)
@@ -174,20 +195,37 @@ async function getChannel(): Promise<ConfirmChannel> {
   return pending
 }
 
-async function waitForConfirmsWithTimeout(channel: ConfirmChannel, timeoutMs: number): Promise<void> {
+async function publishWithConfirm(
+  { channel, pending, recycle }: PublisherChannel,
+  routingKey: string,
+  body: Buffer,
+  options: Options.Publish & { messageId: string },
+): Promise<void> {
+  // Concurrent deliveries of the same event keep their message ID and have distinct publish confirmations.
+  const correlationId = randomUUID()
+  const publish = { messageId: options.messageId, returned: false }
+  pending.set(correlationId, publish)
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await Promise.race([
-      channel.waitForConfirms(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          channelPromise = null
-          reject(new Error(`RabbitMQ publish confirmation timed out after ${timeoutMs}ms`))
-        }, timeoutMs)
-        timer.unref?.()
-      }),
-    ])
+    await new Promise<void>((resolve, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`RabbitMQ publish confirmation timed out after ${CONFIRM_TIMEOUT_MS}ms`))
+        recycle()
+      }, CONFIRM_TIMEOUT_MS)
+      timer.unref?.()
+      channel.publish(ONEBIZ_EVENTS_EXCHANGE, routingKey, body, { ...options, correlationId }, (error: unknown) => {
+        // RabbitMQ sends basic.return before basic.ack for mandatory unroutable publishes.
+        if (publish.returned) {
+          reject(new Error("no queue bound, is the platform running?"))
+        } else if (error) {
+          reject(error)
+        } else {
+          resolve()
+        }
+      })
+    })
   } finally {
+    pending.delete(correlationId)
     if (timer !== undefined) {
       clearTimeout(timer)
     }
