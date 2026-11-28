@@ -14,12 +14,12 @@ public static class AppRoleLogin
         ArgumentException.ThrowIfNullOrWhiteSpace(password);
 
         // pg_temp functions live only in this session: both statements must share one connection. The whole
-        // sequence is one unit for the retrying execution strategy, so a retry starts over on a fresh session
-        // instead of calling the function on a connection that never created it.
+        // sequence is one unit for the retrying execution strategy: every attempt recreates the function on the
+        // connection it opens, so a retry never calls it on a session that does not have it.
         var strategy = db.Database.CreateExecutionStrategy();
-        await strategy.ExecuteAsync(async () =>
+        await strategy.ExecuteAsync(async ct =>
         {
-            await db.Database.OpenConnectionAsync(cancellationToken);
+            await db.Database.OpenConnectionAsync(ct);
             try
             {
                 await db.Database.ExecuteSqlRawAsync(
@@ -30,13 +30,13 @@ public static class AppRoleLogin
                         EXECUTE format('ALTER ROLE {PlatformDbOptions.AppRole} WITH LOGIN PASSWORD %L', p);
                     END $$;
                     """,
-                    cancellationToken);
-                await db.Database.ExecuteSqlAsync($"SELECT pg_temp.onebiz_set_app_password({password})", cancellationToken);
+                    ct);
+                await db.Database.ExecuteSqlAsync($"SELECT pg_temp.onebiz_set_app_password({password})", ct);
             }
             finally
             {
                 await db.Database.CloseConnectionAsync();
             }
-        });
+        }, cancellationToken);
     }
 }
