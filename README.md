@@ -246,7 +246,7 @@ docs/adr/                  architecture decision records
   - [x] **2.4 Rate limiting per plan:** tenant budgets, token buckets and retry hints on the gateway.
 - [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
   - [x] **3.1 Event bus:** transactional outbox, `subscription.changed`, and gateway entitlement invalidation ([ADR-005](docs/adr/0005-integration-events-with-a-transactional-outbox.md)).
-  - [x] **3.2 Tenant signup:** Keycloak organization with compensation, privileged `provision_tenant` function, `tenant.created`.
+  - [x] **3.2 Tenant signup:** Keycloak organization with compensation, privileged `provision_tenant` function, `tenant.created` ([ADR-006](docs/adr/0006-tenant-signup-across-keycloak-and-postgres.md)).
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
 - [ ] **6. React shell:** app switcher, upgrade prompts.
