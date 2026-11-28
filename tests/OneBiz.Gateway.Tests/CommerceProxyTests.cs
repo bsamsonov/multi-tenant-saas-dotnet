@@ -244,6 +244,151 @@ public sealed class CommerceProxyTests
     }
 
     [Theory]
+    [InlineData("/apps/commerce/store/..%2Fadmin/users")]
+    [InlineData("/apps/commerce/store/%2e%2e/admin")]
+    [InlineData("/apps/commerce/store/%2e%2e%2fadmin/users")]
+    [InlineData("/apps/commerce/store/%2e%2e")]
+    [InlineData("/apps/commerce/store/products/%2e%2e/%2e%2e/admin")]
+    [InlineData("/apps/commerce/store/..%5Cadmin")]
+    [InlineData("/apps/commerce/store/%2e%2e%5cadmin")]
+    [InlineData("/apps/commerce/store//admin")]
+    [InlineData("/apps/commerce/store//%2e%2e/%2e%2e/admin")]
+    [InlineData("/apps/commerce/store/%252e%252e/admin")]
+    public async Task TrickyPathsNeverForwardOutsideStore(string requestPath)
+    {
+        await using var storeA = await StartFakeStoreAsync("bakery-a");
+        using var recorder = new RecordingHandler(storeA.GetTestServer().CreateHandler());
+        using var invoker = new HttpMessageInvoker(recorder);
+        var session = CreateSession("bakery-a", ["bakery-a"]);
+        var source = new StubEntitlementSource
+        {
+            Stores = { ["bakery-a"] = new CommerceStore(new Uri("http://medusa-bakery-a"), "pk_bakery_a") },
+        };
+        var resolver = new StubDestinationResolver
+        {
+            Destinations = { ["http://medusa-bakery-a"] = new Uri("http://store-a.test") },
+        };
+
+        await using var host = await StartGatewayAsync(session, source, resolver, invoker);
+        using var client = host.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(requestPath, UriKind.Relative));
+        request.Headers.Add("X-CSRF", "1");
+        using var response = await client.SendAsync(request, Ct);
+
+        if (recorder.ForwardedUris.Count == 0)
+        {
+            // Either CommerceProxy rejected the path (400) or client-side URI normalization resolved it outside
+            // /apps/commerce/store (matching the gateway placeholder); in either case nothing reached the store.
+            Assert.Empty(recorder.ForwardedUris);
+            if (response.StatusCode == HttpStatusCode.OK)
+            {
+                using var placeholderJson = await JsonDocument.ParseAsync(
+                    await response.Content.ReadAsStreamAsync(Ct), cancellationToken: Ct);
+                Assert.Equal("placeholder", placeholderJson.RootElement.GetProperty("status").GetString());
+            }
+            else
+            {
+                Assert.True(
+                    response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.NotFound,
+                    $"Unexpected status {(int)response.StatusCode} for unforwarded request '{requestPath}'.");
+            }
+
+            return;
+        }
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(Ct), cancellationToken: Ct);
+        var receivedPath = json.RootElement.GetProperty("path").GetString();
+
+        foreach (var forwarded in recorder.ForwardedUris)
+        {
+            AssertUnderStore(forwarded.AbsolutePath, requestPath);
+            AssertUnderStore(Uri.UnescapeDataString(forwarded.AbsolutePath), requestPath);
+        }
+
+        Assert.NotNull(receivedPath);
+        AssertUnderStore(receivedPath, requestPath);
+    }
+
+    [Theory]
+    [InlineData("/apps/commerce/store/../admin")]
+    [InlineData("/apps/commerce/store/..%2Fadmin/users")]
+    [InlineData("/apps/commerce/store/%2e%2e/admin")]
+    [InlineData("/apps/commerce/store/..")]
+    [InlineData("/apps/commerce/store/products/../../admin")]
+    [InlineData("/apps/commerce/store/..\\admin")]
+    [InlineData("/apps/commerce/store/%2e%2e%5cadmin")]
+    [InlineData("/apps/commerce/store/%252e%252e/admin")]
+    public async Task RawTraversalPathsAreRejectedBeforeForwarding(string rawPath)
+    {
+        await using var storeA = await StartFakeStoreAsync("bakery-a");
+        using var recorder = new RecordingHandler(storeA.GetTestServer().CreateHandler());
+        using var invoker = new HttpMessageInvoker(recorder);
+        var session = CreateSession("bakery-a", ["bakery-a"]);
+        var source = new StubEntitlementSource
+        {
+            Stores = { ["bakery-a"] = new CommerceStore(new Uri("http://medusa-bakery-a"), "pk_bakery_a") },
+        };
+        var resolver = new StubDestinationResolver
+        {
+            Destinations = { ["http://medusa-bakery-a"] = new Uri("http://store-a.test") },
+        };
+
+        await using var host = await StartGatewayAsync(session, source, resolver, invoker);
+
+        // Bypass HttpClient URI normalization to simulate raw HTTP requests (such as curl --path-as-is).
+        var context = await host.Server.SendAsync(c =>
+        {
+            c.Request.Method = HttpMethods.Get;
+            c.Request.Path = new PathString(rawPath);
+            c.Request.Headers["X-CSRF"] = "1";
+        }, Ct);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
+        Assert.Empty(recorder.ForwardedUris);
+    }
+
+    [Fact]
+    public async Task DoubleSlashPathStillForwardsUnderStore()
+    {
+        await using var storeA = await StartFakeStoreAsync("bakery-a");
+        using var recorder = new RecordingHandler(storeA.GetTestServer().CreateHandler());
+        using var invoker = new HttpMessageInvoker(recorder);
+        var session = CreateSession("bakery-a", ["bakery-a"]);
+        var source = new StubEntitlementSource
+        {
+            Stores = { ["bakery-a"] = new CommerceStore(new Uri("http://medusa-bakery-a"), "pk_bakery_a") },
+        };
+        var resolver = new StubDestinationResolver
+        {
+            Destinations = { ["http://medusa-bakery-a"] = new Uri("http://store-a.test") },
+        };
+
+        await using var host = await StartGatewayAsync(session, source, resolver, invoker);
+        using var client = host.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/apps/commerce/store//admin");
+        request.Headers.Add("X-CSRF", "1");
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var forwarded = Assert.Single(recorder.ForwardedUris);
+        AssertUnderStore(forwarded.AbsolutePath, "/apps/commerce/store//admin");
+        Assert.Equal("/store//admin", forwarded.AbsolutePath);
+    }
+
+    private static void AssertUnderStore(string path, string originalRequest)
+    {
+        var isUnderStore = path.Equals("/store", StringComparison.Ordinal)
+            || path.StartsWith("/store/", StringComparison.Ordinal);
+        Assert.True(isUnderStore, $"Upstream path '{path}' for '{originalRequest}' escaped /store.");
+        Assert.DoesNotContain("/../", path, StringComparison.Ordinal);
+        Assert.False(path.EndsWith("/..", StringComparison.Ordinal), $"Upstream path '{path}' for '{originalRequest}' contains trailing '..'.");
+        Assert.DoesNotContain("\\", path, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("/apps/commerce/store", true)]
     [InlineData("/apps/commerce/store/products", true)]
     [InlineData("/apps/commerce/", false)]
@@ -384,6 +529,22 @@ public sealed class CommerceProxyTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             throw new HttpRequestException(message);
+    }
+
+    private sealed class RecordingHandler(HttpMessageHandler inner) : HttpMessageHandler
+    {
+        public List<Uri> ForwardedUris { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri is not null)
+            {
+                ForwardedUris.Add(request.RequestUri);
+            }
+
+            using var invoker = new HttpMessageInvoker(inner, disposeHandler: false);
+            return invoker.SendAsync(request, cancellationToken);
+        }
     }
 
     private sealed class HostRoutingHandler(IReadOnlyDictionary<string, HttpMessageHandler> routes) : HttpMessageHandler

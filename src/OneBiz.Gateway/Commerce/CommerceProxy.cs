@@ -113,6 +113,14 @@ internal static partial class CommerceProxy
             return;
         }
 
+        if (!TryBuildUpstreamPath(http.Request.Path, out var upstreamPath))
+        {
+            await TypedResults.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Invalid commerce store path").ExecuteAsync(http);
+            return;
+        }
+
         // Already loaded by ModuleEntitlementHandler for this request; RequestTenantEntitlements reuses it.
         var entitlements = await RequestTenantEntitlements.GetAsync(http, entitlementsSource, tenant, accessToken);
         if (entitlements.Tenant != tenant || entitlements.Commerce is not { } store)
@@ -134,12 +142,22 @@ internal static partial class CommerceProxy
             return;
         }
 
+        var destinationUri = RequestUtilities.MakeDestinationAddress(
+            destination.AbsoluteUri, upstreamPath, http.Request.QueryString);
+        if (!IsStorePath(destinationUri.AbsolutePath))
+        {
+            await TypedResults.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Invalid commerce store path").ExecuteAsync(http);
+            return;
+        }
+
         var error = await forwarder.SendAsync(
             http,
             destination.AbsoluteUri,
             forwarderClient.Invoker,
             ForwarderRequestConfig.Empty,
-            new CommerceStoreTransformer(store.PublishableKey));
+            new CommerceStoreTransformer(destinationUri, store.PublishableKey));
 
         if (error != ForwarderError.None)
         {
@@ -161,20 +179,68 @@ internal static partial class CommerceProxy
     [LoggerMessage(Level = LogLevel.Warning, Message = "Forwarding commerce store request for tenant {Tenant} failed: {Error}")]
     private static partial void LogForwardFailed(ILogger logger, string tenant, ForwarderError error);
 
-    private sealed class CommerceStoreTransformer(string publishableKey) : HttpTransformer
+    private static bool TryBuildUpstreamPath(PathString requestPath, out PathString upstreamPath)
+    {
+        upstreamPath = default;
+        if (!requestPath.StartsWithSegments(BffPaths.CommerceStore, out var remaining))
+        {
+            return false;
+        }
+
+        if (remaining.HasValue && HasUnsafePathSegment(remaining.Value))
+        {
+            return false;
+        }
+
+        upstreamPath = remaining.HasValue && remaining.Value != "/"
+            ? StorePrefix.Add(remaining)
+            : StorePrefix;
+        return true;
+    }
+
+    private static bool HasUnsafePathSegment(string path)
+    {
+        var current = path;
+        for (var i = 0; i < 4; i++)
+        {
+            if (current.Contains('\\', StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            foreach (var segment in current.Split('/'))
+            {
+                if (segment is "." or "..")
+                {
+                    return true;
+                }
+            }
+
+            var unescaped = Uri.UnescapeDataString(current);
+            if (string.Equals(unescaped, current, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            current = unescaped;
+        }
+
+        // Reject excessively nested percent-encoding so multi-encoded dot segments cannot slip through.
+        return true;
+    }
+
+    private static bool IsStorePath(string path) =>
+        path.Equals(StorePrefix.Value, StringComparison.Ordinal)
+        || path.StartsWith("/store/", StringComparison.Ordinal);
+
+    private sealed class CommerceStoreTransformer(Uri destinationUri, string publishableKey) : HttpTransformer
     {
         public override async ValueTask TransformRequestAsync(
             HttpContext httpContext, HttpRequestMessage proxyRequest, string destinationPrefix, CancellationToken cancellationToken)
         {
             await base.TransformRequestAsync(httpContext, proxyRequest, destinationPrefix, cancellationToken);
 
-            var upstreamPath = httpContext.Request.Path.StartsWithSegments(BffPaths.CommerceStore, out var remaining)
-                && remaining.HasValue && remaining.Value != "/"
-                ? StorePrefix.Add(remaining)
-                : StorePrefix;
-
-            proxyRequest.RequestUri = RequestUtilities.MakeDestinationAddress(
-                destinationPrefix, upstreamPath, httpContext.Request.QueryString);
+            proxyRequest.RequestUri = destinationUri;
 
             // Let SocketsHttpHandler set Host from the resolved store endpoint instead of forwarding the gateway's Host.
             proxyRequest.Headers.Host = null;
