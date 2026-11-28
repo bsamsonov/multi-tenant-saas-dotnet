@@ -14,11 +14,22 @@ public static class EventTypes
 {
     public const string SubscriptionChanged = "subscription.changed";
     public const string TenantCreated = "tenant.created";
+    public const string CommerceOrderPlaced = "commerce.order.placed";
+    public const string CommerceCustomerCreated = "commerce.customer.created";
+    public const string CommercePaymentCaptured = "commerce.payment.captured";
     public const string Exchange = "onebiz.events";
     public const string SubscriptionRoutingPattern = "subscription.*";
     public const string TenantRoutingPattern = "tenant.*";
+    public const string CommerceRoutingPattern = "commerce.#";
     public const string GatewayEntitlementsQueue = "gateway.entitlements";
     public const string ProvisioningTenantsQueue = "provisioning.tenants";
+    public const string PlatformCommerceQueue = "platform.commerce";
+
+    /// <summary>
+    /// Fixed UUID v5 namespace for deterministic commerce event IDs (<c>${tenantSlug}:${medusaEventName}:${entityId}</c>).
+    /// Shared with the Medusa publisher; end-to-end tests rely on this value.
+    /// </summary>
+    public static readonly Guid CommerceEventIdNamespace = new("5b0e7a3c-2f4d-4c1e-9a6b-8d3f1e2c4b70");
 }
 
 public sealed record SubscriptionChanged(
