@@ -148,6 +148,11 @@ database or tenant UUIDs.
   is added.
 - **Eventual consistency and rebuildable projections.** Medusa remains the source of truth; control-plane orders and
   customers are read-only projections that lag behind store writes and can be rebuilt by replaying events.
+- **Guest customers can outlive a failed cart workflow.** Medusa's cart workflow step `findOrCreateCustomerStep`
+  creates guest customers through the Customer module, which publishes `customer.customer.created` immediately. If the
+  cart workflow later fails, its compensation deletes the guest, but the control plane keeps the projected customer
+  because customer deletion events are not projected yet. Future work: project `customer.deleted` /
+  `customer.customer.deleted`, or reconcile against the Admin API.
 - **Self-service signup tenants emit no events yet.** Tenants created through signup
   ([ADR-006](0006-tenant-signup-across-keycloak-and-postgres.md)) still have no Medusa store
   ([ADR-007](0007-commerce-store-per-tenant.md)), so they produce no commerce events until dynamic store provisioning
