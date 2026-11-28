@@ -51,6 +51,9 @@ var mailpit = builder.AddMailPit("mailpit");
 // Commerce: one Medusa container and one database per tenant (silo model), all built from apps/medusa.
 // JWT, cookie and admin secrets are generated per store. The service name doubles as the store URL the platform records (http://medusa-<tenant>, resolved by
 // service discovery), so only the gateway and the migration service need references to the stores.
+// The admin SPA bakes the public API URL at build time. It is the gateway's https port from its "https" launch profile
+// (src/OneBiz.Gateway/Properties/launchSettings.json), which is also the origin the browser uses.
+const string MedusaBackendUrl = "https://localhost:7008/apps/commerce";
 (string Tenant, string Name)[] storeTenants = [("bakery-a", "Bakery A"), ("bakery-b", "Bakery B")];
 var stores = storeTenants.Select(t =>
 {
@@ -60,6 +63,8 @@ var stores = storeTenants.Select(t =>
     var jwtSecret = Secret($"{service}-jwt-secret");
     var cookieSecret = Secret($"{service}-cookie-secret");
     var adminPassword = Secret($"{service}-admin-password");
+    // Shared only by this store and the gateway: lets the gateway mint admin tokens for this tenant's store.
+    var ssoSecret = Secret($"{service}-sso-secret");
     var adminEmail = $"admin@{t.Tenant}.onebiz.test";
     var store = builder.AddDockerfile(service, "../../apps/medusa")
         .WithHttpEndpoint(targetPort: 9000, name: "http")
@@ -72,9 +77,11 @@ var stores = storeTenants.Select(t =>
         .WithEnvironment("RABBITMQ_URL", rabbitmq.Resource.UriExpression)
         .WithEnvironment("MEDUSA_ADMIN_EMAIL", adminEmail)
         .WithEnvironment("MEDUSA_ADMIN_PASSWORD", adminPassword)
+        .WithEnvironment("ONEBIZ_SSO_SECRET", ssoSecret)
+        .WithBuildArg("MEDUSA_BACKEND_URL", MedusaBackendUrl)
         .WaitFor(database)
         .WaitFor(rabbitmq);
-    return (t.Tenant, Service: service, Store: store, AdminEmail: adminEmail, AdminPassword: adminPassword);
+    return (t.Tenant, Service: service, Store: store, AdminEmail: adminEmail, AdminPassword: adminPassword, SsoSecret: ssoSecret);
 }).ToArray();
 
 // Services
@@ -115,7 +122,8 @@ var gateway = builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gate
     .WithEnvironment("Oidc__ClientSecret", gatewayClientSecret);
 foreach (var s in stores)
 {
-    gateway.WithReference(s.Store.GetEndpoint("http"));
+    gateway.WithReference(s.Store.GetEndpoint("http"))
+        .WithEnvironment($"Commerce__Sso__Stores__{s.Tenant}__Secret", s.SsoSecret);
 }
 
 // Placeholders in the realm JSON (${ONEBIZ_...}) are resolved by Keycloak at import time.
