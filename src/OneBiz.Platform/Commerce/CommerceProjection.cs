@@ -18,8 +18,8 @@ public interface ICommerceProjection
 
 /// <summary>
 /// Consumes commerce events from Medusa stores under the least-privilege <c>onebiz_app</c> role.
-/// Deduplicates through <c>inbox_events</c> in the same database transaction as the read-model write
-/// so redeliveries never re-apply an event and failures roll back the inbox entry cleanly.
+/// Commits the <c>inbox_events</c> entry with the read-model or pending capture write.
+/// Captures received before their order are stored until the order is projected.
 /// </summary>
 internal sealed partial class CommerceProjection(
     PlatformDbContext db,
@@ -31,12 +31,13 @@ internal sealed partial class CommerceProjection(
         ApplyAsync(message, async (tenantId, now, ct) =>
         {
             var payload = message.Payload;
+            await LockOrderAsync(tenantId, payload.OrderId, ct);
             var order = await db.CommerceOrders
                 .SingleOrDefaultAsync(o => o.TenantId == tenantId && o.OrderId == payload.OrderId, ct);
 
             if (order is null)
             {
-                db.CommerceOrders.Add(new CommerceOrder
+                order = new CommerceOrder
                 {
                     TenantId = tenantId,
                     OrderId = payload.OrderId,
@@ -48,7 +49,8 @@ internal sealed partial class CommerceProjection(
                     PaymentStatus = CommercePaymentStatus.Awaiting,
                     PlacedAt = message.OccurredAt,
                     UpdatedAt = now,
-                });
+                };
+                db.CommerceOrders.Add(order);
             }
             else
             {
@@ -64,6 +66,16 @@ internal sealed partial class CommerceProjection(
                     order.PaymentStatus = CommercePaymentStatus.Awaiting;
                 }
             }
+
+            var pendingCaptures = await db.CommercePendingCaptures
+                .Where(c => c.TenantId == tenantId && c.OrderId == payload.OrderId)
+                .ToListAsync(ct);
+            foreach (var capture in pendingCaptures)
+            {
+                ApplyCapture(order, capture.Amount, capture.CapturedAt, now);
+            }
+
+            db.CommercePendingCaptures.RemoveRange(pendingCaptures);
         }, cancellationToken);
 
     public Task HandleAsync(CommerceCustomerCreated message, CancellationToken cancellationToken) =>
@@ -97,20 +109,48 @@ internal sealed partial class CommerceProjection(
         ApplyAsync(message, async (tenantId, now, ct) =>
         {
             var payload = message.Payload;
+            await LockOrderAsync(tenantId, payload.OrderId, ct);
             var order = await db.CommerceOrders
                 .SingleOrDefaultAsync(o => o.TenantId == tenantId && o.OrderId == payload.OrderId, ct);
 
             if (order is null)
             {
-                LogOrderNotProjected(logger, payload.OrderId, message.TenantSlug, message.Type, message.EventId);
-                throw new OrderNotProjectedException(payload.OrderId, message.TenantSlug);
+                db.CommercePendingCaptures.Add(new CommercePendingCapture
+                {
+                    TenantId = tenantId,
+                    OrderId = payload.OrderId,
+                    PaymentId = payload.PaymentId,
+                    Amount = payload.Amount,
+                    CurrencyCode = payload.CurrencyCode,
+                    CapturedAt = payload.CapturedAt,
+                    ReceivedAt = now,
+                });
+                LogPendingCapture(logger, payload.PaymentId, payload.OrderId, message.TenantSlug, message.EventId);
+                return;
             }
 
-            order.PaymentStatus = CommercePaymentStatus.Captured;
-            order.CapturedAmount = payload.Amount;
-            order.CapturedAt = payload.CapturedAt;
-            order.UpdatedAt = now;
+            ApplyCapture(order, payload.Amount, payload.CapturedAt, now);
         }, cancellationToken);
+
+    private Task<int> LockOrderAsync(Guid tenantId, string orderId, CancellationToken cancellationToken)
+    {
+        // Serialize the order and capture handlers even when the order row does not exist yet.
+        var orderKey = $"{tenantId}:{orderId}";
+        return db.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({orderKey}, 0))", cancellationToken);
+    }
+
+    private static void ApplyCapture(CommerceOrder order, decimal amount, DateTimeOffset capturedAt, DateTimeOffset now)
+    {
+        order.PaymentStatus = CommercePaymentStatus.Captured;
+        order.CapturedAmount = order.CapturedAmount.GetValueOrDefault() + amount;
+        if (order.CapturedAt is null || capturedAt > order.CapturedAt)
+        {
+            order.CapturedAt = capturedAt;
+        }
+
+        order.UpdatedAt = now;
+    }
 
     private async Task ApplyAsync(
         ICommerceEvent message,
@@ -173,8 +213,8 @@ internal sealed partial class CommerceProjection(
         Message = "Rejected commerce event {EventType} ({EventId}) for unknown tenant {TenantSlug}")]
     private static partial void LogUnknownTenant(ILogger logger, string eventType, Guid eventId, string tenantSlug);
 
-    [LoggerMessage(Level = LogLevel.Warning,
-        Message = "Order {OrderId} is not yet projected for tenant {TenantSlug} while handling {EventType} ({EventId})")]
-    private static partial void LogOrderNotProjected(
-        ILogger logger, string orderId, string tenantSlug, string eventType, Guid eventId);
+    [LoggerMessage(Level = LogLevel.Information,
+        Message = "Deferring capture for payment {PaymentId} ({EventId}) until order {OrderId} is projected for tenant {TenantSlug}")]
+    private static partial void LogPendingCapture(
+        ILogger logger, string paymentId, string orderId, string tenantSlug, Guid eventId);
 }

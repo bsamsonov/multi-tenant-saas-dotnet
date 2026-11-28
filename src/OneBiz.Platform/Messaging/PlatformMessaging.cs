@@ -65,8 +65,7 @@ internal static class PlatformMessaging
             options.ListenToRabbitQueue(EventTypes.PlatformCommerceQueue).ProcessInline();
 
             options.OnException<UnknownTenantException>().MoveToErrorQueue();
-            options.OnException<OrderNotProjectedException>()
-                .Or<NpgsqlException>()
+            options.OnException<NpgsqlException>()
                 .Or<DbUpdateException>()
                 .Or<TimeoutException>()
                 .RetryWithCooldown(

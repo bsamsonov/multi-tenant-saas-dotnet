@@ -135,24 +135,71 @@ public sealed class CommerceEventTests(PlatformApiFactory factory) : IClassFixtu
     }
 
     [Fact]
-    public async Task PaymentCapturedBeforeOrderThrowsAndRollsBackInboxRow()
+    public async Task PaymentCapturedBeforeOrderWaitsAndIsAppliedWhenOrderIsPlaced()
     {
-        var eventId = Guid.CreateVersion7();
-        var missingOrderId = $"order_missing_{Guid.NewGuid():N}";
+        var orderId = $"order_{Guid.NewGuid():N}";
+        var paymentId = $"pay_{Guid.NewGuid():N}";
         var capturedAt = new DateTimeOffset(2026, 11, 28, 15, 15, 0, TimeSpan.Zero);
+        var capture = new CommercePaymentCaptured(Guid.CreateVersion7(), "bakery-a", capturedAt,
+            new CommercePaymentCapturedPayload(paymentId, orderId, 12.5m, "eur", capturedAt));
 
-        var error = await Assert.ThrowsAsync<OrderNotProjectedException>(() => HandleAsync(new CommercePaymentCaptured(
-            eventId,
-            "bakery-a",
-            capturedAt,
-            new CommercePaymentCapturedPayload($"pay_{Guid.NewGuid():N}", missingOrderId, 12.5m, "eur", capturedAt))));
+        await HandleAsync(capture);
 
-        Assert.Equal(missingOrderId, error.OrderId);
-        Assert.Equal("bakery-a", error.TenantSlug);
+        await using (var scopeA = await CreateAppScopeForTenantAsync("bakery-a"))
+        {
+            var dbA = scopeA.ServiceProvider.GetRequiredService<PlatformDbContext>();
+            var pending = await dbA.CommercePendingCaptures.SingleAsync(c => c.PaymentId == paymentId, Ct);
+            Assert.Equal(orderId, pending.OrderId);
+            Assert.Equal(12.5m, pending.Amount);
+            Assert.Equal("eur", pending.CurrencyCode);
+            Assert.Equal(capturedAt, pending.CapturedAt);
+            Assert.Equal(PlatformApiFactory.Now, pending.ReceivedAt);
+            Assert.True(await dbA.InboxEvents.AnyAsync(e => e.EventId == capture.EventId, Ct));
+            Assert.False(await dbA.CommerceOrders.AnyAsync(o => o.OrderId == orderId, Ct));
+        }
+
+        await using (var scopeB = await CreateAppScopeForTenantAsync("bakery-b"))
+        {
+            var dbB = scopeB.ServiceProvider.GetRequiredService<PlatformDbContext>();
+            Assert.False(await dbB.CommercePendingCaptures.IgnoreQueryFilters().AnyAsync(c => c.PaymentId == paymentId, Ct));
+        }
+
+        var earlierCaptureAt = capturedAt.AddMinutes(-1);
+        await HandleAsync(new CommercePaymentCaptured(Guid.CreateVersion7(), "bakery-a", earlierCaptureAt,
+            new CommercePaymentCapturedPayload($"pay_{Guid.NewGuid():N}", orderId, 6.25m, "eur", earlierCaptureAt)));
+        await HandleAsync(new CommerceOrderPlaced(Guid.CreateVersion7(), "bakery-a", capturedAt.AddMinutes(-5),
+            new CommerceOrderPlacedPayload(orderId, 10, null, "eur", 18.75m, null)));
 
         await using var owner = factory.CreateOwnerContext();
-        Assert.False(await owner.InboxEvents.IgnoreQueryFilters().AnyAsync(e => e.EventId == eventId, Ct));
-        Assert.False(await owner.CommerceOrders.IgnoreQueryFilters().AnyAsync(o => o.OrderId == missingOrderId, Ct));
+        var order = await owner.CommerceOrders.IgnoreQueryFilters().SingleAsync(o => o.OrderId == orderId, Ct);
+        Assert.Equal(CommercePaymentStatus.Captured, order.PaymentStatus);
+        Assert.Equal(18.75m, order.CapturedAmount);
+        Assert.Equal(capturedAt, order.CapturedAt);
+        Assert.False(await owner.CommercePendingCaptures.IgnoreQueryFilters().AnyAsync(c => c.OrderId == orderId, Ct));
+    }
+
+    [Fact]
+    public async Task DuplicatePaymentCaptureIsIgnoredBeforeAndAfterOrderIsPlaced()
+    {
+        var orderId = $"order_{Guid.NewGuid():N}";
+        var capturedAt = new DateTimeOffset(2026, 11, 28, 15, 15, 0, TimeSpan.Zero);
+        var capture = new CommercePaymentCaptured(Guid.CreateVersion7(), "bakery-a", capturedAt,
+            new CommercePaymentCapturedPayload($"pay_{Guid.NewGuid():N}", orderId, 12.5m, "eur", capturedAt));
+        var duplicate = capture with { Payload = capture.Payload with { Amount = 999.99m } };
+
+        await HandleAsync(capture);
+        await HandleAsync(duplicate);
+        await HandleAsync(new CommerceOrderPlaced(Guid.CreateVersion7(), "bakery-a", capturedAt.AddMinutes(-5),
+            new CommerceOrderPlacedPayload(orderId, 10, null, "eur", 12.5m, null)));
+        await HandleAsync(duplicate);
+
+        await using var owner = factory.CreateOwnerContext();
+        Assert.Equal(1, await owner.InboxEvents.IgnoreQueryFilters().CountAsync(e => e.EventId == capture.EventId, Ct));
+        var order = await owner.CommerceOrders.IgnoreQueryFilters().SingleAsync(o => o.OrderId == orderId, Ct);
+        Assert.Equal(CommercePaymentStatus.Captured, order.PaymentStatus);
+        Assert.Equal(12.5m, order.CapturedAmount);
+        Assert.Equal(capturedAt, order.CapturedAt);
+        Assert.False(await owner.CommercePendingCaptures.IgnoreQueryFilters().AnyAsync(c => c.OrderId == orderId, Ct));
     }
 
     [Fact]

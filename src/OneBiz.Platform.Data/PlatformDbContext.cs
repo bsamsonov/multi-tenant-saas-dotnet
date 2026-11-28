@@ -23,6 +23,8 @@ public sealed class PlatformDbContext(DbContextOptions<PlatformDbContext> option
 
     public DbSet<CommerceCustomer> CommerceCustomers => Set<CommerceCustomer>();
 
+    public DbSet<CommercePendingCapture> CommercePendingCaptures => Set<CommercePendingCapture>();
+
     // Read by the query filters below. EF evaluates it per query, for this context instance.
     private Guid? CurrentTenantId => currentTenant?.TenantId;
 
@@ -40,5 +42,6 @@ public sealed class PlatformDbContext(DbContextOptions<PlatformDbContext> option
         modelBuilder.Entity<InboxEvent>().HasQueryFilter(e => e.TenantId == CurrentTenantId);
         modelBuilder.Entity<CommerceOrder>().HasQueryFilter(o => o.TenantId == CurrentTenantId);
         modelBuilder.Entity<CommerceCustomer>().HasQueryFilter(c => c.TenantId == CurrentTenantId);
+        modelBuilder.Entity<CommercePendingCapture>().HasQueryFilter(c => c.TenantId == CurrentTenantId);
     }
 }

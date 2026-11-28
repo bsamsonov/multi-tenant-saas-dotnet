@@ -53,7 +53,7 @@ public sealed record CommerceCustomerCreatedPayload(
     [property: JsonPropertyName("email")] string? Email,
     [property: JsonPropertyName("has_account")] bool HasAccount);
 
-/// <summary>Emitted when a payment is captured for an order in a tenant's Medusa store.</summary>
+/// <summary>Emitted when a payment is fully captured for an order in a tenant's Medusa store.</summary>
 public sealed record CommercePaymentCaptured(
     [property: JsonPropertyName("event_id")] Guid EventId,
     [property: JsonPropertyName("tenant_slug")] string TenantSlug,

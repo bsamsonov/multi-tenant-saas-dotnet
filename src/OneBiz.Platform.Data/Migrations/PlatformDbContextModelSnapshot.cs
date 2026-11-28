@@ -127,6 +127,51 @@ namespace OneBiz.Platform.Data.Migrations
                     b.ToTable("commerce_orders", (string)null);
                 });
 
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.CommercePendingCapture", b =>
+                {
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<string>("PaymentId")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("payment_id");
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)")
+                        .HasColumnName("amount");
+
+                    b.Property<DateTimeOffset>("CapturedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("captured_at");
+
+                    b.Property<string>("CurrencyCode")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("currency_code");
+
+                    b.Property<string>("OrderId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("order_id");
+
+                    b.Property<DateTimeOffset>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("received_at");
+
+                    b.HasKey("TenantId", "PaymentId")
+                        .HasName("pk_commerce_pending_captures");
+
+                    b.HasIndex("TenantId", "OrderId")
+                        .HasDatabaseName("ix_commerce_pending_captures_tenant_id_order_id");
+
+                    b.ToTable("commerce_pending_captures", (string)null);
+                });
+
             modelBuilder.Entity("OneBiz.Platform.Data.Entities.CommerceStore", b =>
                 {
                     b.Property<Guid>("TenantId")
@@ -475,6 +520,18 @@ namespace OneBiz.Platform.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("fk_commerce_orders_tenants_tenant_id");
+
+                    b.Navigation("Tenant");
+                });
+
+            modelBuilder.Entity("OneBiz.Platform.Data.Entities.CommercePendingCapture", b =>
+                {
+                    b.HasOne("OneBiz.Platform.Data.Entities.Tenant", "Tenant")
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_commerce_pending_captures_tenants_tenant_id");
 
                     b.Navigation("Tenant");
                 });
