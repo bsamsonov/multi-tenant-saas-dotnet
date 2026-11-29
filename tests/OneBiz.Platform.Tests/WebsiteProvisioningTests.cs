@@ -505,11 +505,12 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
         var holderClient = await holder.AcquireSitesClientAsync(Ct);
         await using var waiter = await reconciliationLock.AcquireAsync(Guid.NewGuid(), Ct);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        cancel.CancelAfter(TimeSpan.FromMilliseconds(300));
 
         // The waiter blocks behind the holder's session; cancelling must end the wait, not hang until the holder lets go.
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => waiter.AcquireSitesClientAsync(cancel.Token).WaitAsync(TimeSpan.FromSeconds(15), Ct));
+        var wait = waiter.AcquireSitesClientAsync(cancel.Token);
+        await WaitUntilAdvisoryLockRequestIsBlockedAsync(dataSource);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait.WaitAsync(TimeSpan.FromSeconds(15), Ct));
 
         // The holder still owns the lock; the cancelled waiter must not have released or taken it.
         Assert.False(await TryLockSitesClientFromAnotherSessionAsync(dataSource));
@@ -780,6 +781,20 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
         {
             Delays.Enqueue(dueTime);
             return base.CreateTimer(callback, state, TimeSpan.FromMilliseconds(1), period);
+        }
+    }
+
+    // Cancelling earlier could race the lock request to PostgreSQL and pass without exercising a blocked wait.
+    private static async Task WaitUntilAdvisoryLockRequestIsBlockedAsync(NpgsqlDataSource dataSource)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(Ct);
+        await using var command = new NpgsqlCommand(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted", connection);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while ((long)(await command.ExecuteScalarAsync(Ct))! == 0)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The waiter never blocked on the advisory lock.");
+            await Task.Delay(25, Ct);
         }
     }
 
