@@ -13,5 +13,6 @@
     <Project Path="tests/OneBiz.Gateway.Tests/OneBiz.Gateway.Tests.csproj" />
     <Project Path="tests/OneBiz.IsolationTests/OneBiz.IsolationTests.csproj" />
     <Project Path="tests/OneBiz.Platform.Tests/OneBiz.Platform.Tests.csproj" />
+    <Project Path="tests/OneBiz.Website.Tests/OneBiz.Website.Tests.csproj" />
   </Folder>
 </Solution>
