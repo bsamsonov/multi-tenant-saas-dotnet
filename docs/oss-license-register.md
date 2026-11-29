@@ -26,7 +26,7 @@ is not open source; **high** = an obligation or fee we cannot meet as built.
 | Mailpit | `docker.io/axllent/mailpit` | MIT | dev only | separate container | low: not part of production | [LICENSE](https://github.com/axllent/mailpit/blob/develop/LICENSE) |
 | Node.js (base of the Medusa image) | `node:22.22-bookworm-slim` | MIT (Node.js) + Debian packages | base image of our own image | inside the Medusa container | low: OS packages (some GPL) are unmodified; duties apply only if the image is handed to third parties | [LICENSE](https://github.com/nodejs/node/blob/main/LICENSE) |
 | .NET / ASP.NET Core runtime | 10 | MIT | as is | in process | low | [runtime](https://github.com/dotnet/runtime/blob/main/LICENSE.TXT), [aspnetcore](https://github.com/dotnet/aspnetcore/blob/main/LICENSE.txt) |
-| .NET Aspire (AppHost, hosting packages) | 17.0.0 | MIT | dev orchestration | AppHost process, dev only | low | [LICENSE.TXT](https://github.com/dotnet/aspire/blob/main/LICENSE.TXT) |
+| .NET Aspire (AppHost, hosting packages) | 17.0.0 (`Aspire.Hosting.Keycloak` 17.0.0-preview.1.26567.5) | MIT | dev orchestration | AppHost process, dev only | low | [LICENSE.TXT](https://github.com/dotnet/aspire/blob/main/LICENSE.TXT) |
 | CommunityToolkit.Aspire.Hosting.MailPit | 17.0.0 | MIT | dev orchestration | AppHost, dev only | low | [LICENSE](https://github.com/CommunityToolkit/Aspire/blob/main/LICENSE) |
 
 ## Libraries
@@ -47,9 +47,10 @@ is not open source; **high** = an obligation or fee we cannot meet as built.
 | xunit.v3 | 4.0.3 | Apache-2.0 (one file MIT) | tests only | test process | low: not shipped | [LICENSE](https://github.com/xunit/xunit/blob/main/LICENSE) |
 | amqplib | 2.4.2 | MIT | RabbitMQ client in our Medusa plugin | inside the Medusa image | low | [LICENSE](https://github.com/amqp-node/amqplib/blob/main/LICENSE) |
 | React, React DOM | 19.3.1 | MIT | shell UI, shipped to the browser | browser bundle | low: keep notice in the bundle | [LICENSE](https://github.com/facebook/react/blob/main/LICENSE) |
-| Vite, `@vitejs/plugin-react` | 8.4.0, 6.3.0 | MIT | build only | build time | low: not shipped (only its output) | [vite](https://github.com/vitejs/vite/blob/main/LICENSE), [plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/LICENSE) |
+| Medusa admin dashboard bundle (`@medusajs/dashboard` via `medusa build`, React, UI dependencies) | 2.23.1 | MIT (dependencies per the CI license report) | built into the Medusa image, served to tenant admins at `/apps/commerce/app` | browser bundle | low: keep notices for the bundle | [LICENSE@v2.23.1](https://github.com/medusajs/medusa/blob/v2.23.1/LICENSE) |
+| Vite, `@vitejs/plugin-react` | 8.4.0, 6.3.0 (shell); `^8.3.8` (Medusa image build) | MIT | build only | build time | low: not shipped (only its output) | [vite](https://github.com/vitejs/vite/blob/main/LICENSE), [plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/LICENSE) |
 | Vitest | 5.1.2 | MIT | tests only | test process | low | [LICENSE](https://github.com/vitest-dev/vitest/blob/main/LICENSE) |
-| TypeScript (native compiler, 7.x line) | 7.0.2 | Apache-2.0 | build only | build time | low | [typescript-go LICENSE](https://github.com/microsoft/typescript-go/blob/main/LICENSE), [TypeScript LICENSE.txt](https://github.com/microsoft/TypeScript/blob/main/LICENSE.txt) |
+| TypeScript (native compiler, 7.x line; Medusa builds with 5.x) | 7.0.2 (shell); `^5.6.2` (Medusa image) | Apache-2.0 | build only | build time | low | [typescript-go LICENSE](https://github.com/microsoft/typescript-go/blob/main/LICENSE), [TypeScript LICENSE.txt](https://github.com/microsoft/TypeScript/blob/main/LICENSE.txt) |
 | jsdom | 31.0.1 | MIT (+ W3C, Unicode-3.0 for bundled parts) | tests only | test process | low | [LICENSE.txt](https://github.com/jsdom/jsdom/blob/main/LICENSE.txt) |
 | Testing Library (`dom`, `react`, `jest-dom`, `user-event`) | 10.4.2, 16.3.3, 8.0.0, 14.6.13 | MIT | tests only | test process | low | [react](https://github.com/testing-library/react-testing-library/blob/main/LICENSE), [dom](https://github.com/testing-library/dom-testing-library/blob/main/LICENSE), [jest-dom](https://github.com/testing-library/jest-dom/blob/main/LICENSE), [user-event](https://github.com/testing-library/user-event/blob/main/LICENSE) |
 
@@ -84,7 +85,8 @@ is not open source; **high** = an obligation or fee we cannot meet as built.
    ours references `SixLabors.*` directly and our code does not call it. If a closed-source product with revenue of
    1M USD or more ever adds a direct reference, a commercial license is due.
 4. **Attribution / NOTICE duty.** MIT, BSD-3-Clause, PostgreSQL and Apache-2.0 all require keeping the copyright and
-   license text with copies we distribute. For a hosted service that means: the browser bundle (React) and anything we
+   license text with copies we distribute. For a hosted service that means: both browser bundles (the shell with React, and the Medusa admin dashboard that
+   `medusa build` compiles from Medusa's admin packages, React and their UI dependencies) and anything we
    hand out (images, packages) carry the notices, and the product offers a "third-party notices" page generated from the
    CI license report. Apache-2.0 components need their NOTICE files reproduced if they have one. BSD-3-Clause (Orchard
    Core) forbids using the contributors' names to endorse our product.
@@ -94,8 +96,9 @@ is not open source; **high** = an obligation or fee we cannot meet as built.
 6. **Dev-only tools are not shipped.** Mailpit, Aspire AppHost and CommunityToolkit hosting, pgAdmin, Testcontainers,
    xunit, Vite, Vitest, TypeScript, jsdom and Testing Library never run in production or ship in an artifact (except
    build output). Their licenses are permissive anyway.
-7. **No AGPL / SSPL / BSL item is triggered by network use.** The only such item is Redis (finding 1); no other
-   component in the tables is AGPL, SSPL, BSL or source-available. Keep it that way: CI should fail the license report on
+7. **No AGPL / SSPL / BSL item is triggered by network use.** The non-OSI or conditional items are Redis (finding 1,
+   RSALv2 / SSPL / AGPL), the Medusa Enterprise packages (finding 2, proprietary) and ImageSharp (finding 3, Split
+   License); no other component in the tables is AGPL, SSPL, BSL or source-available. Keep it that way: CI should fail the license report on
    new AGPL, SSPL, BUSL, Commons Clause or unknown licenses unless an entry here allows them.
 
 ## Not used / rejected
