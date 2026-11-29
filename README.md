@@ -251,12 +251,14 @@ Authorization Code + PKCE (`S256`) with wildcard redirect URIs on the sites orig
 accepted trade-off because Keycloak only permits trailing wildcards and the sites origin serves tenant websites
 exclusively). On callback, the module inspects the back-channel access token and ID token and admits only users who belong
 to the Keycloak organization whose alias matches the site slug (ordinal comparison), hold the `tenant-admin` realm role,
-and have a verified e-mail; failing this access rule returns `403` and creates no Orchard user, whereas other remote
-sign-in failures (such as a missing/invalid correlation cookie or a cancelled Keycloak login) return `400` with a retry
-link back to `/{slug}/admin`. Allowed users are created just in time with the `Administrator` role on that site only, and
-the site tenant's admin cookie is non-persistent and non-sliding with a 30-minute default lifetime
-(`OneBiz:SiteSso:SessionLifetime`, validated `> 0`) so expired sessions return through Keycloak and re-evaluate the access
-rule at each sign-in. Local password sign-in is blocked in code on site tenants regardless of Orchard's
+and have a verified e-mail; failing this access rule returns `403` and creates no Orchard user, whereas protocol and remote
+sign-in failures (such as a missing/unreadable access token, missing/invalid correlation cookie, or cancelled Keycloak login)
+return `400` with a retry link back to `/{slug}/admin`. Allowed users are created just in time with the `Administrator` role
+on that site only. Each site admin cookie is non-persistent and non-sliding and records the Keycloak sign-in timestamp
+(`onebiz_sso_at`) with an absolute deadline (`OneBiz:SiteSso:SessionLifetime`, default 30 minutes, validated `> 0`) enforced
+on every validation: unstamped or expired cookies are rejected and signed out, and local cookie re-issues preserve the
+original timestamp and deadline so expired sessions always return through Keycloak and re-evaluate the access rule. Local
+password sign-in is blocked in code on site tenants regardless of Orchard's
 `DisableLocalLogin` site setting (which remains enabled as a UI hint; the random-password `site-admin` account created at
 setup cannot sign in while SSO is enabled).
 The OIDC correlation and nonce cookies are renamed to `onebiz-site-corr.` and `onebiz-site-nonce.` (`Secure`, `HttpOnly`,
