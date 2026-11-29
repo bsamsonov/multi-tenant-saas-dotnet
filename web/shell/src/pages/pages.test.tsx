@@ -150,6 +150,29 @@ describe('Customers page', () => {
     expect(within(main()).getByRole('button', { name: 'Next' })).toBeDisabled()
   })
 
+  it('keeps the DOM node of a customer that moves to another row after a segment change', async () => {
+    const u = userEvent.setup()
+    const vip = deferred()
+    route({
+      [CUSTOMERS]: () => ok(customerList([customerItem(1), customerItem(2)], { total: 2 })),
+      [customersUrl('vip', 0)]: () => vip.promise,
+    })
+    at('/crm')
+    renderApp()
+    await screen.findByRole('table', { name: 'Customers' })
+    await u.click(within(main()).getByRole('button', { name: 'VIP' }))
+    const link = screen.getByRole('link', { name: 'customer2@example.test' })
+    act(() => link.focus())
+    expect(link).toHaveFocus()
+
+    await act(async () => vip.resolve(ok(customerList([customerItem(2, { segment: 'vip' })], { total: 1 }))))
+
+    const rows = within(await screen.findByRole('table', { name: 'Customers' })).getAllByRole('row')
+    expect(rows).toHaveLength(2)
+    expect(within(rows[1]!).getByRole('link', { name: 'customer2@example.test' })).toBe(link)
+    expect(link).toHaveFocus()
+  })
+
   it('pages with Previous and Next and disables them at the ends', async () => {
     const u = userEvent.setup()
     const page = (n: number, count: number) => Array.from({ length: count }, (_, i) => customerItem(n * 100 + i))
@@ -1158,6 +1181,44 @@ describe('concurrency 5b: an explicit retry after a stale denial', () => {
     await settle()
     expect(calls(SUMMARY)).toHaveLength(2)
     expect(screen.getByRole('button', { name: 'Upgrade to Pro' })).toBeInTheDocument()
+  })
+})
+
+describe('concurrency 5c: a denial on a plan that lists the module can be retried', () => {
+  it('shows "Try again" for a denial without upgradeTo, loads the page once and locks it again on a new 403', async () => {
+    const u = userEvent.setup()
+    let denied = true
+    route({ [SUMMARY]: () => (denied ? moduleNotInPlan('reports', null) : ok(summary())) }, 'pro')
+    at('/reports')
+    renderApp()
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    await waitFor(() => expect(calls('GET /api/platform/tenant')).toHaveLength(2))
+    await settle()
+    expect(calls(SUMMARY)).toHaveLength(1)
+
+    // A second 403: locked again, one more request and no loop.
+    await u.click(retry)
+    await settle()
+    await settle()
+    expect(calls(SUMMARY)).toHaveLength(2)
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeInTheDocument()
+
+    denied = false
+    await u.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(await screen.findByRole('table', { name: 'Summary by currency' })).toBeInTheDocument()
+    await settle()
+    expect(calls(SUMMARY)).toHaveLength(3)
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+  })
+
+  it('does not offer "Try again" when the plan lacks the module', async () => {
+    route({}, 'free')
+    at('/reports')
+    renderApp()
+
+    expect(await screen.findByRole('button', { name: 'Upgrade to Pro' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
   })
 })
 

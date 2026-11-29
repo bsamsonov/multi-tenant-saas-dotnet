@@ -34,7 +34,7 @@ function OpenModule({ module, customerId }: { module: ModuleInfo; customerId: st
 
 /** The page of a module: the module's own page when the plan has it, the upgrade prompt when not. */
 export function ModulePage({ module, customerId }: { module: ModuleInfo; customerId?: string }) {
-  const { state, accessOf, changePlan, planChangePending } = useTenant()
+  const { state, accessOf, changePlan, planChangePending, retryModule } = useTenant()
   const [message, setMessage] = useState<string | null>(null)
   const access = accessOf(module)
 
@@ -67,6 +67,9 @@ export function ModulePage({ module, customerId }: { module: ModuleInfo; custome
 
   const currentPlan = state.status === 'ready' ? state.tenant.plan : null
   const { upgradeTo } = access
+  // The plan lists the module, so only a refused request locks it: the user may ask the page to load once more.
+  const { entitlement } = module
+  const lockedByDenial = entitlement !== null && (currentPlan?.modules.includes(entitlement) ?? false)
 
   return (
     <section>
@@ -83,6 +86,11 @@ export function ModulePage({ module, customerId }: { module: ModuleInfo; custome
             Upgrade to {upgradeTo.name}
           </button>
         </>
+      )}
+      {lockedByDenial && (
+        <button type="button" onClick={() => retryModule(entitlement)}>
+          Try again
+        </button>
       )}
       {message && <p role="alert">{message}</p>}
     </section>

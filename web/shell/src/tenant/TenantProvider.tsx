@@ -51,6 +51,8 @@ export interface TenantContextValue {
   readonly planChangePending: boolean
   /** A 403 module-not-in-plan from an API: the module is locked at once (the server's upgradeTo wins). */
   applyDenial(error: ModuleNotInPlanError): void
+  /** Drops the denial of one module so its page loads once more; a new 403 locks it again (no automatic retry). */
+  retryModule(entitlement: string): void
   /** Changes the plan; refuses to start while another change is pending. A 200 replaces the tenant. */
   changePlan(planCode: string): Promise<ChangePlanResult>
   /** Access of the module for the current tenant; `open` until the tenant data is ready. */
@@ -182,6 +184,18 @@ export function TenantProvider({ children }: { children: ReactNode }) {
     [refresh],
   )
 
+  const retryModule = useCallback((entitlement: string) => {
+    setState((prev) => {
+      if (prev.status !== 'ready' || !Object.hasOwn(prev.denied, entitlement)) {
+        return prev
+      }
+
+      const denied = { ...prev.denied }
+      delete denied[entitlement]
+      return { ...prev, denied }
+    })
+  }, [])
+
   const [planChangePending, setPlanChangePending] = useState(false)
   const planChangeRunning = useRef(false)
 
@@ -258,8 +272,8 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo(
-    () => ({ state, refresh, planChangePending, applyDenial, changePlan, accessOf }),
-    [state, refresh, planChangePending, applyDenial, changePlan, accessOf],
+    () => ({ state, refresh, planChangePending, applyDenial, retryModule, changePlan, accessOf }),
+    [state, refresh, planChangePending, applyDenial, retryModule, changePlan, accessOf],
   )
 
   return <TenantContext value={value}>{children}</TenantContext>

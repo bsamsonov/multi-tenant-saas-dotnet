@@ -36,8 +36,8 @@ export function ReportsPage() {
                   head={['Currency', 'Orders', 'Order value', 'Revenue', 'Commission', 'Net revenue']}
                   numeric={[1, 2, 3, 4, 5]}
                 >
-                  {data.currencies.map((c, i) => (
-                    <tr key={`${c.currency}:${i}`}>
+                  {data.currencies.map((c) => (
+                    <tr key={c.currency}>
                       <Cell>{c.currency.toUpperCase()}</Cell>
                       <Cell numeric>{c.ordersPlaced}</Cell>
                       <Cell numeric>{formatMoney(c.orderValue, c.currency)}</Cell>
@@ -50,8 +50,8 @@ export function ReportsPage() {
               )}
               {data.daily.length > 0 && (
                 <DataTable caption="Daily" head={['Date', 'Currency', 'Orders', 'Revenue']} numeric={[2, 3]}>
-                  {data.daily.map((d, i) => (
-                    <tr key={`${d.date}|${d.currency}|${i}`}>
+                  {data.daily.map((d) => (
+                    <tr key={`${d.date}:${d.currency}`}>
                       <Cell>{formatDate(d.date)}</Cell>
                       <Cell>{d.currency.toUpperCase()}</Cell>
                       <Cell numeric>{d.ordersPlaced}</Cell>
@@ -62,8 +62,8 @@ export function ReportsPage() {
               )}
               {data.topCustomers.length > 0 && (
                 <DataTable caption="Top customers" head={['Customer', 'Revenue', 'Orders']} numeric={[1, 2]}>
-                  {data.topCustomers.map((c, i) => (
-                    <tr key={`${c.customerId}|${c.currency}|${i}`}>
+                  {data.topCustomers.map((c) => (
+                    <tr key={`${c.customerId}:${c.currency}`}>
                       <Cell>
                         <AppLink href={`/crm/${encodeURIComponent(c.customerId)}`}>{customerName(c.email)}</AppLink>
                       </Cell>

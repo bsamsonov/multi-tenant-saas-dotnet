@@ -38,8 +38,8 @@ export function BillingPage() {
                   head={['Currency', 'Captured', 'Commission', 'Entries']}
                   numeric={[1, 2, 3]}
                 >
-                  {data.commissions.map((c, i) => (
-                    <tr key={`${c.currencyCode}:${i}`}>
+                  {data.commissions.map((c) => (
+                    <tr key={c.currencyCode}>
                       <Cell>{c.currencyCode.toUpperCase()}</Cell>
                       <Cell numeric>{formatMoney(c.capturedTotal, c.currencyCode)}</Cell>
                       <Cell numeric>{formatMoney(c.commissionTotal, c.currencyCode)}</Cell>

@@ -43,8 +43,8 @@ export function CustomerProfilePage({ customerId }: { customerId: string }) {
             <p>No orders yet.</p>
           ) : (
             <DataTable caption="Orders" head={['Order', 'Placed', 'Total', 'Payment', 'Captured']} numeric={[2]}>
-              {data.orders.map((o, i) => (
-                <tr key={`${o.orderId}:${i}`}>
+              {data.orders.map((o) => (
+                <tr key={o.orderId}>
                   <Cell>#{o.displayId}</Cell>
                   <Cell>{formatDate(o.placedAt)}</Cell>
                   <Cell numeric>{formatMoney(o.total, o.currencyCode)}</Cell>

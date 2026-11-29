@@ -90,8 +90,8 @@ export function CustomersPage() {
               head={['Email', 'Segment', 'Orders', 'Lifetime value', 'Last order']}
               numeric={[2]}
             >
-              {data.customers.map((c, i) => (
-                <tr key={`${c.customerId}:${i}`}>
+              {data.customers.map((c) => (
+                <tr key={c.customerId}>
                   <Cell>
                     <AppLink href={`/crm/${encodeURIComponent(c.customerId)}`}>{customerName(c.email)}</AppLink>
                   </Cell>
