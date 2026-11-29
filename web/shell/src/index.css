@@ -27,6 +27,21 @@ body {
   font-weight: 600;
 }
 
+.shell-user {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-left: auto;
+}
+
+.shell-user a {
+  color: #fff;
+}
+
+.shell-tenant {
+  opacity: 0.8;
+}
+
 .shell-body {
   display: flex;
   flex: 1;

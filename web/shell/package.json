@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "watch": "vite build --watch",
     "build": "tsc -b && vite build",
     "typecheck": "tsc -b",
     "test": "vitest run",
