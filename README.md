@@ -251,9 +251,14 @@ Authorization Code + PKCE (`S256`) with wildcard redirect URIs on the sites orig
 accepted trade-off because Keycloak only permits trailing wildcards and the sites origin serves tenant websites
 exclusively). On callback, the module inspects the back-channel access token and ID token and admits only users who belong
 to the Keycloak organization whose alias matches the site slug (ordinal comparison), hold the `tenant-admin` realm role,
-and have a verified e-mail; everyone else gets `403` and no Orchard user is created. Allowed users are created just in
-time with the `Administrator` role on that site only, while local password login is disabled on site tenants (the random-password
-`site-admin` account created at setup remains as an operator break-glass account, unusable while local login is off).
+and have a verified e-mail; failing this access rule returns `403` and creates no Orchard user, whereas other remote
+sign-in failures (such as a missing/invalid correlation cookie or a cancelled Keycloak login) return `400` with a retry
+link back to `/{slug}/admin`. Allowed users are created just in time with the `Administrator` role on that site only, and
+the site tenant's admin cookie is non-persistent and non-sliding with a 30-minute default lifetime
+(`OneBiz:SiteSso:SessionLifetime`, validated `> 0`) so expired sessions return through Keycloak and re-evaluate the access
+rule at each sign-in. Local password sign-in is blocked in code on site tenants regardless of Orchard's
+`DisableLocalLogin` site setting (which remains enabled as a UI hint; the random-password `site-admin` account created at
+setup cannot sign in while SSO is enabled).
 The OIDC correlation and nonce cookies are renamed to `onebiz-site-corr.` and `onebiz-site-nonce.` (`Secure`, `HttpOnly`,
 `SameSite=None`) because the gateway's sites pipeline strips `.AspNetCore.Correlation.*`,
 `.AspNetCore.OpenIdConnect.Nonce.*` and `.AspNetCore.Antiforgery.*` in both directions to isolate the BFF login flow.
