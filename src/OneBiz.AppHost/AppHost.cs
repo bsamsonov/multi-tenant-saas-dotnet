@@ -166,6 +166,14 @@ var website = builder.AddDotnetProject("website", "../OneBiz.Website/OneBiz.Webs
     .WithEnvironment("OneBiz__SiteSso__ClientId", "onebiz-sites")
     .WithEnvironment("OneBiz__SiteSso__ClientSecret", sitesClientSecret);
 
+// Product grids and product pages read each tenant's own store server-side; the site is given the store's http endpoint so the
+// recorded URL (http://medusa-<tenant>) resolves through service discovery. No WaitFor: a store that is still starting only
+// shows the "temporarily unavailable" text.
+foreach (var s in stores)
+{
+    website.WithReference(s.Store.GetEndpoint("http"));
+}
+
 platform
     .WithReference(website).WaitFor(website)
     .WithEnvironment("Website__Provisioner__ClientSecret", siteProvisionerClientSecret);
