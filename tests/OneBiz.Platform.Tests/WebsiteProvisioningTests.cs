@@ -35,6 +35,7 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
     {
         _factory = factory;
         _factory.WebsiteSites.Reset();
+        _factory.Keycloak.Reset();
         _factory.Organizations.Reset();
         _factory.OnSiteStateReadStarting = null;
     }
@@ -42,6 +43,7 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
     public void Dispose()
     {
         _factory.WebsiteSites.Reset();
+        _factory.Keycloak.Reset();
         _factory.Organizations.Reset();
         _factory.OnSiteStateReadStarting = null;
     }

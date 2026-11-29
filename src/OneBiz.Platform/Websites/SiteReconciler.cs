@@ -9,17 +9,28 @@ internal sealed partial class SiteReconciler(
     SiteReconciliationLock reconciliationLock,
     ISiteStateReader stateReader,
     IWebsiteSites sites,
+    ISiteSsoRegistry siteSso,
     ILogger<SiteReconciler> logger) : ISiteReconciler
 {
     public async Task ReconcileAsync(Guid tenantId, CancellationToken cancellationToken)
     {
-        await using var _ = await reconciliationLock.AcquireAsync(tenantId, cancellationToken);
+        await using var lease = await reconciliationLock.AcquireAsync(tenantId, cancellationToken);
 
         var desired = await stateReader.ReadAsync(tenantId, cancellationToken);
         if (desired is null)
         {
             LogUnknownTenant(logger, tenantId);
             return;
+        }
+
+        if (desired.Enabled)
+        {
+            // Before the site goes (or stays) live, so its admin sign-in works from the first request. Registrations are
+            // never removed: a disabled site keeps its URIs. Re-registering on every reconcile heals a realm re-import.
+            await using (await lease.AcquireSitesClientAsync(cancellationToken))
+            {
+                await siteSso.EnsureRegisteredAsync(desired.Slug, cancellationToken);
+            }
         }
 
         await sites.PutAsync(desired, cancellationToken);

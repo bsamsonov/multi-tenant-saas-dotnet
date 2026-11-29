@@ -16,6 +16,17 @@ internal static class WebsiteProvisioningServices
                 $"{WebsiteProvisionerOptions.Section} needs an absolute BaseUrl, ClientId and ClientSecret.")
             .ValidateOnStart();
 
+        services.AddOptions<SiteSsoOptions>()
+            .Bind(configuration.GetSection(SiteSsoOptions.Section))
+            .Validate(options => options.IsValid,
+                $"{SiteSsoOptions.Section}:SitesOrigin must be an absolute http(s) origin template containing {{slug}} (e.g. https://{{slug}}.dev.localhost:7010).")
+            .ValidateOnStart();
+
+        // Redirect URIs of the sites on the Keycloak client they share. Uses the token cache of the organization provisioner
+        // (same client, same token); read-modify-write is serialized by SiteReconciliationLock.Lease.AcquireSitesClientAsync.
+        // GET and PUT are idempotent, so the standard resilience handler from ServiceDefaults applies.
+        services.AddHttpClient<ISiteSsoRegistry, KeycloakSiteSso>();
+
         // Dedicated token cache instance so website-audience tokens stay separate from Keycloak admin API tokens.
         services.AddKeyedSingleton<KeycloakTokenCache>(TokenCacheKey);
 

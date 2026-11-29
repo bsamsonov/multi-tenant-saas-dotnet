@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
@@ -65,6 +66,9 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     /// <summary>Stands in for the website host's provisioning API; tests inspect PUT calls and inject failures.</summary>
     internal FakeWebsiteSites WebsiteSites { get; } = new();
 
+    /// <summary>Stands in for Keycloak's token endpoint and the client admin API the platform uses to register site redirect URIs.</summary>
+    internal FakeKeycloak Keycloak { get; } = new();
+
     internal static DateTimeOffset Now { get; } = new(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
 
     internal PlatformDbContext CreateOwnerContext()
@@ -113,6 +117,7 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("Keycloak:Provisioner:Realm", "onebiz");
         builder.UseSetting("Keycloak:Provisioner:ClientSecret", "provisioner-test-secret");
         builder.UseSetting("Website:Provisioner:ClientSecret", "site-provisioner-test-secret");
+        builder.UseSetting("Website:SitesOrigin", "https://{slug}.dev.localhost:7010");
         builder.UseSetting("Website:Provisioner:ResyncOnStartup", "false");
         builder.ConfigureTestServices(services =>
         {
@@ -122,6 +127,11 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
             services.AddSingleton<IOrganizationDirectory>(Organizations);
             services.AddSingleton<IOwnerMailer>(Mailer);
             services.AddSingleton<IWebsiteSites>(WebsiteSites);
+            services.AddSingleton<ISiteSsoRegistry>(sp => new KeycloakSiteSso(
+                new HttpClient(Keycloak),
+                sp.GetRequiredService<KeycloakTokenCache>(),
+                sp.GetRequiredService<IOptions<KeycloakProvisionerOptions>>(),
+                sp.GetRequiredService<IOptions<SiteSsoOptions>>()));
             services.AddSingleton<ISiteStateReader>(sp =>
                 new ObservingSiteStateReader(sp.GetRequiredService<SiteStateReader>(), () => OnSiteStateReadStarting));
             services.AddDbContext<PlatformDbContext>((_, options) =>

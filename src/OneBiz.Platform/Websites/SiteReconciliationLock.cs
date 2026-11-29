@@ -13,6 +13,9 @@ namespace OneBiz.Platform.Websites;
 /// database transaction across outbound HTTP calls to the website host.
 /// Uses a dedicated <see cref="NpgsqlDataSource"/> so holding advisory locks cannot starve the main
 /// <c>platformdb</c> connection pool used by <see cref="SiteStateReader"/>.
+/// A held lease can also take the global <see cref="SitesClientKey"/> lock on the same connection, which serializes
+/// read-modify-write of the shared Keycloak client of all sites across tenants without needing a second pooled connection
+/// (a second connection per reconcile could exhaust the small pool while every connection holds a tenant lock).
 /// Key space: <c>hashtextextended("website-reconcile:{tenantId}", 1)</c>, distinct from
 /// <see cref="Billing.PlanChangeLock"/> (<c>"plan:{tenantId}"</c>, seed 0) and
 /// <see cref="Commerce.CommerceProjection"/> (<c>"{tenantId}:{orderId}"</c>, seed 0).
@@ -23,6 +26,9 @@ internal sealed class SiteReconciliationLock(
     private const long HashSeed = 1;
     internal const int MaxPoolSize = 10;
     internal const string ApplicationName = "onebiz-platform-site-lock";
+
+    /// <summary>Key of the lock around the Keycloak client shared by all sites; always taken after a tenant lock.</summary>
+    internal const string SitesClientKey = "website-sso-sites-client";
 
     internal static NpgsqlDataSource CreateDataSource(string connectionString)
     {
@@ -38,7 +44,7 @@ internal sealed class SiteReconciliationLock(
         return new NpgsqlDataSourceBuilder(builder.ConnectionString).Build();
     }
 
-    public async Task<IAsyncDisposable> AcquireAsync(Guid tenantId, CancellationToken cancellationToken)
+    public async Task<Lease> AcquireAsync(Guid tenantId, CancellationToken cancellationToken)
     {
         var key = Key(tenantId);
 
@@ -91,7 +97,29 @@ internal sealed class SiteReconciliationLock(
         }
     }
 
-    private sealed class Lease(NpgsqlDataSource dataSource, NpgsqlConnection connection, string key) : IAsyncDisposable
+    internal sealed class Lease(NpgsqlDataSource dataSource, NpgsqlConnection connection, string key) : IAsyncDisposable
+    {
+        private int _disposed;
+
+        /// <summary>Takes the global Keycloak sites-client lock on this lease's connection; dispose the result to release it.</summary>
+        public async Task<IAsyncDisposable> AcquireSitesClientAsync(CancellationToken cancellationToken)
+        {
+            await ExecuteAdvisoryLockAsync(connection, "pg_advisory_lock", SitesClientKey, cancellationToken);
+            return new ClientLease(dataSource, connection);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            await ReleaseAndDisposeAsync(dataSource, connection, key);
+        }
+    }
+
+    private sealed class ClientLease(NpgsqlDataSource dataSource, NpgsqlConnection connection) : IAsyncDisposable
     {
         private int _disposed;
 
@@ -102,7 +130,18 @@ internal sealed class SiteReconciliationLock(
                 return;
             }
 
-            await ReleaseAndDisposeAsync(dataSource, connection, key);
+            try
+            {
+                if (connection.State == ConnectionState.Open)
+                {
+                    await ExecuteAdvisoryLockAsync(connection, "pg_advisory_unlock", SitesClientKey, CancellationToken.None);
+                }
+            }
+            catch
+            {
+                // A broken connection loses its session-level locks when PostgreSQL closes the backend.
+                dataSource.Clear();
+            }
         }
     }
 }
