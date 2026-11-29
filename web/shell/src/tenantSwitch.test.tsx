@@ -71,7 +71,10 @@ function PlanChanger({ onResult }: { onResult: (result: ChangePlanResult) => voi
 function SessionReloader({ onReload }: { onReload?: (loaded: Promise<boolean>) => void }) {
   const session = useSessionApi()
   return (
-    <button type="button" onClick={() => onReload?.(session.reload())}>
+    <button type="button" onClick={() => {
+        const loaded = session.reload()
+        onReload?.(loaded)
+      }}>
       Reload session
     </button>
   )
@@ -296,6 +299,50 @@ describe('the tenant switcher', () => {
     expect(window.location.pathname).toBe('/reports')
   })
 
+  it('disables the upgrade button of a locked module while a switch is pending', async () => {
+    const u = userEvent.setup()
+    const switchReply = deferred()
+    route({
+      'GET /bff/user': sessionOf(['bakery-a', 'bakery-b']),
+      'GET /api/platform/tenant': tenantByHeader,
+      'POST /bff/tenant': () => switchReply.promise,
+      [CUSTOMERS]: () => ok(customerList([])),
+    })
+    at('/crm')
+    renderApp(<DenyCrm />)
+    await screen.findByText(/No customers/i)
+    await u.click(screen.getByRole('button', { name: 'Deny' }))
+    const upgrade = await screen.findByRole('button', { name: 'Upgrade to Pro' })
+    expect(upgrade).toBeEnabled()
+
+    await u.selectOptions(tenantSelect(), 'bakery-b')
+
+    expect(upgrade).toBeDisabled()
+    await act(async () => switchReply.resolve(noContent()))
+    await waitFor(() => expect(tenantSelect()).toBeEnabled())
+  })
+
+  it('leaves a customer profile when the tenant changes through a moment without a tenant (A, none, B)', async () => {
+    const u = userEvent.setup()
+    route({
+      'GET /bff/user': sessionOf(['bakery-a', null, 'bakery-b']),
+      'GET /api/platform/tenant': tenantByHeader,
+      [PROFILE]: () => ok({ customerId: 'cus_1' }),
+      [CUSTOMERS]: () => ok(customerList([])),
+    })
+    at('/crm/cus_1')
+    renderApp(<SessionReloader />)
+    await waitFor(() => expect(calls(PROFILE)).toHaveLength(1))
+
+    await u.click(screen.getByRole('button', { name: 'Reload session' }))
+    await screen.findByText('Select a tenant to continue.')
+    expect(window.location.pathname).toBe('/crm/cus_1')
+    await u.click(screen.getByRole('button', { name: 'Reload session' }))
+
+    await waitFor(() => expect(window.location.pathname).toBe('/crm'))
+    expect(calls(PROFILE)).toHaveLength(1) // the old tenant's customer id is never asked of the new tenant
+  })
+
   it('drops the old tenant data and its denials: the new tenant starts clean', async () => {
     const u = userEvent.setup()
     route({
@@ -439,6 +486,62 @@ describe('a tenant-mismatch 409', () => {
     expect(within(banner()).getByText('Bakery A')).toBeInTheDocument()
   })
 
+  it('shows no notice for the 409 of a request in flight while the user switches the tenant themselves', async () => {
+    const u = userEvent.setup()
+    const lateCustomers = deferred()
+    const mismatchReload = deferred()
+    const switchReply = deferred()
+    let users = 0
+    route({
+      'GET /bff/user': () => {
+        const n = ++users
+        if (n === 1) return ok({ ...user, tenants: ['bakery-a', 'bakery-b'], tenant: 'bakery-a' })
+        return n === 2 ? mismatchReload.promise : ok({ ...user, tenants: ['bakery-a', 'bakery-b'], tenant: 'bakery-b' })
+      },
+      'GET /api/platform/tenant': tenantByHeader,
+      [CUSTOMERS]: () => lateCustomers.promise,
+      'POST /bff/tenant': () => switchReply.promise,
+    })
+    at('/crm')
+    renderApp()
+    await waitFor(() => expect(calls(CUSTOMERS)).toHaveLength(1))
+    await u.selectOptions(tenantSelect(), 'bakery-b') // the user's own switch starts
+
+    await act(async () => lateCustomers.resolve(mismatch('bakery-a', 'bakery-b'))) // the in-flight call is refused: reload 2 starts
+    await act(async () => switchReply.resolve(noContent())) // the switch's own reload (3) supersedes it
+    await within(banner()).findByText('Bakery B')
+    await act(async () => mismatchReload.resolve(ok({ ...user, tenants: ['bakery-a', 'bakery-b'], tenant: 'bakery-b' })))
+    await settle()
+
+    expect(users).toBe(3)
+    expect(screen.queryByText(/switched in another tab/)).not.toBeInTheDocument()
+  })
+
+  it('shows no notice when the reload of an in-flight 409 ends while the user switch is still pending', async () => {
+    const u = userEvent.setup()
+    const lateCustomers = deferred()
+    const switchReply = deferred()
+    let users = 0
+    route({
+      'GET /bff/user': () => ok({ ...user, tenants: ['bakery-a', 'bakery-b'], tenant: ++users === 1 ? 'bakery-a' : 'bakery-b' }),
+      'GET /api/platform/tenant': tenantByHeader,
+      [CUSTOMERS]: () => lateCustomers.promise,
+      'POST /bff/tenant': () => switchReply.promise,
+    })
+    at('/crm')
+    renderApp()
+    await waitFor(() => expect(calls(CUSTOMERS)).toHaveLength(1))
+    await u.selectOptions(tenantSelect(), 'bakery-b') // the user's own switch starts and waits for the server
+
+    await act(async () => lateCustomers.resolve(mismatch('bakery-a', 'bakery-b'))) // the in-flight call is refused: the reload finds bakery-b
+    await within(banner()).findByText('Bakery B')
+
+    expect(screen.queryByText(/switched in another tab/)).not.toBeInTheDocument()
+    await act(async () => switchReply.resolve(noContent()))
+    await waitFor(() => expect(tenantSelect()).toBeEnabled())
+    expect(screen.queryByText(/switched in another tab/)).not.toBeInTheDocument()
+  })
+
   it('refuses a plan change: nothing changes locally, nothing is retried, the session reload shows the new tenant', async () => {
     const u = userEvent.setup()
     const results: ChangePlanResult[] = []
@@ -487,6 +590,40 @@ describe('an answer started for a tenant is never stored for another one', () =>
 
     expect(within(banner()).getByText('Pro')).toBeInTheDocument()
     expect(within(banner()).queryByText('Free')).not.toBeInTheDocument()
+  })
+
+  it('drops a late plan-change answer after A, B, A', async () => {
+    const u = userEvent.setup()
+    const planReply = deferred()
+    const results: ChangePlanResult[] = []
+    route(
+      {
+        'GET /bff/user': sessionOf(['bakery-a', 'bakery-b', 'bakery-a']),
+        'GET /api/platform/tenant': (init) => ok(tenantOn('free', headerOf(init) ?? 'bakery-a')),
+        'POST /api/platform/subscription': () => planReply.promise,
+      },
+      'free',
+    )
+    renderApp(
+      <>
+        <PlanChanger onResult={(r) => results.push(r)} />
+        <SessionReloader />
+      </>,
+    )
+    await within(banner()).findByText('Bakery A')
+    await u.click(screen.getByRole('button', { name: 'Change plan' })) // pending for bakery-a
+
+    await u.click(screen.getByRole('button', { name: 'Reload session' })) // another tab switched to bakery-b
+    await within(banner()).findByText('Bakery B')
+    await u.click(screen.getByRole('button', { name: 'Reload session' })) // and back to bakery-a
+    await within(banner()).findByText('Bakery A')
+    await within(banner()).findByText('Free')
+    await act(async () => planReply.resolve(ok(tenantOn('growth', 'bakery-a'))))
+    await waitFor(() => expect(results).toEqual([{ status: 'tenantChanged' }]))
+
+    await settle()
+    expect(within(banner()).getByText('Free')).toBeInTheDocument()
+    expect(within(banner()).queryByText('Growth')).not.toBeInTheDocument()
   })
 
   it('drops a late page answer after A, B, A', async () => {

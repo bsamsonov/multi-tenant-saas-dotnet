@@ -26,11 +26,16 @@ function NotFound() {
  * switcher or another tab's switch), the shell goes to the module's root instead of asking the new tenant for the old id.
  */
 function useLeaveSubResourceOnTenantChange(slug: string | null) {
-  const previous = useRef(slug)
+  // The last tenant that was selected: a moment without one (null) in between does not make the next tenant "new".
+  const lastSelected = useRef(slug)
   useEffect(() => {
-    const before = previous.current
-    previous.current = slug
-    if (before !== null && slug !== null && before !== slug) {
+    if (slug === null) {
+      return
+    }
+
+    const before = lastSelected.current
+    lastSelected.current = slug
+    if (before !== null && before !== slug) {
       const route = matchRoute(currentPath())
       if (route?.customerId !== undefined) {
         navigate(route.module.path)

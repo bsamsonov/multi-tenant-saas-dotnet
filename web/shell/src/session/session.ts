@@ -1,4 +1,4 @@
-import { apiFetch, onTenantMismatch, onUnauthorized, SessionExpiredError } from '../api/http.ts'
+import { apiFetch, onTenantMismatch, onUnauthorized, SessionExpiredError, type TenantMismatchError } from '../api/http.ts'
 
 /** What GET /bff/user returns. */
 export interface BffUser {
@@ -96,11 +96,18 @@ export interface Session {
   reload(): Promise<boolean>
   /** Removes the tenant-switched notice. */
   clearNotice(): void
+  /**
+   * Marks a switch the user started in this tab as running; call the returned function when it ends. A mismatch reload
+   * that started during such a switch, or while one started, never shows "switched in another tab": the tenant it finds
+   * is the user's own choice.
+   */
+  trackUserSwitch(): () => void
   /** Top-level navigation through the injectable `navigate` option. */
   navigate(url: string): void
   /**
-   * Starts listening for 401s and tenant-mismatch 409s of apiFetch. Any number of mismatches that arrive while a
-   * reload runs cause that one reload. Returns the stop function.
+   * Starts listening for 401s and tenant-mismatch 409s of apiFetch. Mismatches that arrive while a reload runs cause
+   * exactly one follow-up reload after it (never two in flight) when one of them reported a tenant other than the one the
+   * reload answered, so a switch that happens while a reload is pending is not missed. Returns the stop function.
    */
   start(): () => void
 }
@@ -118,6 +125,12 @@ export function createSession(options: SessionOptions = {}): Session {
   let userRequests = 0
   let latestReload: Promise<boolean> | undefined
   let mismatchReload: Promise<boolean> | undefined
+  // The tenants that 409s reported as current while the mismatch reload ran. When one of them differs from what the reload
+  // answered, that answer predates a later switch (another tab switched again), so one more reload follows.
+  let mismatchSeen: (string | null)[] = []
+  // User-initiated switches of this tab: how many started, and how many are running now.
+  let switchesStarted = 0
+  let switchesRunning = 0
   const listeners = new Set<() => void>()
 
   function setState(next: SessionState) {
@@ -189,7 +202,13 @@ export function createSession(options: SessionOptions = {}): Session {
   }
 
   function reload(): Promise<boolean> {
+    return startReload().done
+  }
+
+  /** `stored()` tells whether this request's own answer was written (a superseded request reports the newer one's outcome). */
+  function startReload(): { done: Promise<boolean>; stored: () => boolean } {
     const id = ++userRequests
+    let stored = false
     // A superseded reload reports what the newer reload ends up with (a bootstrap that superseded it has no promise).
     const newest = async (): Promise<boolean> =>
       latestReload === undefined || latestReload === run ? false : latestReload
@@ -201,6 +220,7 @@ export function createSession(options: SessionOptions = {}): Session {
         }
 
         setState({ status: 'signedIn', user })
+        stored = true
         return true
       } catch (error) {
         if (id !== userRequests) {
@@ -220,20 +240,46 @@ export function createSession(options: SessionOptions = {}): Session {
       }
     })()
     latestReload = run
-    return run
+    return { done: run, stored: () => stored }
   }
 
-  function handleTenantMismatch() {
-    // One reload serves every mismatch that arrives while it runs; the notice is shown once, and only when the tenant
-    // really changed (a late answer for a request started before this tab's own switch finds no change).
-    if (state.status !== 'signedIn' || mismatchReload) {
+  function handleTenantMismatch(error: TenantMismatchError) {
+    if (state.status !== 'signedIn') {
       return
     }
 
+    if (mismatchReload) {
+      // The running reload may have asked before the switch that caused this answer: remember what the gateway said.
+      mismatchSeen.push(error.currentTenant)
+      return
+    }
+
+    runMismatchReload()
+  }
+
+  function runMismatchReload() {
+    if (state.status !== 'signedIn') {
+      return
+    }
+
+    // The notice is shown once per reload, and only when the tenant really changed and the change is not this tab's own
+    // switch (one running when the reload started, one started since, or a reload that a newer request superseded).
     const before = state.user.tenant
-    mismatchReload = reload()
+    const switchesBefore = switchesStarted
+    const duringSwitch = switchesRunning > 0
+    mismatchSeen = []
+    const { done, stored } = startReload()
+    mismatchReload = done
       .then((reloaded) => {
-        if (reloaded && state.status === 'signedIn' && state.user.tenant !== null && state.user.tenant !== before) {
+        if (
+          reloaded &&
+          stored() &&
+          !duringSwitch &&
+          switchesStarted === switchesBefore &&
+          state.status === 'signedIn' &&
+          state.user.tenant !== null &&
+          state.user.tenant !== before
+        ) {
           setState({ ...state, notice: tenantSwitchedNotice(state.user.tenant) })
         }
 
@@ -241,6 +287,13 @@ export function createSession(options: SessionOptions = {}): Session {
       })
       .finally(() => {
         mismatchReload = undefined
+        const seen = mismatchSeen
+        mismatchSeen = []
+        // One follow-up, started only after this reload ended, when a 409 named a tenant the reload did not answer.
+        const answered = state.status === 'signedIn' ? state.user.tenant : undefined
+        if (answered !== undefined && seen.some((tenant) => tenant !== answered)) {
+          runMismatchReload()
+        }
       })
   }
 
@@ -262,6 +315,17 @@ export function createSession(options: SessionOptions = {}): Session {
     clearNotice() {
       if (state.status === 'signedIn' && state.notice !== undefined) {
         setState({ status: 'signedIn', user: state.user })
+      }
+    },
+    trackUserSwitch() {
+      switchesStarted++
+      switchesRunning++
+      let ended = false
+      return () => {
+        if (!ended) {
+          ended = true
+          switchesRunning--
+        }
       }
     },
     navigate,

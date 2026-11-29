@@ -489,6 +489,96 @@ describe('tenant mismatch', () => {
     expect(session.getState()).toEqual({ status: 'signedIn', user: { ...user, tenant: 'bakery-b' } })
   })
 
+  /** /bff/user answers come from `replies` in order (the first, the start, is already consumed); other calls get the 409. */
+  function routeUser(replies: Array<() => Promise<Response> | Response>) {
+    let n = 0
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input) !== '/bff/user') {
+        return mismatch()
+      }
+
+      const reply = replies[n++]
+      if (!reply) {
+        throw new Error('Unexpected /bff/user call')
+      }
+
+      return reply()
+    })
+    return () => n
+  }
+
+  const userCalls = () => fetchMock.mock.calls.filter(([input]) => String(input) === '/bff/user')
+
+  it('runs one follow-up reload when a 409 arrives during the reload that answered another tenant', async () => {
+    const { session } = await started()
+    const first = deferredResponse()
+    routeUser([() => first.promise, () => ok({ ...user, tenant: 'bakery-b' })])
+
+    // Another tab switched to bakery-b; the reload starts. Meanwhile the other tab switched back and to bakery-b again.
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+    first.resolve(ok(user)) // the reload answered bakery-a: older than the second 409
+
+    await vi.waitFor(() => expect(session.getState()).toHaveProperty('notice'))
+    expect(userCalls()).toHaveLength(3) // the start, the reload and exactly one follow-up
+    expect(session.getState()).toEqual({
+      status: 'signedIn',
+      user: { ...user, tenant: 'bakery-b' },
+      notice: tenantSwitchedNotice('bakery-b'),
+    })
+  })
+
+  it('runs no follow-up when the 409s that arrived during the reload agree with its answer', async () => {
+    const { session } = await started()
+    const first = deferredResponse()
+    routeUser([() => first.promise])
+
+    await Promise.allSettled([1, 2, 3].map(() => apiFetch('/api/x', { tenant: 'bakery-a' })))
+    first.resolve(ok({ ...user, tenant: 'bakery-b' }))
+
+    await vi.waitFor(() => expect(session.getState()).toHaveProperty('notice'))
+    expect(userCalls()).toHaveLength(2)
+  })
+
+  it('shows no notice when the 409 of a request in flight during the own switch starts a reload that the switch supersedes', async () => {
+    const { session } = await started()
+    const mismatchReload = deferredResponse()
+    routeUser([() => mismatchReload.promise, () => ok({ ...user, tenant: 'bakery-b' })])
+    const endSwitch = session.trackUserSwitch()
+
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined) // mismatch reload starts
+    await session.reload() // the switch's own reload supersedes it
+    endSwitch()
+    mismatchReload.resolve(ok({ ...user, tenant: 'bakery-b' }))
+    await vi.waitFor(() => expect(userCalls()).toHaveLength(3))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    expect(session.getState()).toEqual({ status: 'signedIn', user: { ...user, tenant: 'bakery-b' } })
+  })
+
+  it('shows no notice when the mismatch reload ends first while the own switch is still running', async () => {
+    const { session } = await started()
+    routeUser([() => ok({ ...user, tenant: 'bakery-b' })])
+    const endSwitch = session.trackUserSwitch()
+
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+    await vi.waitFor(() => expect(session.getState()).toEqual({ status: 'signedIn', user: { ...user, tenant: 'bakery-b' } }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    endSwitch()
+
+    expect(session.getState()).toEqual({ status: 'signedIn', user: { ...user, tenant: 'bakery-b' } })
+  })
+
+  it('still shows the notice for a switch in another tab after the own switch has ended', async () => {
+    const { session } = await started()
+    routeUser([() => ok({ ...user, tenant: 'bakery-b' })])
+    session.trackUserSwitch()()
+
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+
+    await vi.waitFor(() => expect(session.getState()).toHaveProperty('notice', tenantSwitchedNotice('bakery-b')))
+  })
+
   it('stops listening when the session stops', async () => {
     const session = createSession({ storage: memory(), navigate: vi.fn() })
     const stop = session.start()

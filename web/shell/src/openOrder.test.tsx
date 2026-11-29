@@ -114,6 +114,29 @@ describe('the deep link route', () => {
     await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1))
   })
 
+  it('does not navigate when the user left the page while the switch was pending', async () => {
+    const u = userEvent.setup()
+    const reply = deferred()
+    const { navigate, session } = newSession()
+    route({
+      'GET /bff/user': sessionOf(['bakery-a', 'bakery-b']),
+      'GET /api/platform/tenant': tenantByHeader,
+      'POST /bff/tenant': () => reply.promise,
+    })
+    at(OPEN)
+    renderApp(undefined, session)
+    await u.click(await screen.findByRole('button', { name: 'Switch to bakery-b and open the order' }))
+
+    await u.click(screen.getByRole('link', { name: 'Stay in bakery-a' }))
+    expect(window.location.pathname).toBe('/')
+    await act(async () => reply.resolve(noContent()))
+    await waitFor(() => expect(calls('GET /bff/user')).toHaveLength(2))
+    await act(async () => undefined)
+
+    expect(navigate).not.toHaveBeenCalled()
+    expect(window.location.pathname).toBe('/')
+  })
+
   it('is disabled while the switcher of the top bar switches', async () => {
     const u = userEvent.setup()
     const reply = deferred()

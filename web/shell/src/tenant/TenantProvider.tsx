@@ -106,6 +106,14 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   // The session's tenant now, for answers that arrive later: they are stored only while it is still the one they were made for.
   const slugRef = useRef(slug ?? null)
   slugRef.current = slug ?? null
+  // Counts the changes of the session's tenant, so A -> B -> A is two. A slug alone cannot tell a request that started
+  // before that round trip from one that started after it; the generation can.
+  const generation = useRef(0)
+  const generationSlug = useRef(slug ?? null)
+  if (generationSlug.current !== (slug ?? null)) {
+    generationSlug.current = slug ?? null
+    generation.current++
+  }
   // Only the latest request may write: an older answer must not overwrite a newer plan.
   const requestId = useRef(0)
   // The latest load call and its promise: a superseded load resolves to the outcome of the newer one.
@@ -263,13 +271,21 @@ export function TenantProvider({ children }: { children: ReactNode }) {
 
       planChangeRunning.current = true
       setPlanChangePending(true)
+      const startedIn = generation.current
       try {
         // The change is made for the tenant shown now; a gateway whose session has moved on refuses it (409).
         const tenant = parseTenant(await postJson<unknown>('/api/platform/subscription', { planCode }, { tenant: shownSlug }))
         const current = stateRef.current
-        if (current.status !== 'ready' || current.tenant.slug !== shownSlug || tenant.slug !== shownSlug || slugRef.current !== shownSlug) {
-          // Not stored: it is not for the tenant the session has. A session that already moved on is loaded by the slug
-          // effect; when it has not, the server answered for another tenant, so ask the session who it is now.
+        if (
+          generation.current !== startedIn ||
+          current.status !== 'ready' ||
+          current.tenant.slug !== shownSlug ||
+          tenant.slug !== shownSlug ||
+          slugRef.current !== shownSlug
+        ) {
+          // Not stored: it is not for the tenant the session has (or the session left that tenant and came back, so the
+          // data on screen is not the data this change started from). A session that already moved on is loaded by the
+          // slug effect; when it has not, ask the session who it is now.
           if (slugRef.current === shownSlug) {
             await sessionApi.reload()
             const fresh = sessionApi.getState()
@@ -333,6 +349,8 @@ export function TenantProvider({ children }: { children: ReactNode }) {
       switchRunning.current = true
       setSwitchPending(true)
       sessionApi.clearNotice() // a user-initiated switch replaces an old "switched in another tab" notice
+      // A mismatch reload that overlaps this switch finds the user's own choice, not another tab's.
+      const endUserSwitch = sessionApi.trackUserSwitch()
       try {
         await postJson('/bff/tenant', { tenant })
         // What the shell shows afterwards is what /bff/user returns after the 204: another tab may have switched again.
@@ -349,6 +367,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
 
         return error instanceof ApiError && error.status === 403 ? { status: 'forbidden' } : { status: 'failed' }
       } finally {
+        endUserSwitch()
         switchRunning.current = false
         setSwitchPending(false)
         sessionApi.clearNotice()

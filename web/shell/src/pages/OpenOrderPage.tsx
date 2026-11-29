@@ -21,6 +21,16 @@ export function OpenOrderPage({ match }: { match: OpenOrderMatch }) {
   const [message, setMessage] = useState<string | null>(null)
   const navigated = useRef(false)
   const { slug, orderId, target } = match
+  // The order route this page shows while it is mounted; null once the user left. A switch that ends later may only open
+  // the order for the route that started it.
+  const routeKey = `${slug}/${orderId}`
+  const liveRoute = useRef<string | null>(null)
+  useEffect(() => {
+    liveRoute.current = routeKey
+    return () => {
+      liveRoute.current = null
+    }
+  }, [routeKey])
   const user = session.status === 'signedIn' ? session.user : null
   const current = user?.tenant ?? null
   const inCurrentTenant = current === slug
@@ -41,7 +51,12 @@ export function OpenOrderPage({ match }: { match: OpenOrderMatch }) {
 
   async function switchAndOpen() {
     setMessage(null)
+    const startedOn = routeKey
     const result = await switchTenant(slug)
+    if (liveRoute.current !== startedOn) {
+      return // the user left this page (or moved to another order) while the switch ran: no redirect, no message
+    }
+
     if (result.status === 'switched') {
       // Another tab may have switched again meanwhile: only the tenant the reload returned decides.
       if (result.tenant === slug) {

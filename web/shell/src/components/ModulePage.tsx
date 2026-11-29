@@ -34,7 +34,7 @@ function OpenModule({ module, customerId }: { module: ModuleInfo; customerId: st
 
 /** The page of a module: the module's own page when the plan has it, the upgrade prompt when not. */
 export function ModulePage({ module, customerId }: { module: ModuleInfo; customerId?: string }) {
-  const { state, accessOf, changePlan, planChangePending, retryModule } = useTenant()
+  const { state, accessOf, changePlan, planChangePending, switchPending, retryModule } = useTenant()
   const [message, setMessage] = useState<string | null>(null)
   const access = accessOf(module)
 
@@ -82,7 +82,7 @@ export function ModulePage({ module, customerId }: { module: ModuleInfo; custome
             {module.title} is available on the {upgradeTo.name} plan.{' '}
             {currentPlan ? `Your tenant is on ${currentPlan.name}.` : 'Your tenant has no plan.'}
           </p>
-          <button type="button" disabled={planChangePending} onClick={() => void upgrade(upgradeTo.code)}>
+          <button type="button" disabled={planChangePending || switchPending} onClick={() => void upgrade(upgradeTo.code)}>
             Upgrade to {upgradeTo.name}
           </button>
         </>
