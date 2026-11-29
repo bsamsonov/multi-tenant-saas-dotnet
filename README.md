@@ -168,14 +168,25 @@ gateway as `Shell__Root`; reload the page after an edit. The gateway creates the
   `[A-Za-z0-9_-]{1,64}`) opens the order in the commerce admin. In the order's tenant it opens at once; in another tenant of
   the user it asks first ("Switch to {slug} and open the order"), switches only after the click and navigates only if the
   reloaded session shows that tenant; for a tenant the user does not belong to it offers "Sign in again". An anonymous
-  visitor signs in and comes back to the same path.
+  visitor signs in and comes back to the same path. The target is `/apps/commerce/app/orders/{id}?onebiz-tenant={slug}`
+  (see "Commerce admin"); the automatic open replaces the `/open/...` entry in the history, so Back does not open the admin again.
+- **Admin entries.** The Commerce page offers tenant admins "Open the store admin", "Orders" and "Products"
+  (`/apps/commerce/app/{,orders,products}?onebiz-tenant={slug}`, the slug of the tenant the page shows, in a new tab); other
+  users see "Only a tenant admin can open the store admin." and no link. The Website page offers "Open the site" to everybody
+  and "Open the site admin" to tenant admins, in new tabs, from the `website` field of `GET /api/platform/tenant`
+  (`{ "url", "adminUrl" }`, absolute `https:` URLs only; anything else, or `null`, shows "The site is not set up yet."). Whether
+  the user is a tenant admin comes from `isTenantAdmin` of `GET /bff/user` (the realm role of the server-side access token):
+  **a hint for which links to show only**. The gateway, the Medusa proxy and the site sign-in still decide access (a member
+  who types the URL gets `403`). Both admins are top-level navigations, never frames: the Medusa admin shares the shell's
+  origin and session, and the Orchard admin lives on another site (`dev.localhost` against `localhost`) whose `Lax` and
+  `Strict` cookies and Keycloak sign-in do not work in a cross-site frame.
 - **Pages.** An open module shows its page: the dashboard (plan, customers, commission and sales cards, each loading on its
   own; the sales card is a teaser with a link to Reports on a plan without `reports`), Customers (`/crm`: segment filter,
   25 per page) with the customer profile (`/crm/{id}`), Reports and Billing (a month picker, empty means the current UTC
   month). They read `/api/platform/crm|billing|reports/...` through `apiFetch`; the platform allows these routes to tenant
   admins only, so a member sees "Only a tenant admin can see ...". Only the latest request of a page writes (older ones are
   aborted and dropped), a page refetches only when its own parameters, the tenant slug or the plan code change, and a
-  module-not-in-plan answer locks the module once, without a retry loop. Commerce and Website are still placeholders.
+  module-not-in-plan answer locks the module once, without a retry loop. Commerce and Website show the admin entries above.
 
 To work on the layout without the AppHost and the BFF (`npm run dev` has no backend, so the session stays anonymous):
 
@@ -261,7 +272,19 @@ access. The SPA cannot send `X-CSRF`, so unsafe admin calls need a same-origin `
 `Sec-Fetch-Site: same-origin`) instead. The SPA's `DELETE /apps/commerce/auth/session` returns `204`; other Medusa
 `/auth` calls are not proxied. The admin build bakes the gateway URL (`https://localhost:7008/apps/commerce`).
 Each loaded dashboard is bound to its tenant (`X-OneBiz-Admin-Tenant`, set by a script the gateway adds to the HTML):
-after switching tenants, an older tab gets `409` until reloaded. Creating API keys and invites, and resetting passwords or changing auth providers of users, in the Medusa admin is
+after switching tenants, an older tab gets `409` until reloaded.
+The shell opens the admin with `?onebiz-tenant={slug}`, the tenant it showed when the user clicked. For a `GET` or `HEAD`
+of `/apps/commerce/app/**` the gateway compares it, before the plan and role answers, with the session's selected tenant
+(the same snapshot that picks the store and the injected tenant): a mismatch or a missing selection is a `409` HTML page
+("Store admin opened for another tenant", no script, with a link to the admin of the current tenant), a repeated, empty or
+malformed value (the platform's slug rule) a `400` page, and nothing reaches the store or the token exchange. On a match the
+parameter is removed from the upstream query; anonymous visitors get the usual login redirect with the parameter kept in the
+return URL. Without the parameter nothing changes (curl, bookmarks). The injected script remembers the tenant of the tab in
+`sessionStorage` (`onebiz.admin-tenant`), removes the parameter from the address bar, and on a later document of the same
+tab that is bound to another tenant (a reload after a switch in another tab) relaunches itself with the remembered tenant,
+so the gateway shows the `409` page instead of silently opening the other store. Admin HTML (the dashboard documents and
+these pages) carries `X-Frame-Options: DENY` and an extra `Content-Security-Policy: frame-ancestors 'none'` next to the
+store's own policy; assets and API answers are unchanged. Creating API keys and invites, and resetting passwords or changing auth providers of users, in the Medusa admin is
 refused (`403`), because they would outlive the OneBiz session. Product images uploaded in the admin are served through
 `/apps/commerce/static/**` (sandboxed by CSP and `nosniff`, non-raster files as downloads) and kept in a per-store volume.
 
@@ -316,6 +339,16 @@ advisory lock, and re-reads current state under RLS; a startup resync (`Website:
 every tenant once on boot (retrying with backoff on transient startup failures, and each tenant that fails transiently up to
 `Website:Provisioner:ResyncTenantAttempts` times, default 4, starting at `ResyncTenantRetryDelay`, default 5 seconds, doubling) so seeded tenants get their sites and
 missed events self-heal.
+
+**Site links and framing:** `GET /api/platform/tenant` (and the plan-change answer) carry `website`:
+`{ "url": "https://{slug}.dev.localhost:7010/", "adminUrl": "https://{slug}.dev.localhost:7010/admin" }` when the active plan
+has the `website` module, else `null`. This is the desired state computed from the configured site origin
+(`Website:SitesOrigin`); whether the site is already provisioned and running is not checked, so a link may briefly answer
+`404` after an upgrade. On the sites listener the gateway adds `X-Frame-Options: DENY` and an extra
+`Content-Security-Policy: frame-ancestors 'none'` to every response (redirects, errors and its own `429` included) of the
+site admin (`/admin/**`) and of the sign-in and sign-out paths (`/signin-oidc`, `/signout-callback-oidc`, Orchard's `/Login`
+and its related external-login, two-factor, recovery, `LogOff` and `AccessDenied` routes), whatever the site sent; storefront
+pages keep their headers.
 
 **Site admin sign-in:** Opening `https://{slug}.dev.localhost:7010/admin` signs a tenant admin into that site's Orchard Core
 admin via Keycloak single sign-on (`OneBiz.Website.Sso`, enabled only on site tenants and never on the `Default` tenant,
