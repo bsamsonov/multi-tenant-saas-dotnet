@@ -15,6 +15,7 @@
     "@medusajs/cli": "2.23.1",
     "@medusajs/framework": "2.23.1",
     "@medusajs/medusa": "2.23.1",
+    "@opentelemetry/exporter-trace-otlp-grpc": "0.301.2",
     "amqplib": "2.4.2"
   },
   "devDependencies": {
