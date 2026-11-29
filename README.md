@@ -517,6 +517,24 @@ tests/                     integration tests; tenant-isolation tests (planned)
 docs/adr/                  architecture decision records
 ```
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `main`, every pull request and on demand:
+
+- **dotnet:** `dotnet restore --locked-mode` (each project has a `packages.lock.json`), Release build with warnings as
+  errors, all tests; the integration tests start PostgreSQL, Redis and Keycloak with Testcontainers. TRX results are an artifact.
+- **shell:** `npm ci`, typecheck, Vitest, production build; `web/shell/dist` is an artifact.
+- **medusa:** `npm ci --ignore-scripts` on `apps/medusa`, to keep its lock file installable.
+- **security:** a Trivy filesystem scan (settings in `trivy.yaml`). The job fails on a CRITICAL vulnerability that has a fix
+  and on any secret. Other severities and misconfigurations are reported only. The `security-reports` artifact holds the
+  full report (`trivy-report.txt`, `trivy-report.sarif`), the CycloneDX SBOM (`sbom.cdx.json`) and the license report
+  (`licenses.txt`, `licenses.json`; informational).
+
+Every action is pinned to a full commit SHA, and Trivy runs as the official image pinned by digest: in March 2026 the
+version tags of the Trivy actions were force-pushed to malicious commits, and a tag can move, a SHA or a digest cannot.
+Only first-party actions are used. Dependabot (`.github/dependabot.yml`) proposes updates weekly. To run the scan locally:
+`docker run --rm -v "$PWD:/src:ro" -v "$HOME/.cache/trivy:/root/.cache/trivy" -w /src <TRIVY_IMAGE from ci.yml> fs --config trivy.yaml /src`.
+
 ## Roadmap
 
 - [x] **0. Skeleton:** Aspire AppHost with Postgres, Redis, RabbitMQ, Keycloak, MailPit. [ADR-001](docs/adr/0001-module-boundaries-and-data-ownership.md) boundaries, [ADR-002](docs/adr/0002-tenant-isolation-models.md) isolation.
@@ -550,6 +568,7 @@ docs/adr/                  architecture decision records
   - [x] **6.5 Tenant switcher:** session tenant outside the ticket, tenant precondition (409), order deep link from the owner e-mail.
   - [x] **6.6 Admin launch:** Medusa and Orchard admins in a new tab with the tenant in the launch link, no framing.
 - [ ] **7. CI, supply chain:** build/test, Trivy, SBOM, license report, threat model.
+  - [x] **7.1 CI:** GitHub Actions for build, tests and the shell; Trivy scan with gates, CycloneDX SBOM and license report; NuGet lock files; actions pinned by SHA, Trivy by digest.
 
 ## What is real, what is mocked
 
