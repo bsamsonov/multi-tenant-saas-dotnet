@@ -33,10 +33,12 @@ internal static class PlatformMessaging
             options.UseEntityFrameworkCoreTransactions();
             options.UseSystemTextJsonForSerialization(_ => { });
 
-            // Register AMQP type aliases for plain-JSON Medusa publishers that send no Wolverine headers.
+            // Register AMQP type aliases for plain-JSON Medusa publishers and Platform consumers.
             options.RegisterMessageType(typeof(CommerceOrderPlaced), EventTypes.CommerceOrderPlaced);
             options.RegisterMessageType(typeof(CommerceCustomerCreated), EventTypes.CommerceCustomerCreated);
             options.RegisterMessageType(typeof(CommercePaymentCaptured), EventTypes.CommercePaymentCaptured);
+            options.RegisterMessageType(typeof(SubscriptionChanged), EventTypes.SubscriptionChanged);
+            options.RegisterMessageType(typeof(TenantCreated), EventTypes.TenantCreated);
 
             // The AppHost supplies this connection. Wolverine validates named connections at startup.
             var rabbit = options.UseRabbitMqUsingNamedConnection("rabbitmq")
@@ -62,11 +64,18 @@ internal static class PlatformMessaging
                     .ToQueue(EventTypes.ProvisioningTenantsQueue, queue => queue.IsDurable = true);
                 exchange.BindTopic(EventTypes.CommerceRoutingPattern)
                     .ToQueue(EventTypes.PlatformCommerceQueue, queue => queue.IsDurable = true);
+                exchange.BindTopic(EventTypes.TenantRoutingPattern)
+                    .ToQueue(EventTypes.PlatformWebsitesQueue, queue => queue.IsDurable = true);
+                exchange.BindTopic(EventTypes.SubscriptionRoutingPattern)
+                    .ToQueue(EventTypes.PlatformWebsitesQueue, queue => queue.IsDurable = true);
             });
 
             // Inline processing acknowledges only after the projection transaction commits.
             // Idempotency lives in inbox_events (not Wolverine's durable inbox) because Medusa is not a Wolverine publisher.
             options.ListenToRabbitQueue(EventTypes.PlatformCommerceQueue).ProcessInline();
+
+            // Inline processing acknowledges only after the idempotent PUT to the website host succeeded.
+            options.ListenToRabbitQueue(EventTypes.PlatformWebsitesQueue).ProcessInline();
 
             options.OnException<UnknownTenantException>()
                 .Or<MissingSubscriptionException>()

@@ -24,6 +24,7 @@ public static class EventTypes
     public const string GatewayEntitlementsQueue = "gateway.entitlements";
     public const string ProvisioningTenantsQueue = "provisioning.tenants";
     public const string PlatformCommerceQueue = "platform.commerce";
+    public const string PlatformWebsitesQueue = "platform.websites";
 
     /// <summary>
     /// Fixed UUID v5 namespace for deterministic commerce event IDs (<c>${tenantSlug}:${medusaEventName}:${entityId}</c>).

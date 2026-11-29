@@ -15,6 +15,7 @@ using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Messaging;
 using OneBiz.Platform.Notifications;
 using OneBiz.Platform.Provisioning;
+using OneBiz.Platform.Websites;
 using Testcontainers.PostgreSql;
 using Wolverine;
 
@@ -59,6 +60,9 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     /// <summary>Stands in for MailPit SMTP delivery; tests inspect sent mails without running an SMTP server.</summary>
     internal FakeOwnerMailer Mailer { get; } = new();
 
+    /// <summary>Stands in for the website host's provisioning API; tests inspect PUT calls and inject failures.</summary>
+    internal FakeWebsiteSites WebsiteSites { get; } = new();
+
     internal static DateTimeOffset Now { get; } = new(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
 
     internal PlatformDbContext CreateOwnerContext()
@@ -102,10 +106,12 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("ConnectionStrings:platformdb", AppConnectionString);
         builder.UseSetting("ConnectionStrings:rabbitmq", "amqp://guest:guest@localhost");
         builder.UseSetting("ConnectionStrings:mailpit", "Endpoint=smtp://localhost:1025");
-        // Validated on start; the fake directory below never uses them.
+        // Validated on start; the fake directory and website client below never use them.
         builder.UseSetting("Keycloak:Provisioner:AdminUrl", "https://keycloak.test");
         builder.UseSetting("Keycloak:Provisioner:Realm", "onebiz");
         builder.UseSetting("Keycloak:Provisioner:ClientSecret", "provisioner-test-secret");
+        builder.UseSetting("Website:Provisioner:ClientSecret", "site-provisioner-test-secret");
+        builder.UseSetting("Website:Provisioner:ResyncOnStartup", "false");
         builder.ConfigureTestServices(services =>
         {
             services.DisableAllExternalWolverineTransports();
@@ -113,6 +119,7 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
             services.AddSingleton<TimeProvider>(new FixedTimeProvider());
             services.AddSingleton<IOrganizationDirectory>(Organizations);
             services.AddSingleton<IOwnerMailer>(Mailer);
+            services.AddSingleton<IWebsiteSites>(WebsiteSites);
             services.AddDbContext<PlatformDbContext>((_, options) =>
             {
                 if (CommandInterceptor is { } interceptor)

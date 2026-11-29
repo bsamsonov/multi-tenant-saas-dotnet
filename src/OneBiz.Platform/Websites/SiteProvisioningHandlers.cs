@@ -1,0 +1,42 @@
+using OneBiz.Contracts;
+using Polly.Timeout;
+using Wolverine.Attributes;
+using Wolverine.ErrorHandling;
+using Wolverine.Runtime.Handlers;
+
+namespace OneBiz.Platform.Websites;
+
+/// <summary>
+/// Wolverine handlers that trigger desired-state website reconciliation when a tenant is created or its
+/// subscription changes. Events are triggers only; the reconciler re-reads current state from PostgreSQL.
+/// </summary>
+[WolverineHandler]
+public static class SiteProvisioningHandlers
+{
+    public static Task Handle(TenantCreated message, ISiteReconciler reconciler, CancellationToken cancellationToken) =>
+        reconciler.ReconcileAsync(message.TenantId, cancellationToken);
+
+    public static Task Handle(SubscriptionChanged message, ISiteReconciler reconciler, CancellationToken cancellationToken) =>
+        reconciler.ReconcileAsync(message.TenantId, cancellationToken);
+
+    /// <summary>
+    /// Handler-scoped retry policy (not global): transient 5xx / network / timeout failures retry with cooldown
+    /// before moving to the error queue; 4xx rejections move straight to the error queue.
+    /// </summary>
+    public static void Configure(HandlerChain chain)
+    {
+        chain.OnException<WebsiteProvisioningException>(ex => ex.StatusCode is { } code && (int)code is >= 400 and < 500)
+            .MoveToErrorQueue();
+
+        chain.OnException<WebsiteProvisioningException>(ex => ex.StatusCode is null || (int)ex.StatusCode >= 500)
+            .Or<HttpRequestException>()
+            .Or<TimeoutException>()
+            .Or<TimeoutRejectedException>()
+            .Or<TaskCanceledException>(ex => ex.InnerException is TimeoutException)
+            .RetryWithCooldown(
+                TimeSpan.FromSeconds(2),
+                TimeSpan.FromSeconds(10),
+                TimeSpan.FromSeconds(30))
+            .Then.MoveToErrorQueue();
+    }
+}

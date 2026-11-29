@@ -15,6 +15,7 @@ using OneBiz.Platform.Notifications;
 using OneBiz.Platform.Provisioning;
 using OneBiz.Platform.Reports;
 using OneBiz.Platform.Tenancy;
+using OneBiz.Platform.Websites;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -56,6 +57,7 @@ builder.Services.AddScoped<ReportSummaryQuery>();
 builder.Services.AddOrderNotifications();
 builder.AddPlatformMessaging();
 builder.Services.AddTenantProvisioning(builder.Configuration);
+builder.Services.AddWebsiteProvisioning(builder.Configuration);
 builder.Services.AddProblemDetails();
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.KebabCaseLower)));
