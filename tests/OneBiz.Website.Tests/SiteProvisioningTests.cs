@@ -6,12 +6,14 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
+using OneBiz.Website.Provisioning;
 using OrchardCore.Environment.Extensions;
 using OrchardCore.Environment.Shell;
 using OrchardCore.Environment.Shell.Descriptor;
@@ -47,6 +49,16 @@ public sealed class SiteProvisioningFixture : IAsyncLifetime
 
     internal TestSetupFaultInjector SetupFaults { get; } = new();
 
+    internal TestTablePrefixGenerator TablePrefixes { get; } = new();
+
+    public async Task CreateDocumentTableAsync(string tablePrefix, CancellationToken cancellationToken)
+    {
+        var result = await _postgres.ExecScriptAsync(
+            $"""CREATE TABLE IF NOT EXISTS "{tablePrefix}_Document" ("Id" bigint PRIMARY KEY, "Type" varchar(255), "Content" text, "Version" bigint);""",
+            cancellationToken);
+        Assert.True(result.ExitCode == 0, $"Failed to create document table for prefix '{tablePrefix}': {result.Stderr}");
+    }
+
     public async ValueTask InitializeAsync()
     {
         await _postgres.StartAsync();
@@ -62,6 +74,7 @@ public sealed class SiteProvisioningFixture : IAsyncLifetime
             builder.ConfigureServices(services =>
             {
                 services.AddSingleton<ISetupEventHandler>(SetupFaults);
+                services.AddSingleton<ITablePrefixGenerator>(TablePrefixes);
                 services.PostConfigure<ShellOptions>(options => options.ShellsApplicationDataPath = _appDataPath);
                 // Configure (not PostConfigure) supplies a static OIDC config before JwtBearer builds its metadata manager.
                 services.Configure<JwtBearerOptions>("OneBizProvisioning", options =>
@@ -538,6 +551,15 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
             var queryBody = await queryGet.Content.ReadAsStringAsync(Ct);
             Assert.DoesNotContain("setup", queryBody, StringComparison.OrdinalIgnoreCase);
 
+            // Even with a valid time-limited setup token for the shell's Secret (created the same way as
+            // OrchardCore.Tenants), the non-running-shell guard in Program.cs must still return 404.
+            var validSetupToken = await CreateValidSetupTokenAsync(shellHost, shellSettings["Secret"]!);
+            using var validTokenGet = await anonymous.GetAsync(
+                $"/{slug}/?token={Uri.EscapeDataString(validSetupToken)}", Ct);
+            Assert.Equal(HttpStatusCode.NotFound, validTokenGet.StatusCode);
+            var validTokenBody = await validTokenGet.Content.ReadAsStringAsync(Ct);
+            Assert.DoesNotContain("setup", validTokenBody, StringComparison.OrdinalIgnoreCase);
+
             // Disabling the uninitialized shell must still leave it 404 publicly.
             using var disablePut = await authed.PutAsJsonAsync($"/host/api/onebiz/sites/{slug}", new
             {
@@ -553,6 +575,9 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
             Assert.Equal(HttpStatusCode.NotFound, afterDisableGet.StatusCode);
             using var afterDisableQuery = await anonymous.GetAsync($"/{slug}/?anything", Ct);
             Assert.Equal(HttpStatusCode.NotFound, afterDisableQuery.StatusCode);
+            using var afterDisableValidToken = await anonymous.GetAsync(
+                $"/{slug}/?token={Uri.EscapeDataString(validSetupToken)}", Ct);
+            Assert.Equal(HttpStatusCode.NotFound, afterDisableValidToken.StatusCode);
         }
         finally
         {
@@ -640,15 +665,13 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
             fixture.SetupFaults.Clear(retrySlug);
         }
 
-        // 3. If Orchard reports the prefix as already in use, provisioning regenerates it and retries setup once.
+        // 3. When a generated prefix already has a Document table in PostgreSQL, IDbConnectionValidator
+        //    reports DocumentTableFound before setup runs, and provisioning regenerates a fresh prefix.
         const string collisionSlug = "collision-retry-shop";
         const string collisionShellName = "collision_retry_shop";
-        string? collidingPrefix = null;
-        fixture.SetupFaults.Enqueue(collisionSlug, ctx =>
-        {
-            collidingPrefix = ctx.ShellSettings["TablePrefix"];
-            ctx.Errors["DatabaseConnectionString"] = "The provided database, table prefix and schema are already in use.";
-        });
+        const string collidingPrefix = "t_deadbeef01";
+        await fixture.CreateDocumentTableAsync(collidingPrefix, Ct);
+        fixture.TablePrefixes.Enqueue(collidingPrefix);
         try
         {
             using var collisionPut = await authed.PutAsJsonAsync($"/host/api/onebiz/sites/{collisionSlug}", new
@@ -665,14 +688,81 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
             Assert.True(collisionSettings.IsRunning());
             var regeneratedPrefix = collisionSettings["TablePrefix"] ?? string.Empty;
             Assert.Matches("^t_[0-9a-f]{10}$", regeneratedPrefix);
-            Assert.False(string.IsNullOrWhiteSpace(collidingPrefix));
             Assert.NotEqual(collidingPrefix, regeneratedPrefix);
+
+            using var collisionPage = await anonymous.GetAsync($"/{collisionSlug}/", Ct);
+            Assert.Equal(HttpStatusCode.OK, collisionPage.StatusCode);
         }
         finally
         {
-            fixture.SetupFaults.Clear(collisionSlug);
+            fixture.TablePrefixes.Clear();
+        }
+
+        // 4. Exhausting all 3 prefix allocation attempts returns 500 without creating a shell.
+        const string exhaustedSlug = "collision-exhausted-shop";
+        const string exhaustedShellName = "collision_exhausted_shop";
+        const string collidingPrefix2 = "t_deadbeef02";
+        const string collidingPrefix3 = "t_deadbeef03";
+        await fixture.CreateDocumentTableAsync(collidingPrefix2, Ct);
+        await fixture.CreateDocumentTableAsync(collidingPrefix3, Ct);
+        fixture.TablePrefixes.Enqueue(collidingPrefix, collidingPrefix2, collidingPrefix3);
+        try
+        {
+            using var exhaustedPut = await authed.PutAsJsonAsync($"/host/api/onebiz/sites/{exhaustedSlug}", new
+            {
+                name = "Collision Exhausted Shop",
+                enabled = true,
+                commerce = (object?)null,
+            }, Ct);
+            Assert.Equal(HttpStatusCode.InternalServerError, exhaustedPut.StatusCode);
+            Assert.False(shellHost.TryGetSettings(exhaustedShellName, out _));
+        }
+        finally
+        {
+            fixture.TablePrefixes.Clear();
         }
     }
+
+    private static async Task<string> CreateValidSetupTokenAsync(IShellHost shellHost, string secret)
+    {
+        var defaultScope = await shellHost.GetScopeAsync(ShellSettings.DefaultShellName);
+        string? token = null;
+        await defaultScope.UsingAsync(scope =>
+        {
+            var dataProtectionProvider = scope.ServiceProvider.GetRequiredService<IDataProtectionProvider>();
+            var dataProtector = dataProtectionProvider.CreateProtector("Tokens").ToTimeLimitedDataProtector();
+            token = dataProtector.Protect(secret, TimeSpan.FromMinutes(10));
+            return Task.CompletedTask;
+        });
+
+        Assert.False(string.IsNullOrWhiteSpace(token));
+        return token!;
+    }
+}
+
+internal sealed class TestTablePrefixGenerator : ITablePrefixGenerator
+{
+    private readonly ConcurrentQueue<string> _queued = new();
+
+    public void Enqueue(params string[] prefixes)
+    {
+        foreach (var prefix in prefixes)
+        {
+            _queued.Enqueue(prefix);
+        }
+    }
+
+    public void Clear()
+    {
+        while (_queued.TryDequeue(out _))
+        {
+        }
+    }
+
+    public string Next(string? avoid = null) =>
+        _queued.TryDequeue(out var next)
+            ? next
+            : SiteProvisioningService.GenerateTablePrefix(avoid);
 }
 
 internal sealed class TestSetupFaultInjector : ISetupEventHandler

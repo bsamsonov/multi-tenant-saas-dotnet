@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using OrchardCore.Modules;
 using OrchardCore.Setup;
@@ -38,6 +39,7 @@ public sealed class Startup(IConfiguration configuration) : StartupBase
         var hasAuthority = !string.IsNullOrWhiteSpace(authority);
 
         services.AddSetup();
+        services.TryAddSingleton<ITablePrefixGenerator, RandomTablePrefixGenerator>();
         services.AddScoped<SiteProvisioningService>();
         services.AddSingleton<MissingAuthorityWarning>();
 
