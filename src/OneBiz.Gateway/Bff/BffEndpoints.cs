@@ -66,7 +66,10 @@ internal static class BffEndpoints
             Email: user.FindFirstValue(OidcClaims.Email),
             Tenant: auth.Properties is null ? null : TenantSelection.Get(auth.Properties),
             Tenants: TenantClaims.Tenants(user),
-            LogoutUrl: $"{BffPaths.Logout}?sid={Uri.EscapeDataString(sid ?? string.Empty)}"));
+            LogoutUrl: $"{BffPaths.Logout}?sid={Uri.EscapeDataString(sid ?? string.Empty)}",
+            // A hint for the shell (which links to show), read from the server-side access token: the gateway, the store
+            // admin proxy and the site sign-in decide access on their own, whatever the shell shows.
+            IsTenantAdmin: RealmRoles.HasRole(auth.Properties?.GetTokenValue("access_token"), RealmRoles.TenantAdmin)));
     }
 
     // OpenID Connect Back-Channel Logout 1.0: Keycloak POSTs a signed logout_token when the user's
@@ -143,4 +146,5 @@ internal sealed record BffUser(
     string? Email,
     string? Tenant,
     IReadOnlyList<string> Tenants,
-    string LogoutUrl);
+    string LogoutUrl,
+    bool IsTenantAdmin);

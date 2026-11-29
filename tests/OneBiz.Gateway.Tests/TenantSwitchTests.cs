@@ -48,6 +48,24 @@ public sealed class TenantSwitchTests
     }
 
     [Fact]
+    public async Task UserTellsTheShellWhetherTheSessionsAccessTokenHasTheTenantAdminRole()
+    {
+        var admin = EntitlementTestSession.CreateAccessToken("""{"realm_access":{"roles":["offline_access","tenant-admin"]}}""");
+        var member = EntitlementTestSession.CreateAccessToken("""{"realm_access":{"roles":["offline_access"]}}""");
+        await using var gateway = await SessionGateway.CreateAsync();
+        using var client = gateway.CreateClient();
+
+        var adminCookie = await SessionGateway.LoginWithTokenAsync(client, admin, "bakery-a");
+        var memberCookie = await SessionGateway.LoginWithTokenAsync(client, member, "bakery-a");
+        var noTokenCookie = await SessionGateway.LoginAsync(client, "bakery-a");
+
+        Assert.True((await SessionGateway.GetUserAsync(client, adminCookie)).GetProperty("isTenantAdmin").GetBoolean());
+        Assert.False((await SessionGateway.GetUserAsync(client, memberCookie)).GetProperty("isTenantAdmin").GetBoolean());
+        // A session without a stored access token is no admin (never an error).
+        Assert.False((await SessionGateway.GetUserAsync(client, noTokenCookie)).GetProperty("isTenantAdmin").GetBoolean());
+    }
+
+    [Fact]
     public async Task SwitchSelectsTheTenantWithoutRewritingTheTicket()
     {
         await using var gateway = await SessionGateway.CreateAsync();
@@ -265,10 +283,16 @@ public sealed class TenantSwitchTests
         public static Task<string> ReLoginAsync(HttpClient client, string existingCookie, params string[] tenants) =>
             LoginAsync(client, existingCookie, true, tenants);
 
-        private static async Task<string> LoginAsync(HttpClient client, string? existingCookie, bool withSessionId, string[] tenants)
+        /// <summary>A login whose session keeps the given access token server-side.</summary>
+        public static Task<string> LoginWithTokenAsync(HttpClient client, string accessToken, params string[] tenants) =>
+            LoginAsync(client, existingCookie: null, withSessionId: true, tenants, accessToken);
+
+        private static async Task<string> LoginAsync(
+            HttpClient client, string? existingCookie, bool withSessionId, string[] tenants, string? accessToken = null)
         {
+            var token = accessToken is null ? string.Empty : $"&token={Uri.EscapeDataString(accessToken)}";
             using var response = await SendAsync(client, HttpMethod.Get,
-                $"/test/login?tenants={string.Join(',', tenants)}&id={(withSessionId ? 1 : 0)}", existingCookie);
+                $"/test/login?tenants={string.Join(',', tenants)}&id={(withSessionId ? 1 : 0)}{token}", existingCookie);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var setCookie = Assert.Single(response.Headers.GetValues("Set-Cookie"));
             return setCookie[..setCookie.IndexOf(';', StringComparison.Ordinal)];
@@ -353,6 +377,11 @@ public sealed class TenantSwitchTests
                 new Claim("organization", organizations, JsonClaimValueTypes.JsonArray),
             ], "test"));
             var properties = new AuthenticationProperties();
+            if (http.Request.Query["token"].ToString() is { Length: > 0 } accessToken)
+            {
+                properties.StoreTokens([new AuthenticationToken { Name = "access_token", Value = accessToken }]);
+            }
+
             var options = http.RequestServices.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>()
                 .Get(OpenIdConnectDefaults.AuthenticationScheme);
             var scheme = new AuthenticationScheme(OpenIdConnectDefaults.AuthenticationScheme, null, typeof(OpenIdConnectHandler));
