@@ -26,10 +26,18 @@ internal static class ModuleRoutes
             routes.MapGet($"/apps/{segment}/{{**rest}}", async (HttpContext http) =>
             {
                 var auth = await http.AuthenticateAsync();
-                return TypedResults.Ok(new
+                var tenant = auth.Properties is null ? null : TenantSelection.Get(auth.Properties);
+                if (segment == "storefront")
+                {
+                    return string.IsNullOrWhiteSpace(tenant)
+                        ? Results.Problem(statusCode: StatusCodes.Status403Forbidden)
+                        : Results.Redirect($"/sites/{Uri.EscapeDataString(tenant)}/admin");
+                }
+
+                return Results.Ok(new
                 {
                     module,
-                    tenant = auth.Properties is null ? null : TenantSelection.Get(auth.Properties),
+                    tenant,
                     status = "placeholder",
                 });
             }).RequireAuthorization(Policy(module)).RequireRateLimiting(TenantPlanRateLimiterPolicy.Name);

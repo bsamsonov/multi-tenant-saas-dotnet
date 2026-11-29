@@ -19,7 +19,8 @@ builder.Services.AddSingleton<IEntitlementGenerations, EntitlementGenerations>()
 builder.AddEntitlementMessaging();
 builder.Services.AddTenantPlanRateLimiting(builder.Configuration);
 
-builder.AddPlatformProxy();
+builder.AddPlatformProxy()
+    .AddWebsiteProxy();
 builder.AddCommerceProxy();
 builder.Services.AddCommerceAdminProxy();
 
@@ -42,6 +43,7 @@ app.MapBffEndpoints();
 app.MapModuleEndpoints();
 app.MapCommerceProxy();
 app.MapCommerceAdminProxy();
+app.MapWebsiteProxy();
 app.MapReverseProxy();
 
 app.Run();

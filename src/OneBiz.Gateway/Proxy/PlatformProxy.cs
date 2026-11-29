@@ -20,7 +20,7 @@ internal static class PlatformProxy
     private const string ReportsRouteId = "platform-reports";
     private const string TenantHeader = "X-Tenant-Id";
 
-    public static WebApplicationBuilder AddPlatformProxy(this WebApplicationBuilder builder)
+    public static IReverseProxyBuilder AddPlatformProxy(this WebApplicationBuilder builder)
     {
         var routes = CreateRoutes();
 
@@ -37,7 +37,7 @@ internal static class PlatformProxy
             },
         ];
 
-        builder.Services.AddReverseProxy()
+        return builder.Services.AddReverseProxy()
             .LoadFromMemory(routes, clusters)
             .AddServiceDiscoveryDestinationResolver()
             .AddTransforms(context =>
@@ -52,8 +52,6 @@ internal static class PlatformProxy
                 context.AddRequestTransform(AttachUserContextAsync);
                 context.AddResponseTransform(InvalidateEntitlementsAsync);
             });
-
-        return builder;
     }
 
     internal static RouteConfig[] CreateRoutes() =>

@@ -15,7 +15,8 @@ internal static class RateLimitServices
         services.AddMemoryCache();
         services.AddRateLimiter(options => options
             .AddPolicy<string, TenantPlanRateLimiterPolicy>(TenantPlanRateLimiterPolicy.Name)
-            .AddPolicy<string, BillingRateLimiterPolicy>(BillingRateLimiterPolicy.Name));
+            .AddPolicy<string, BillingRateLimiterPolicy>(BillingRateLimiterPolicy.Name)
+            .AddPolicy<string, AnonymousRateLimiterPolicy>(AnonymousRateLimiterPolicy.Name));
         return services;
     }
 }

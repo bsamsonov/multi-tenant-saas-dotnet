@@ -8,6 +8,9 @@ namespace OneBiz.Gateway.Auth;
 
 internal static class BffAuthentication
 {
+    // __Host- prefix: the browser accepts the cookie only with Secure, Path=/ and no Domain.
+    public const string SessionCookieName = "__Host-onebiz";
+
     public static WebApplicationBuilder AddBffAuthentication(this WebApplicationBuilder builder)
     {
         var oidc = builder.Configuration.GetSection("Oidc");
@@ -27,8 +30,7 @@ internal static class BffAuthentication
             })
             .AddCookie(options =>
             {
-                // __Host- prefix: the browser accepts the cookie only with Secure, Path=/ and no Domain.
-                options.Cookie.Name = "__Host-onebiz";
+                options.Cookie.Name = SessionCookieName;
                 options.Cookie.HttpOnly = true;
                 options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
                 options.Cookie.SameSite = SameSiteMode.Lax;
