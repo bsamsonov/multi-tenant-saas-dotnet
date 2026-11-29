@@ -19,7 +19,7 @@ function Main() {
     return (
       <div>
         <p role="alert">{state.message}</p>
-        <button type="button" onClick={refresh}>
+        <button type="button" onClick={() => void refresh()}>
           Try again
         </button>
       </div>

@@ -1,40 +1,37 @@
 import { useState } from 'react'
-import { ApiError, postJson, SessionExpiredError } from '../api/http.ts'
 import type { ModuleInfo } from '../modules.ts'
-import { parseTenant } from '../tenant/parsers.ts'
 import { useTenant } from '../tenant/TenantProvider.tsx'
 
 export const FORBIDDEN_MESSAGE = 'Only a tenant admin can change the plan.'
 export const TOO_MANY_MESSAGE = 'Too many plan changes. Try again in a minute.'
 export const UPGRADE_FAILED_MESSAGE = 'Could not change the plan. Try again.'
+export const RELOAD_FAILED_MESSAGE = 'Could not reload your plan. Try again.'
 
 export function ModulePage({ module }: { module: ModuleInfo }) {
-  const { state, accessOf, replaceTenant, refresh } = useTenant()
-  const [busy, setBusy] = useState(false)
+  const { state, accessOf, changePlan, planChangePending } = useTenant()
   const [message, setMessage] = useState<string | null>(null)
   const access = accessOf(module)
 
   async function upgrade(planCode: string) {
-    setBusy(true)
     setMessage(null)
-    try {
-      replaceTenant(parseTenant(await postJson<unknown>('/api/platform/subscription', { planCode })))
-    } catch (error) {
-      if (error instanceof SessionExpiredError) {
-        return
-      }
-
-      if (error instanceof ApiError && error.status === 409) {
-        refresh()
-      } else if (error instanceof ApiError && error.status === 403) {
+    const result = await changePlan(planCode)
+    switch (result.status) {
+      case 'forbidden':
         setMessage(FORBIDDEN_MESSAGE)
-      } else if (error instanceof ApiError && error.status === 429) {
+        break
+      case 'tooMany':
         setMessage(TOO_MANY_MESSAGE)
-      } else {
+        break
+      case 'failed':
         setMessage(UPGRADE_FAILED_MESSAGE)
-      }
-    } finally {
-      setBusy(false)
+        break
+      case 'conflict':
+        if (!result.reloaded) {
+          setMessage(RELOAD_FAILED_MESSAGE)
+        }
+        break
+      default:
+        break
     }
   }
 
@@ -61,7 +58,7 @@ export function ModulePage({ module }: { module: ModuleInfo }) {
             {module.title} is available on the {upgradeTo.name} plan.{' '}
             {currentPlan ? `Your tenant is on ${currentPlan.name}.` : 'Your tenant has no plan.'}
           </p>
-          <button type="button" disabled={busy} onClick={() => void upgrade(upgradeTo.code)}>
+          <button type="button" disabled={planChangePending} onClick={() => void upgrade(upgradeTo.code)}>
             Upgrade to {upgradeTo.name}
           </button>
         </>

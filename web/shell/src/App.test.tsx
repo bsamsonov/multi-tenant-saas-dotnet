@@ -423,6 +423,64 @@ describe('module page', () => {
     expect(calls('GET /api/platform/tenant')).toHaveLength(2)
   })
 
+  it('shows a message when the reload after a 409 fails, and keeps the button disabled during the reload', async () => {
+    let conflict = false
+    const reload = deferred()
+    const { u, button } = await openWebsite({
+      'POST /api/platform/subscription': () => {
+        conflict = true
+        return problem(409)
+      },
+      'GET /api/platform/tenant': () => (conflict ? reload.promise : ok(tenantOn('free'))),
+    })
+
+    await u.click(button)
+
+    expect(screen.getByRole('button', { name: 'Upgrade to Growth' })).toBeDisabled()
+    await act(async () => reload.resolve(problem(500)))
+    expect(await screen.findByText('Could not reload your plan. Try again.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Upgrade to Growth' })).toBeEnabled()
+  })
+
+  it('does not start a second plan change from another route while one is pending', async () => {
+    const reply = deferred()
+    const { u, button } = await openWebsite({ 'POST /api/platform/subscription': () => reply.promise })
+    await u.click(button)
+
+    await u.click(within(switcher()).getByRole('link', { name: /Reports/ }))
+
+    const proButton = screen.getByRole('button', { name: 'Upgrade to Pro' })
+    expect(proButton).toBeDisabled()
+    await u.click(proButton)
+    expect(calls('POST /api/platform/subscription')).toHaveLength(1)
+
+    await act(async () => reply.resolve(ok(tenantOn('growth'))))
+    await u.click(within(switcher()).getByRole('link', { name: /Website/ }))
+    expect(await screen.findByText("This module's page is not built yet.")).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Website' })).toBeInTheDocument()
+  })
+
+  it('does not store a plan change answer for another tenant: it reloads instead', async () => {
+    const reload = deferred()
+    let switched = false
+    const { u, button } = await openWebsite({
+      'POST /api/platform/subscription': () => {
+        switched = true
+        return ok({ ...tenantOn('growth'), slug: 'bakery-b', name: 'Bakery B' })
+      },
+      'GET /api/platform/tenant': () => (switched ? reload.promise : ok(tenantOn('free'))),
+    })
+
+    await u.click(button)
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/loading/i)
+    expect(screen.queryByText('Bakery B')).not.toBeInTheDocument()
+    expect(calls('GET /api/platform/tenant')).toHaveLength(2)
+    await act(async () => reload.resolve(ok({ ...tenantOn('pro'), slug: 'bakery-b', name: 'Bakery B' })))
+    expect(await within(banner()).findByText('Bakery B')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('shows text only when no plan offers the module', async () => {
     route({ 'GET /api/platform/plans': () => ok(plans.filter((p) => p.code === 'free')) })
     window.history.replaceState(null, '', '/website')
@@ -489,6 +547,44 @@ describe('applyDenial', () => {
 
     expect(within(switcher()).getByLabelText('Not available on your plan')).toBeInTheDocument()
     await act(async () => refresh.resolve(ok(tenantOn('free'))))
+  })
+})
+
+describe('applyDenial in one batch', () => {
+  function DoubleDenier() {
+    const { applyDenial } = useTenant()
+    const deny = (module: string, upgradeTo: string) =>
+      applyDenial(
+        new ModuleNotInPlanError(
+          { type: 'https://onebiz.dev/problems/module-not-in-plan' },
+          { module, currentPlan: 'pro', upgradeTo, upgradeUrl: '/billing' },
+        ),
+      )
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          deny('website', 'growth')
+          deny('reports', 'pro')
+        }}
+      >
+        Deny both
+      </button>
+    )
+  }
+
+  it('keeps both denials when they are applied before a render', async () => {
+    const u = userEvent.setup()
+    route({ 'GET /api/platform/tenant': () => ok(tenantOn('pro')) })
+    renderApp(undefined, <DoubleDenier />)
+    await within(banner()).findByText('Pro')
+    expect(within(switcher()).queryAllByRole('img')).toHaveLength(0)
+
+    route({ 'GET /api/platform/tenant': () => problem(500) })
+    await u.click(screen.getByRole('button', { name: 'Deny both' }))
+
+    expect(within(switcher()).getByLabelText('Available on Growth')).toBeInTheDocument()
+    expect(within(switcher()).getByLabelText('Available on Pro')).toBeInTheDocument()
   })
 })
 

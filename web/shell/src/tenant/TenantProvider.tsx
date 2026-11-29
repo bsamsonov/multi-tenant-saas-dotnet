@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { apiFetch, ApiError, SessionExpiredError, type ModuleNotInPlanError } from '../api/http.ts'
+import { apiFetch, ApiError, postJson, SessionExpiredError, type ModuleNotInPlanError } from '../api/http.ts'
 import type { ModuleInfo } from '../modules.ts'
 import { useSession } from '../session/SessionProvider.tsx'
 import { moduleAccess, type ModuleAccess } from './access.ts'
@@ -20,14 +20,33 @@ export type TenantState =
   | { readonly status: 'noTenant' }
   | { readonly status: 'error'; readonly message: string }
 
+/** What a plan change came to; the page maps it to a message. */
+export type ChangePlanResult =
+  | { readonly status: 'changed' }
+  /** The answer was for another tenant than the one on screen: it was dropped and the shell reloaded. */
+  | { readonly status: 'tenantChanged' }
+  /** Another plan change is still running: nothing was sent. */
+  | { readonly status: 'busy' }
+  | { readonly status: 'sessionExpired' }
+  /** 409: already on this plan. `reloaded` tells whether the fresh data was stored. */
+  | { readonly status: 'conflict'; readonly reloaded: boolean }
+  | { readonly status: 'forbidden' }
+  | { readonly status: 'tooMany' }
+  | { readonly status: 'failed' }
+
 export interface TenantContextValue {
   readonly state: TenantState
-  /** Reloads the tenant and the plans. In `ready` it happens in the background (the data stays on screen). */
-  refresh(): void
+  /**
+   * Reloads the tenant and the plans. In `ready` it happens in the background (the data stays on screen).
+   * Resolves to true when fresh data was stored.
+   */
+  refresh(): Promise<boolean>
+  /** True while a plan change runs, on any route: every upgrade button is disabled. */
+  readonly planChangePending: boolean
   /** A 403 module-not-in-plan from an API: the module is locked at once (the server's upgradeTo wins). */
   applyDenial(error: ModuleNotInPlanError): void
-  /** Puts a tenant the server just returned (a plan change) into the store. */
-  replaceTenant(tenant: Tenant): void
+  /** Changes the plan; refuses to start while another change is pending. A 200 replaces the tenant. */
+  changePlan(planCode: string): Promise<ChangePlanResult>
   /** Access of the module for the current tenant; `open` until the tenant data is ready. */
   accessOf(module: ModuleInfo): ModuleAccess
 }
@@ -44,7 +63,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   // Only the latest request may write: an older answer must not overwrite a newer plan.
   const requestId = useRef(0)
 
-  const load = useCallback(async (background: boolean) => {
+  const load = useCallback(async (background: boolean): Promise<boolean> => {
     const id = ++requestId.current
     if (!background) {
       setState({ status: 'loading' })
@@ -59,14 +78,17 @@ export function TenantProvider({ children }: { children: ReactNode }) {
       const plans = parsePlans(plansRaw)
       if (id === requestId.current) {
         setState({ status: 'ready', tenant, plans, denied: {} })
+        return true
       }
+
+      return false
     } catch (error) {
       if (id !== requestId.current || error instanceof SessionExpiredError) {
-        return // the session layer owns an expired session
+        return false // the session layer owns an expired session
       }
 
       if (background) {
-        return // keep what is on screen
+        return false // keep what is on screen
       }
 
       setState(
@@ -74,6 +96,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
           ? { status: 'noTenant' }
           : { status: 'error', message: TENANT_FAILED_MESSAGE },
       )
+      return false
     }
   }, [])
 
@@ -96,35 +119,73 @@ export function TenantProvider({ children }: { children: ReactNode }) {
     }
   }, [signedIn, slug, load])
 
-  const refresh = useCallback(() => {
+  const refresh = useCallback((): Promise<boolean> => {
     if (!signedIn || slug === null || slug === undefined) {
-      return
+      return Promise.resolve(false)
     }
 
-    void load(stateRef.current.status === 'ready')
+    return load(stateRef.current.status === 'ready')
   }, [signedIn, slug, load])
 
   const applyDenial = useCallback(
     (error: ModuleNotInPlanError) => {
-      const current = stateRef.current
-      if (current.status === 'ready') {
-        setState({ ...current, denied: { ...current.denied, [error.module]: error.upgradeTo } })
-      }
+      setState((prev) =>
+        prev.status === 'ready' ? { ...prev, denied: { ...prev.denied, [error.module]: error.upgradeTo } } : prev,
+      )
 
-      refresh()
+      void refresh()
     },
     [refresh],
   )
 
-  const replaceTenant = useCallback((tenant: Tenant) => {
-    const current = stateRef.current
-    if (current.status !== 'ready') {
-      return
-    }
+  const [planChangePending, setPlanChangePending] = useState(false)
+  const planChangeRunning = useRef(false)
 
-    requestId.current++
-    setState({ ...current, tenant, denied: {} })
-  }, [])
+  const changePlan = useCallback(
+    async (planCode: string): Promise<ChangePlanResult> => {
+      if (planChangeRunning.current) {
+        return { status: 'busy' }
+      }
+
+      planChangeRunning.current = true
+      setPlanChangePending(true)
+      try {
+        const tenant = parseTenant(await postJson<unknown>('/api/platform/subscription', { planCode }))
+        const current = stateRef.current
+        if (current.status !== 'ready' || current.tenant.slug !== tenant.slug) {
+          // The session may now belong to another tenant: do not store the answer, load what the session has.
+          await load(false)
+          return { status: 'tenantChanged' }
+        }
+
+        requestId.current++
+        setState({ ...current, tenant, denied: {} })
+        return { status: 'changed' }
+      } catch (error) {
+        if (error instanceof SessionExpiredError) {
+          return { status: 'sessionExpired' }
+        }
+
+        if (error instanceof ApiError && error.status === 409) {
+          return { status: 'conflict', reloaded: await refresh() }
+        }
+
+        if (error instanceof ApiError && error.status === 403) {
+          return { status: 'forbidden' }
+        }
+
+        if (error instanceof ApiError && error.status === 429) {
+          return { status: 'tooMany' }
+        }
+
+        return { status: 'failed' }
+      } finally {
+        planChangeRunning.current = false
+        setPlanChangePending(false)
+      }
+    },
+    [load, refresh],
+  )
 
   const accessOf = useCallback(
     (module: ModuleInfo): ModuleAccess => {
@@ -145,8 +206,8 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo(
-    () => ({ state, refresh, applyDenial, replaceTenant, accessOf }),
-    [state, refresh, applyDenial, replaceTenant, accessOf],
+    () => ({ state, refresh, planChangePending, applyDenial, changePlan, accessOf }),
+    [state, refresh, planChangePending, applyDenial, changePlan, accessOf],
   )
 
   return <TenantContext value={value}>{children}</TenantContext>
