@@ -1,3 +1,4 @@
+using Npgsql;
 using OneBiz.Contracts;
 using Polly.CircuitBreaker;
 using Polly.Timeout;
@@ -22,12 +23,14 @@ public static class SiteProvisioningHandlers
 
     /// <summary>
     /// The failures worth retrying, matching the retry rule in <see cref="Configure"/>: 5xx, network, timeout and open-circuit
-    /// errors. A 4xx rejection will not heal by waiting.
+    /// errors, plus transient PostgreSQL failures (<see cref="NpgsqlException.IsTransient"/>: dropped connection, timeout, exhausted pool)
+    /// that surface while a tenant or sites-client advisory lock is taken. A 4xx rejection will not heal by waiting.
     /// </summary>
     internal static bool IsTransient(Exception exception) => exception switch
     {
         WebsiteProvisioningException failure => failure.StatusCode is null || (int)failure.StatusCode >= 500,
         HttpRequestException or TimeoutException or TimeoutRejectedException or BrokenCircuitException => true,
+        NpgsqlException { IsTransient: true } => true,
         TaskCanceledException canceled => canceled.InnerException is TimeoutException,
         _ => false,
     };

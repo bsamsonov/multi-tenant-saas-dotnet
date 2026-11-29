@@ -33,6 +33,9 @@ internal sealed class SiteReconciliationLock(
     /// <summary>Test seam: runs right after the server granted the sites-client lock, to simulate a failure at that moment.</summary>
     internal Func<CancellationToken, Task>? AfterSitesClientLockGranted { get; set; }
 
+    /// <summary>Test seam: runs before a tenant lock is taken (before the connection is opened), to simulate a database failure at that moment.</summary>
+    internal Func<Guid, CancellationToken, Task>? BeforeTenantLockAcquire { get; set; }
+
     internal static NpgsqlDataSource CreateDataSource(string connectionString)
     {
         var builder = new NpgsqlConnectionStringBuilder(connectionString)
@@ -50,6 +53,11 @@ internal sealed class SiteReconciliationLock(
     public async Task<Lease> AcquireAsync(Guid tenantId, CancellationToken cancellationToken)
     {
         var key = Key(tenantId);
+
+        if (BeforeTenantLockAcquire is { } before)
+        {
+            await before(tenantId, cancellationToken);
+        }
 
         var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         try

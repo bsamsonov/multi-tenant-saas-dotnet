@@ -393,12 +393,21 @@ public sealed class SiteSsoReconciliationTests : IClassFixture<PlatformApiFactor
     public async Task StartupResyncRetriesATenantAfterTransientKeycloakFailuresWithoutAnyNewEvent()
     {
         var resync = _factory.Services.GetRequiredService<SiteResyncService>();
+        await CreateTenantAsync(PlanCatalog.Growth);
+        await resync.ResyncAllAsync(Ct);
+        var runningSites = _factory.Keycloak.RedirectUris.Length;
+        Assert.True(runningSites >= 2);
+
+        // Two transient failures hit the first tenant of the scan; a retry registers it, a skipped tenant would be missing.
+        _factory.Keycloak.ResetRealm();
+        _factory.WebsiteSites.Reset();
         _factory.Keycloak.FailNextAdminCall(HttpStatusCode.ServiceUnavailable);
         _factory.Keycloak.FailNextAdminCall(HttpStatusCode.BadGateway);
 
         await resync.ResyncAllAsync(Ct);
 
-        // Seeded bakery-b is the running site: two failed lookups, then the registration went through on the third try.
+        Assert.Equal(runningSites, _factory.Keycloak.RedirectUris.Length);
+        Assert.Equal(runningSites, _factory.Keycloak.PostLogoutRedirectUris.Length);
         Assert.Contains("https://bakery-b.dev.localhost:7010/signin-oidc", _factory.Keycloak.RedirectUris);
         Assert.Contains("https://bakery-b.dev.localhost:7010/signout-callback-oidc", _factory.Keycloak.PostLogoutRedirectUris);
         Assert.Contains(_factory.WebsiteSites.Puts, p => p.Slug == "bakery-b" && p.Enabled);

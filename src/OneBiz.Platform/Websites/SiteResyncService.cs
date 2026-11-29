@@ -99,7 +99,7 @@ internal sealed partial class SiteResyncService(
     private async Task ResyncTenantAsync(Guid tenantId, CancellationToken cancellationToken)
     {
         var attempts = Math.Max(1, options.Value.ResyncTenantAttempts);
-        var delay = options.Value.ResyncTenantRetryDelay;
+        var delay = ClampDelay(options.Value.ResyncTenantRetryDelay);
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -125,9 +125,15 @@ internal sealed partial class SiteResyncService(
             }
 
             await Task.Delay(delay, timeProvider, cancellationToken);
-            delay = delay + delay;
+            delay = ClampDelay(delay + delay);
         }
     }
+
+    /// <summary>Clamps a retry delay to [0, <see cref="WebsiteProvisionerOptions.MaxResyncTenantRetryDelay"/>] so doubling can never overflow or go negative.</summary>
+    internal static TimeSpan ClampDelay(TimeSpan delay) =>
+        delay < TimeSpan.Zero ? TimeSpan.Zero
+        : delay > WebsiteProvisionerOptions.MaxResyncTenantRetryDelay ? WebsiteProvisionerOptions.MaxResyncTenantRetryDelay
+        : delay;
 
     private async Task<bool> WaitForApplicationStartedAsync(CancellationToken stoppingToken)
     {

@@ -474,18 +474,168 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
     public async Task CancelledSitesClientLockAcquireLeavesTheLockFree()
     {
         var dataSource = _factory.Services.GetRequiredKeyedService<NpgsqlDataSource>(WebsiteProvisioningServices.LockDataSourceKey);
-        var reconciliationLock = new SiteReconciliationLock(dataSource);
-
-        await using var holder = await reconciliationLock.AcquireAsync(Guid.NewGuid(), Ct);
-        await using var holderClient = await holder.AcquireSitesClientAsync(Ct);
-        await using var waiter = await reconciliationLock.AcquireAsync(Guid.NewGuid(), Ct);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        cancel.CancelAfter(TimeSpan.FromMilliseconds(300));
+        var reconciliationLock = new SiteReconciliationLock(dataSource)
+        {
+            // The server has granted the lock when the token is cancelled right after the grant.
+            AfterSitesClientLockGranted = async token =>
+            {
+                await cancel.CancelAsync();
+                token.ThrowIfCancellationRequested();
+            },
+        };
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter.AcquireSitesClientAsync(cancel.Token));
+        await using var lease = await reconciliationLock.AcquireAsync(Guid.NewGuid(), Ct);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => lease.AcquireSitesClientAsync(cancel.Token));
 
-        await holderClient.DisposeAsync();
+        // Another session can take the sites-client lock although the cancelled lease still holds its tenant connection.
         Assert.True(await TryLockSitesClientFromAnotherSessionAsync(dataSource));
+    }
+
+    [Fact]
+    public async Task StartupResyncRetriesATenantAfterATransientDatabaseFailureWhileItsLockIsTaken()
+    {
+        var resync = _factory.Services.GetRequiredService<SiteResyncService>();
+        var reconciliationLock = _factory.Services.GetRequiredService<SiteReconciliationLock>();
+        var failedTenants = new HashSet<Guid>();
+        // Every tenant loses its first lock attempt, whatever the scan order is.
+        reconciliationLock.BeforeTenantLockAcquire = (tenantId, _) =>
+        {
+            if (!failedTenants.Add(tenantId))
+            {
+                return Task.CompletedTask;
+            }
+
+            throw new NpgsqlException("simulated dropped connection", new IOException("connection reset"));
+        };
+
+        try
+        {
+            await resync.ResyncAllAsync(Ct);
+        }
+        finally
+        {
+            reconciliationLock.BeforeTenantLockAcquire = null;
+        }
+
+        var tenants = await CountTenantsAsync();
+        Assert.Equal(tenants, failedTenants.Count);
+        Assert.Equal(tenants, _factory.WebsiteSites.Puts.Select(p => p.Slug).Distinct().Count());
+        Assert.Contains(_factory.WebsiteSites.Puts, p => p.Slug == "bakery-b" && p.Enabled);
+    }
+
+    [Fact]
+    public async Task StartupResyncDoesNotRetryANonTransientDatabaseFailure()
+    {
+        var resync = _factory.Services.GetRequiredService<SiteResyncService>();
+        var reconciliationLock = _factory.Services.GetRequiredService<SiteReconciliationLock>();
+        var calls = 0;
+        reconciliationLock.BeforeTenantLockAcquire = (_, _) =>
+        {
+            calls++;
+            throw new NpgsqlException("simulated permanent failure");
+        };
+
+        try
+        {
+            await resync.ResyncAllAsync(Ct);
+        }
+        finally
+        {
+            reconciliationLock.BeforeTenantLockAcquire = null;
+        }
+
+        // One attempt per tenant, no retries.
+        Assert.Equal(await CountTenantsAsync(), calls);
+    }
+
+    [Fact]
+    public async Task StartupResyncCapsTheDoubledRetryDelay()
+    {
+        var reconciliationLock = _factory.Services.GetRequiredService<SiteReconciliationLock>();
+        reconciliationLock.BeforeTenantLockAcquire = (_, _) =>
+            throw new NpgsqlException("simulated dropped connection", new IOException("connection reset"));
+        var timeProvider = new RecordingTimeProvider();
+        using var resync = new SiteResyncService(
+            _factory.Services.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new WebsiteProvisionerOptions
+            {
+                ClientSecret = "site-provisioner-test-secret",
+                ResyncTenantAttempts = 6,
+                ResyncTenantRetryDelay = TimeSpan.FromSeconds(40),
+            }),
+            _factory.Services.GetRequiredService<IHostApplicationLifetime>(),
+            timeProvider,
+            NullLogger<SiteResyncService>.Instance);
+
+        try
+        {
+            await resync.ResyncAllAsync(Ct);
+        }
+        finally
+        {
+            reconciliationLock.BeforeTenantLockAcquire = null;
+        }
+
+        // Per tenant: 40 s, then 80 s capped to one minute and every further retry at the cap (5 retries, 4 of them capped).
+        var tenants = await CountTenantsAsync();
+        Assert.Equal(5 * tenants, timeProvider.Delays.Count);
+        Assert.All(timeProvider.Delays, d => Assert.True(d <= WebsiteProvisionerOptions.MaxResyncTenantRetryDelay));
+        Assert.Equal(4 * tenants, timeProvider.Delays.Count(d => d == WebsiteProvisionerOptions.MaxResyncTenantRetryDelay));
+    }
+
+    [Theory]
+    [InlineData(1, 0, true)]
+    [InlineData(4, 5, true)]
+    [InlineData(WebsiteProvisionerOptions.MaxResyncTenantAttempts, 60, true)]
+    [InlineData(0, 5, false)]
+    [InlineData(-1, 5, false)]
+    [InlineData(WebsiteProvisionerOptions.MaxResyncTenantAttempts + 1, 5, false)]
+    [InlineData(4, -1, false)]
+    [InlineData(4, 61, false)]
+    public void ProvisionerOptionsValidateTheResyncRetrySettings(int attempts, int delaySeconds, bool valid)
+    {
+        var options = new WebsiteProvisionerOptions
+        {
+            ClientSecret = "secret",
+            ResyncTenantAttempts = attempts,
+            ResyncTenantRetryDelay = TimeSpan.FromSeconds(delaySeconds),
+        };
+
+        Assert.Equal(valid, options.IsValid);
+    }
+
+    [Fact]
+    public void TheRetryDelayIsClampedSoDoublingCannotOverflow()
+    {
+        Assert.Equal(TimeSpan.Zero, SiteResyncService.ClampDelay(TimeSpan.FromSeconds(-5)));
+        Assert.Equal(TimeSpan.FromSeconds(5), SiteResyncService.ClampDelay(TimeSpan.FromSeconds(5)));
+        Assert.Equal(WebsiteProvisionerOptions.MaxResyncTenantRetryDelay, SiteResyncService.ClampDelay(TimeSpan.MaxValue));
+    }
+
+    [Fact]
+    public void ResyncRetryClassifiesTransientNpgsqlFailuresAsTransient()
+    {
+        Assert.True(SiteProvisioningHandlers.IsTransient(new NpgsqlException("lost", new IOException())));
+        Assert.True(SiteProvisioningHandlers.IsTransient(new NpgsqlException("pool exhausted", new TimeoutException())));
+        Assert.False(SiteProvisioningHandlers.IsTransient(new NpgsqlException("bad")));
+    }
+
+    private async Task<int> CountTenantsAsync()
+    {
+        await using var owner = _factory.CreateOwnerContext();
+        return await owner.Tenants.CountAsync(Ct);
+    }
+
+    private sealed class RecordingTimeProvider : TimeProvider
+    {
+        public ConcurrentQueue<TimeSpan> Delays { get; } = new();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Delays.Enqueue(dueTime);
+            return base.CreateTimer(callback, state, TimeSpan.FromMilliseconds(1), period);
+        }
     }
 
     private static async Task<bool> TryLockSitesClientFromAnotherSessionAsync(NpgsqlDataSource dataSource)
