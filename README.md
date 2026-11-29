@@ -205,25 +205,32 @@ refused (`403`), because they would outlive the OneBiz session. Product images u
 Tenant websites run on a single Orchard Core host (`src/OneBiz.Website`) backed by one PostgreSQL database (`website`)
 using the Bridge model: one Orchard tenant with its own table prefix per platform tenant. The `Default` tenant is
 host-only (auto-set up with the `SaaS` recipe, prefix `host`, admin `host-admin` and an Aspire secret password) and stays
-internal; unmatched prefixes return `404` instead of falling back to it.
+internal; unmatched hosts and prefixes return `404` instead of falling back to it. Each site tenant is bound to the host
+`{slug}.{OneBiz:Sites:Domain}` (default `dev.localhost`, validated as DNS labels) with an empty prefix, and keeps its slug
+in the shell setting `OneBizSlug`. A shell created earlier with the slug as prefix is moved to its host by the next
+provisioning `PUT` (shell reloaded, data untouched); until then the slug is read from the prefix.
 
-Public tenant sites are served on a **separate origin** configured by `Website:PublicOrigin` (default
-`https://localhost:7010`, exposed as the gateway's external `sites` HTTPS endpoint in the AppHost) at
-`https://localhost:7010/{slug}/...`. Tenant-controlled HTML and scripts must not share an origin with the BFF
-(`https://localhost:7008`), or a script on a tenant page would be same-origin with `/api/**` and `/bff/**` and could
-send `X-CSRF: 1` to read authenticated responses as the visiting user (cross-tenant data access). Using a distinct port
-in development puts tenant pages in a separate browser origin for the same-origin policy and CORS; in production each
-site moves to a separate registrable domain (`{slug}.<sites-domain>`, and later custom domains) so cookies are isolated
-across domains as well.
+Every tenant site has its **own browser origin** `https://{slug}.dev.localhost:7010/` (gateway `sites` HTTPS endpoint,
+`Website:PublicOrigin` gives scheme and port, `Website:SitesDomain` the domain, default `dev.localhost`; the .NET dev
+certificate covers `*.dev.localhost` and `*.localhost` resolves to loopback, so no hosts file is needed). Tenant-controlled
+HTML and scripts must be neither same-origin with the BFF (`https://localhost:7008`, whose `/api/**` and `/bff/**` they
+could call with `X-CSRF: 1`) nor with another site: an Administrator can disable the HTML sanitizer, and path-scoped
+cookies on one shared origin would not stop a script of site A from reading the admin pages of site B that a visitor is
+signed in to. Cookies of a site are host-only. In production the sites domain becomes a registrable domain of its own
+(and later custom domains).
 
-On the sites origin, the gateway forwards `/{slug}/**` unchanged to the website host with `X-Forwarded-Host` and
-`X-Forwarded-Proto` (dropping `X-Forwarded-Prefix`), bypasses BFF CSRF, session authentication and tenant-plan lookups,
-and still strips the gateway session cookie, `Authorization`, `X-Tenant-Id` and `X-CSRF` upstream (cookies are not
-port-isolated). Anonymous rate limiting applies to forwarded site traffic only; `/`, `/host/**`, `/health`, `/alive`,
-and every non-website gateway surface (BFF, `/api/**`, `/apps/**`, static files) return `404` locally. On the app
-origin (`https://localhost:7008`), nothing is proxied to the website: `/sites/{slug}/...` redirects (`302`) to
-`{PublicOrigin}/{slug}/...`, `/sites`, `/sites/` and `/sites/host/**` stay `404`, and `/apps/storefront/**` on Growth
-or above redirects (`302`) to `{PublicOrigin}/{selected-tenant}/admin`.
+On the sites listener (selected by port), the gateway picks the site by `Host`: `{slug}.{SitesDomain}` with a valid,
+non-reserved slug and the configured port. It forwards the request path unchanged to the website host with
+`X-Forwarded-Host` (that host, lowercase) and `X-Forwarded-Proto` (dropping `X-Forwarded-Prefix`), bypasses BFF CSRF,
+session authentication and tenant-plan lookups, and still strips the gateway session cookie, `Authorization`,
+`X-Tenant-Id` and `X-CSRF` upstream. Anonymous rate limiting applies to forwarded site traffic only. On a site host
+`/host/**`, `/health`, `/alive` and `/bff/**` return `404` locally; a name below the sites domain that is no site
+(`host.dev.localhost`, `a.b.dev.localhost`) returns `404`, a foreign `Host` or the wrong port `400`. The bare
+`https://localhost:7010/` is a `404` landing, except that old links `https://localhost:7010/{slug}/{rest}` get a `302` to
+`https://{slug}.dev.localhost:7010/{rest}` (query kept). On the app origin (`https://localhost:7008`) nothing is proxied
+to the website: `/sites/{slug}/...` redirects (`302`) to the site's origin (an invalid slug is `404`), `/sites`, `/sites/`
+and `/sites/host/**` stay `404`, and `/apps/storefront/**` on Growth or above redirects (`302`) to
+`https://{selected-tenant}.dev.localhost:7010/admin`.
 
 **Site provisioning:** The platform is the source of truth for which tenants have a website and pushes desired state to
 the website host's `OneBiz.Website.Provisioning` module (enabled only on the `Default` tenant) via idempotent
@@ -243,17 +250,17 @@ advisory lock, and re-reads current state under RLS; a startup resync (`Website:
 every tenant once on boot (retrying with backoff on transient startup failures) so seeded tenants get their sites and
 missed events self-heal.
 
-**Site admin sign-in:** Opening `https://localhost:7010/{slug}/admin` signs a tenant admin into that site's Orchard Core
+**Site admin sign-in:** Opening `https://{slug}.dev.localhost:7010/admin` signs a tenant admin into that site's Orchard Core
 admin via Keycloak single sign-on (`OneBiz.Website.Sso`, enabled only on site tenants and never on the `Default` tenant,
 configured from `OneBiz:SiteSso:*` process configuration rather than the Orchard database; missing configuration registers
 no scheme and fails closed while keeping public pages up). The confidential Keycloak client `onebiz-sites` uses
-Authorization Code + PKCE (`S256`) with wildcard redirect URIs on the sites origin (`${ONEBIZ_SITES_ORIGIN}/*`, an
-accepted trade-off because Keycloak only permits trailing wildcards and the sites origin serves tenant websites
-exclusively). On callback, the module inspects the back-channel access token and ID token and admits only users who belong
+Authorization Code + PKCE (`S256`); its redirect URI is `https://{slug}.dev.localhost:7010/signin-oidc` (callback paths sit
+at the site root). Keycloak allows a wildcard only at the end of a path, so the realm file lists no site URI: the platform
+registers the exact URIs of every site it reconciles to running (see below). On callback, the module inspects the back-channel access token and ID token and admits only users who belong
 to the Keycloak organization whose alias matches the site slug (ordinal comparison), hold the `tenant-admin` realm role,
 and have a verified e-mail; failing this access rule returns `403` and creates no Orchard user, whereas protocol and remote
 sign-in failures (such as a missing/unreadable access token, missing/invalid correlation cookie, or cancelled Keycloak login)
-return `400` with a retry link back to `/{slug}/admin`. Allowed users are created just in time with the `Administrator` role
+return `400` with a retry link back to `/admin`. Allowed users are created just in time with the `Administrator` role
 on that site only. Each site admin cookie is non-persistent and non-sliding and records the Keycloak sign-in timestamp
 (`onebiz_sso_at`) with an absolute deadline (`OneBiz:SiteSso:SessionLifetime`, default 30 minutes, validated `> 0`) enforced
 on every validation: unstamped or expired cookies are rejected and signed out, and local cookie re-issues preserve the
@@ -262,10 +269,27 @@ password sign-in is blocked in code on site tenants regardless of Orchard's
 `DisableLocalLogin` site setting (which remains enabled as a UI hint; the random-password `site-admin` account created at
 setup cannot sign in while SSO is enabled).
 The OIDC correlation and nonce cookies are renamed to `onebiz-site-corr.` and `onebiz-site-nonce.` (`Secure`, `HttpOnly`,
-`SameSite=None`) because the gateway's sites pipeline strips `.AspNetCore.Correlation.*`,
+`SameSite=None`, path `/signin-oidc`) and the admin session cookie has path `/`, all host-only; the names are distinct because the gateway's sites pipeline strips `.AspNetCore.Correlation.*`,
 `.AspNetCore.OpenIdConnect.Nonce.*` and `.AspNetCore.Antiforgery.*` in both directions to isolate the BFF login flow.
 Demo users `alice` and `bob` in `infra/keycloak/onebiz-realm.json` have fixed UUIDs so re-importing the realm on Keycloak
 restart preserves their `sub` claim and existing Orchard external login links.
+
+**Site redirect URIs in Keycloak:** Before the platform pushes a running site (`PUT`), the reconciler adds
+`https://{slug}.dev.localhost:7010/signin-oidc` to `redirectUris` and the exact `.../signout-callback-oidc` to the
+`post.logout.redirect.uris` attribute of the `onebiz-sites` client (an exact URI instead of a wildcard over the site origin,
+where tenant scripts may run; the attribute's default `+` is replaced by the explicit list). It uses the Keycloak admin REST
+API as the `onebiz-provisioner` service account (realm role `manage-clients` in the realm file, token as for organizations):
+`GET /admin/realms/onebiz/clients?clientId=onebiz-sites`, then `PUT /admin/realms/onebiz/clients/{id}` with the whole
+representation (without `secret`) only if a URI is missing. The read-modify-write runs under a PostgreSQL advisory lock
+(taken after the tenant's reconcile lock, on the same connection), so reconciles of different sites cannot overwrite each
+other. URIs are never removed, so a disabled site keeps them. Keycloak re-imports the realm on every stand start and the
+client comes back without site URIs; the startup resync reconciles every tenant and registers all running sites again. A
+Keycloak failure fails the reconcile before the website `PUT`: 5xx and network errors retry like the website calls, 4xx go to
+the error queue.
+
+Configuration (the AppHost sets all of them from one domain and port constant): gateway `Website:PublicOrigin`,
+`Website:ListenerPort`, `Website:SitesDomain`; website `OneBiz:Sites:Domain`; platform `Website:SitesOrigin` (required origin
+template with `{slug}`, e.g. `https://{slug}.dev.localhost:7010`) and `Website:SitesClientId` (default `onebiz-sites`).
 
 **Storefront:** The `OneBiz.Website.Storefront` module (enabled by the `OneBizStorefront` recipe and on every `PUT` for a
 running site, so older sites get it too; never on the `Default` tenant) shows the products of the site's own Medusa store.
