@@ -45,8 +45,8 @@ jobs:
 
       # Tests run on Microsoft.Testing.Platform (global.json); xunit.v3 provides the TRX reporter (--report-xunit-trx).
       # The integration tests start PostgreSQL, Redis and Keycloak with Testcontainers: they need the Docker daemon of
-      # the runner and access to docker.io and quay.io. Test assemblies run one at a time: started together they compete
-      # for CPU and two OrderNotificationTests in OneBiz.Platform.Tests time out (they pass alone and one by one).
+      # the runner and access to docker.io and quay.io. Test assemblies run one at a time: started together (likely competing
+      # for CPU, not proven) two OrderNotificationTests in OneBiz.Platform.Tests fail (they pass alone and one by one).
       - name: Test
         run: >
           dotnet test --no-build -c Release
