@@ -123,6 +123,9 @@ Open the gateway at `https://localhost:7008` and log in. Demo users (local Keycl
 On Linux, if the services cannot reach Keycloak over TLS, trust the dev certificate for OpenSSL:
 `dotnet dev-certs https --trust` and `export SSL_CERT_DIR="$HOME/.aspnet/dev-certs/trust:/usr/lib/ssl/certs"`.
 
+Tracing: Platform spans carry `onebiz.tenant_id` and `onebiz.tenant_slug`, Gateway and Medusa spans carry `onebiz.tenant_slug`.
+See a store event's trace with `aspire otel traces platform --search <order id>` or on the dashboard's Traces page.
+
 ```bash
 dotnet test     # integration tests start PostgreSQL in Docker (Testcontainers)
 ```
