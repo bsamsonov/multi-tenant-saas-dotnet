@@ -227,16 +227,21 @@ or above redirects (`302`) to `{PublicOrigin}/{selected-tenant}/admin`.
 
 **Site provisioning:** The platform is the source of truth for which tenants have a website and pushes desired state to
 the website host's `OneBiz.Website.Provisioning` module (enabled only on the `Default` tenant) via idempotent
-`PUT /host/api/onebiz/sites/{slug}` (`name`, `enabled`, and optional `commerce` store URL and publishable key; inspected
-with `GET /host/api/onebiz/sites/{slug}`). Calls authenticate with a dedicated Keycloak service-account client
+`PUT /host/api/onebiz/sites/{slug}` (`name`, required `enabled`, and optional `commerce` store URL and publishable key;
+inspected with `GET /host/api/onebiz/sites/{slug}`). Calls authenticate with a dedicated Keycloak service-account client
 (`onebiz-site-provisioner`, audience `onebiz-website`, `azp` verified) separate from `onebiz-provisioner`, failing closed
-when the authority is unconfigured. Each site tenant uses shell name `slug.Replace('-', '_')`, deterministic table prefix
-`t_` plus the first 10 lowercase hex characters of `SHA-256(slug)` (within PostgreSQL's 63-byte identifier limit), and
-the vetted `OneBizStorefront` setup recipe. Downgrading a tenant off the `website` module transitions its Orchard tenant
+when the authority is unconfigured. Each site tenant uses shell name `slug.Replace('-', '_')`, a random setup `Secret`,
+a random table prefix (`t_` plus 10 random lowercase hex characters stored in shell settings, within PostgreSQL's 63-byte
+identifier limit), and the vetted `OneBizStorefront` setup recipe. Retrying setup for an uninitialized shell allocates a
+fresh prefix first (logging the abandoned prefix at warning level for operator cleanup) and regenerates once if Orchard
+reports a prefix collision. Non-`Default` shells that are not `Running` (uninitialized, initializing, or disabled) are
+never publicly routable and return `404`. Downgrading a tenant off the `website` module transitions its Orchard tenant
 to `Disabled` so public requests return `404` while keeping its database tables and content intact for re-enabling.
-Platform consumes `tenant.*` and `subscription.*` from the durable RabbitMQ queue `platform.websites` as triggers and
-re-reads current state from PostgreSQL under RLS; a startup resync (`Website:Provisioner:ResyncOnStartup`) reconciles
-every tenant once on boot so seeded tenants get their sites and missed events self-heal.
+Platform consumes `tenant.*` and `subscription.*` from the durable RabbitMQ queue `platform.websites` as triggers,
+serializes reconciliation per tenant from the PostgreSQL read through the outbound PUT with a session-level PostgreSQL
+advisory lock, and re-reads current state under RLS; a startup resync (`Website:Provisioner:ResyncOnStartup`) reconciles
+every tenant once on boot (retrying with backoff on transient startup failures) so seeded tenants get their sites and
+missed events self-heal.
 
 ### Plans and module access
 
