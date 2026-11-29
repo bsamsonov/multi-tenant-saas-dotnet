@@ -243,6 +243,23 @@ advisory lock, and re-reads current state under RLS; a startup resync (`Website:
 every tenant once on boot (retrying with backoff on transient startup failures) so seeded tenants get their sites and
 missed events self-heal.
 
+**Site admin sign-in:** Opening `https://localhost:7010/{slug}/admin` signs a tenant admin into that site's Orchard Core
+admin via Keycloak single sign-on (`OneBiz.Website.Sso`, enabled only on site tenants and never on the `Default` tenant,
+configured from `OneBiz:SiteSso:*` process configuration rather than the Orchard database; missing configuration registers
+no scheme and fails closed while keeping public pages up). The confidential Keycloak client `onebiz-sites` uses
+Authorization Code + PKCE (`S256`) with wildcard redirect URIs on the sites origin (`${ONEBIZ_SITES_ORIGIN}/*`, an
+accepted trade-off because Keycloak only permits trailing wildcards and the sites origin serves tenant websites
+exclusively). On callback, the module inspects the back-channel access token and ID token and admits only users who belong
+to the Keycloak organization whose alias matches the site slug (ordinal comparison), hold the `tenant-admin` realm role,
+and have a verified e-mail; everyone else gets `403` and no Orchard user is created. Allowed users are created just in
+time with the `Administrator` role on that site only, while local password login is disabled on site tenants (the random-password
+`site-admin` account created at setup remains as an operator break-glass account, unusable while local login is off).
+The OIDC correlation and nonce cookies are renamed to `onebiz-site-corr.` and `onebiz-site-nonce.` (`Secure`, `HttpOnly`,
+`SameSite=None`) because the gateway's sites pipeline strips `.AspNetCore.Correlation.*`,
+`.AspNetCore.OpenIdConnect.Nonce.*` and `.AspNetCore.Antiforgery.*` in both directions to isolate the BFF login flow.
+Demo users `alice` and `bob` in `infra/keycloak/onebiz-realm.json` have fixed UUIDs so re-importing the realm on Keycloak
+restart preserves their `sub` claim and existing Orchard external login links.
+
 ### Plans and module access
 
 The gateway checks named authorization policies on `/apps/{module}/**` placeholder routes.
