@@ -1,4 +1,5 @@
 using System.Data;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
 namespace OneBiz.Platform.Websites;
@@ -10,30 +11,46 @@ namespace OneBiz.Platform.Websites;
 /// <remarks>
 /// Uses a session-level lock rather than a transaction-level lock so the control plane does not hold an open
 /// database transaction across outbound HTTP calls to the website host.
+/// Uses a dedicated <see cref="NpgsqlDataSource"/> so holding advisory locks cannot starve the main
+/// <c>platformdb</c> connection pool used by <see cref="SiteStateReader"/>.
 /// Key space: <c>hashtextextended("website-reconcile:{tenantId}", 1)</c>, distinct from
 /// <see cref="Billing.PlanChangeLock"/> (<c>"plan:{tenantId}"</c>, seed 0) and
 /// <see cref="Commerce.CommerceProjection"/> (<c>"{tenantId}:{orderId}"</c>, seed 0).
 /// </remarks>
-internal sealed class SiteReconciliationLock(IConfiguration configuration)
+internal sealed class SiteReconciliationLock(
+    [FromKeyedServices(WebsiteProvisioningServices.LockDataSourceKey)] NpgsqlDataSource dataSource)
 {
     private const long HashSeed = 1;
+    internal const int MaxPoolSize = 10;
+    internal const string ApplicationName = "onebiz-platform-site-lock";
+
+    internal static NpgsqlDataSource CreateDataSource(string connectionString)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            Pooling = true,
+            MinPoolSize = 0,
+            MaxPoolSize = MaxPoolSize,
+            ApplicationName = ApplicationName,
+            Multiplexing = false,
+        };
+
+        return new NpgsqlDataSourceBuilder(builder.ConnectionString).Build();
+    }
 
     public async Task<IAsyncDisposable> AcquireAsync(Guid tenantId, CancellationToken cancellationToken)
     {
-        var connectionString = configuration.GetConnectionString("platformdb")
-            ?? throw new InvalidOperationException("Connection string 'platformdb' is not configured.");
         var key = Key(tenantId);
 
-        var connection = new NpgsqlConnection(connectionString);
+        var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         try
         {
-            await connection.OpenAsync(cancellationToken);
             await ExecuteAdvisoryLockAsync(connection, "pg_advisory_lock", key, cancellationToken);
-            return new Lease(connection, key);
+            return new Lease(dataSource, connection, key);
         }
         catch
         {
-            await ReleaseAndDisposeAsync(connection, key);
+            await ReleaseAndDisposeAsync(dataSource, connection, key);
             throw;
         }
     }
@@ -53,7 +70,7 @@ internal sealed class SiteReconciliationLock(IConfiguration configuration)
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async Task ReleaseAndDisposeAsync(NpgsqlConnection connection, string key)
+    private static async Task ReleaseAndDisposeAsync(NpgsqlDataSource dataSource, NpgsqlConnection connection, string key)
     {
         try
         {
@@ -64,9 +81,9 @@ internal sealed class SiteReconciliationLock(IConfiguration configuration)
         }
         catch
         {
-            // If unlocking fails on a broken connection, clear the pool so PostgreSQL closes the backend session
-            // and drops any session-level advisory locks held by it.
-            NpgsqlConnection.ClearPool(connection);
+            // If unlocking fails on a broken connection, clear the lock pool so PostgreSQL closes the backend
+            // session and drops any session-level advisory locks held by it.
+            dataSource.Clear();
         }
         finally
         {
@@ -74,7 +91,7 @@ internal sealed class SiteReconciliationLock(IConfiguration configuration)
         }
     }
 
-    private sealed class Lease(NpgsqlConnection connection, string key) : IAsyncDisposable
+    private sealed class Lease(NpgsqlDataSource dataSource, NpgsqlConnection connection, string key) : IAsyncDisposable
     {
         private int _disposed;
 
@@ -85,7 +102,7 @@ internal sealed class SiteReconciliationLock(IConfiguration configuration)
                 return;
             }
 
-            await ReleaseAndDisposeAsync(connection, key);
+            await ReleaseAndDisposeAsync(dataSource, connection, key);
         }
     }
 }

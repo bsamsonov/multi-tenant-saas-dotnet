@@ -7,7 +7,7 @@ public interface ISiteReconciler
 
 internal sealed partial class SiteReconciler(
     SiteReconciliationLock reconciliationLock,
-    SiteStateReader stateReader,
+    ISiteStateReader stateReader,
     IWebsiteSites sites,
     ILogger<SiteReconciler> logger) : ISiteReconciler
 {

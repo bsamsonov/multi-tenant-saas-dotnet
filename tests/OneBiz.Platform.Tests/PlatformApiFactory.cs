@@ -54,6 +54,8 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 
     internal DbTransactionInterceptor? TransactionInterceptor { get; set; }
 
+    internal Action<Guid>? OnSiteStateReadStarting { get; set; }
+
     /// <summary>Stands in for Keycloak's organization API; tests inspect its calls and switch on failures.</summary>
     internal FakeOrganizationDirectory Organizations { get; } = new();
 
@@ -87,7 +89,7 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     }
 
     /// <summary>The API runs as the application role, exactly like in the AppHost, so RLS is part of every test.</summary>
-    private string AppConnectionString => new NpgsqlConnectionStringBuilder(_postgres.GetConnectionString())
+    internal string AppConnectionString => new NpgsqlConnectionStringBuilder(_postgres.GetConnectionString())
     {
         Username = PlatformDbOptions.AppRole,
         Password = AppRolePassword,
@@ -120,6 +122,8 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
             services.AddSingleton<IOrganizationDirectory>(Organizations);
             services.AddSingleton<IOwnerMailer>(Mailer);
             services.AddSingleton<IWebsiteSites>(WebsiteSites);
+            services.AddSingleton<ISiteStateReader>(sp =>
+                new ObservingSiteStateReader(sp.GetRequiredService<SiteStateReader>(), () => OnSiteStateReadStarting));
             services.AddDbContext<PlatformDbContext>((_, options) =>
             {
                 if (CommandInterceptor is { } interceptor)
@@ -191,6 +195,17 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
     private sealed class FixedTimeProvider : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class ObservingSiteStateReader(
+        SiteStateReader inner,
+        Func<Action<Guid>?> getOnReadStarting) : ISiteStateReader
+    {
+        public Task<SiteDesiredState?> ReadAsync(Guid tenantId, CancellationToken cancellationToken)
+        {
+            getOnReadStarting()?.Invoke(tenantId);
+            return inner.ReadAsync(tenantId, cancellationToken);
+        }
     }
 }
 

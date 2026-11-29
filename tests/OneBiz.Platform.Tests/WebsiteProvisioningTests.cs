@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Net;
 using System.Net.Http.Json;
@@ -8,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using OneBiz.Contracts;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Entities;
@@ -34,12 +36,14 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
         _factory = factory;
         _factory.WebsiteSites.Reset();
         _factory.Organizations.Reset();
+        _factory.OnSiteStateReadStarting = null;
     }
 
     public void Dispose()
     {
         _factory.WebsiteSites.Reset();
         _factory.Organizations.Reset();
+        _factory.OnSiteStateReadStarting = null;
     }
 
     [Fact]
@@ -286,8 +290,28 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
 
         var firstPutEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var releaseFirstPut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var events = new ConcurrentQueue<string>();
         var inFlight = 0;
         var maxInFlight = 0;
+        var putCount = 0;
+        var readsStarted = 0;
+        var firstPutFinished = 0;
+        var secondReadSawFirstPutFinished = false;
+
+        _factory.OnSiteStateReadStarting = tenantId =>
+        {
+            if (tenantId != tenant.Id)
+            {
+                return;
+            }
+
+            var readNumber = Interlocked.Increment(ref readsStarted);
+            events.Enqueue($"read-{readNumber}-started");
+            if (readNumber == 2)
+            {
+                secondReadSawFirstPutFinished = Volatile.Read(ref firstPutFinished) == 1;
+            }
+        };
 
         _factory.WebsiteSites.OnPutAsync = async (state, ct) =>
         {
@@ -300,10 +324,12 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
             InterlockedMax(ref maxInFlight, current);
             try
             {
-                if (!state.Enabled)
+                if (Interlocked.Increment(ref putCount) == 1)
                 {
                     firstPutEntered.TrySetResult();
                     await releaseFirstPut.Task.WaitAsync(ct);
+                    events.Enqueue("first-put-finished");
+                    Volatile.Write(ref firstPutFinished, 1);
                 }
             }
             finally
@@ -312,50 +338,100 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
             }
         };
 
-        var reconcileFirst = ReconcileInScopeAsync(tenant.Id, Ct);
-        await firstPutEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
-
-        // Commit an upgrade to Growth while the first reconciliation is holding the lock during its PUT.
-        await using (var owner = _factory.CreateOwnerContext())
+        try
         {
-            var activeSub = await owner.Subscriptions.IgnoreQueryFilters()
-                .SingleAsync(s => s.TenantId == tenant.Id && s.Status == SubscriptionStatus.Active, Ct);
-            activeSub.Status = SubscriptionStatus.Ended;
-            activeSub.EndedAt = PlatformApiFactory.Now.AddMinutes(1);
-            owner.Subscriptions.Add(new Subscription
+            var reconcileFirst = ReconcileInScopeAsync(tenant.Id, Ct);
+            await firstPutEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            Assert.Equal(1, Volatile.Read(ref readsStarted));
+
+            // Start the second reconciliation BEFORE the upgrade commits; it must block on the advisory lock
+            // before calling ReadAsync so it cannot snapshot stale Free state.
+            var reconcileSecond = ReconcileInScopeAsync(tenant.Id, Ct);
+            await Task.Delay(TimeSpan.FromMilliseconds(200), Ct);
+            Assert.False(reconcileSecond.IsCompleted);
+            Assert.Equal(1, Volatile.Read(ref inFlight));
+            Assert.Equal(1, Volatile.Read(ref readsStarted));
+
+            // Commit the upgrade to Growth while the first reconciliation still holds the lock during its PUT.
+            await using (var owner = _factory.CreateOwnerContext())
             {
-                TenantId = tenant.Id,
-                PlanCode = PlanCatalog.Growth,
-                Status = SubscriptionStatus.Active,
-                StartedAt = PlatformApiFactory.Now.AddMinutes(1),
-            });
-            await owner.SaveChangesAsync(Ct);
+                var activeSub = await owner.Subscriptions.IgnoreQueryFilters()
+                    .SingleAsync(s => s.TenantId == tenant.Id && s.Status == SubscriptionStatus.Active, Ct);
+                activeSub.Status = SubscriptionStatus.Ended;
+                activeSub.EndedAt = PlatformApiFactory.Now.AddMinutes(1);
+                owner.Subscriptions.Add(new Subscription
+                {
+                    TenantId = tenant.Id,
+                    PlanCode = PlanCatalog.Growth,
+                    Status = SubscriptionStatus.Active,
+                    StartedAt = PlatformApiFactory.Now.AddMinutes(1),
+                });
+                await owner.SaveChangesAsync(Ct);
+            }
+
+            Assert.Equal(1, Volatile.Read(ref readsStarted));
+
+            releaseFirstPut.SetResult();
+            await Task.WhenAll(reconcileFirst, reconcileSecond);
+
+            Assert.Equal(1, maxInFlight);
+            Assert.Equal(2, Volatile.Read(ref readsStarted));
+            Assert.True(
+                secondReadSawFirstPutFinished,
+                $"Expected second ReadAsync to start after the first PUT finished. Events: [{string.Join(", ", events)}]");
+            var orderedEvents = events.ToList();
+            Assert.True(
+                orderedEvents.IndexOf("first-put-finished") < orderedEvents.IndexOf("read-2-started"),
+                $"Expected 'first-put-finished' before 'read-2-started'. Events: [{string.Join(", ", orderedEvents)}]");
+
+            var puts = _factory.WebsiteSites.Puts.Where(p => p.Slug == tenant.Slug).ToList();
+            Assert.Equal(2, puts.Count);
+            Assert.False(puts[0].Enabled);
+            Assert.True(puts[1].Enabled);
+
+            // Verify the lock is released on failure so a subsequent reconciliation succeeds without blocking.
+            _factory.WebsiteSites.Reset();
+            _factory.WebsiteSites.FailureFor = _ => new WebsiteProvisioningException(HttpStatusCode.ServiceUnavailable, "Transient");
+            await Assert.ThrowsAsync<WebsiteProvisioningException>(() => ReconcileInScopeAsync(tenant.Id, Ct));
+
+            _factory.WebsiteSites.Reset();
+            await ReconcileInScopeAsync(tenant.Id, Ct);
+            var recovered = Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == tenant.Slug);
+            Assert.True(recovered.Enabled);
         }
+        finally
+        {
+            _factory.OnSiteStateReadStarting = null;
+        }
+    }
 
-        // Start a second reconciliation concurrently; it must wait for the first to release the advisory lock.
-        var reconcileSecond = ReconcileInScopeAsync(tenant.Id, Ct);
-        await Task.Delay(TimeSpan.FromMilliseconds(150), Ct);
-        Assert.False(reconcileSecond.IsCompleted);
-        Assert.Equal(1, Volatile.Read(ref inFlight));
+    [Fact]
+    public async Task ReconciliationCompletesWhenMainConnectionPoolIsLimitedToOne()
+    {
+        var tenant = await CreateTenantAsync(PlanCatalog.Growth, withStore: true);
+        var singleConnectionString = new NpgsqlConnectionStringBuilder(_factory.AppConnectionString)
+        {
+            MaxPoolSize = 1,
+            Timeout = 5,
+        }.ConnectionString;
 
-        releaseFirstPut.SetResult();
-        await Task.WhenAll(reconcileFirst, reconcileSecond);
+        await using var constrainedFactory = _factory.WithWebHostBuilder(builder =>
+            builder.UseSetting("ConnectionStrings:platformdb", singleConnectionString));
 
-        Assert.Equal(1, maxInFlight);
-        var puts = _factory.WebsiteSites.Puts.Where(p => p.Slug == tenant.Slug).ToList();
-        Assert.Equal(2, puts.Count);
-        Assert.False(puts[0].Enabled);
-        Assert.True(puts[1].Enabled);
+        var lockDataSource = constrainedFactory.Services.GetRequiredKeyedService<NpgsqlDataSource>(
+            WebsiteProvisioningServices.LockDataSourceKey);
+        var lockCsb = new NpgsqlConnectionStringBuilder(lockDataSource.ConnectionString);
+        Assert.Equal(SiteReconciliationLock.ApplicationName, lockCsb.ApplicationName);
+        Assert.Equal(SiteReconciliationLock.MaxPoolSize, lockCsb.MaxPoolSize);
+        Assert.False(lockCsb.Multiplexing);
 
-        // Verify the lock is released on failure so a subsequent reconciliation succeeds without blocking.
-        _factory.WebsiteSites.Reset();
-        _factory.WebsiteSites.FailureFor = _ => new WebsiteProvisioningException(HttpStatusCode.ServiceUnavailable, "Transient");
-        await Assert.ThrowsAsync<WebsiteProvisioningException>(() => ReconcileInScopeAsync(tenant.Id, Ct));
+        await using var scope = constrainedFactory.Services.CreateAsyncScope();
+        var reconciler = scope.ServiceProvider.GetRequiredService<ISiteReconciler>();
+        await reconciler.ReconcileAsync(tenant.Id, Ct);
 
-        _factory.WebsiteSites.Reset();
-        await ReconcileInScopeAsync(tenant.Id, Ct);
-        var recovered = Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == tenant.Slug);
-        Assert.True(recovered.Enabled);
+        var put = Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == tenant.Slug);
+        Assert.True(put.Enabled);
+        Assert.Equal($"http://medusa-{tenant.Slug}", put.Commerce?.StoreUrl);
     }
 
     [Fact]

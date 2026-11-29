@@ -9,11 +9,16 @@ public sealed record SiteDesiredState(string Slug, string Name, bool Enabled, Si
 
 public sealed record SiteCommerce(string StoreUrl, string PublishableKey);
 
+internal interface ISiteStateReader
+{
+    Task<SiteDesiredState?> ReadAsync(Guid tenantId, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// Reads the current desired state for a tenant website from the control-plane database inside a fresh DI scope
 /// with <see cref="TenantContext"/> set so PostgreSQL RLS and EF Core query filters both apply.
 /// </summary>
-internal sealed class SiteStateReader(IServiceScopeFactory scopeFactory)
+internal sealed class SiteStateReader(IServiceScopeFactory scopeFactory) : ISiteStateReader
 {
     public async Task<SiteDesiredState?> ReadAsync(Guid tenantId, CancellationToken cancellationToken)
     {
