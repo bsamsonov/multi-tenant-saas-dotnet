@@ -16,6 +16,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Commerce\admin-tenant-binding.js" LogicalName="OneBiz.Gateway.Commerce.admin-tenant-binding.js" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="OneBiz.Gateway.Tests" />
   </ItemGroup>
 

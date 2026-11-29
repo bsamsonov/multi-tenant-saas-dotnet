@@ -375,6 +375,13 @@ internal sealed class CommerceStoreTransformer(
             }
         }
 
+        if (copy && proxyResponse is not null && bindHtmlToTenant is not null
+            && string.Equals(proxyResponse.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase))
+        {
+            // Every HTML document of the admin app, rewritten or not, whatever its status: the admin must not be framed.
+            CommerceAdminLaunch.ProtectFromFraming(httpContext.Response.Headers);
+        }
+
         if (copy && proxyResponse is not null && bindHtmlToTenant is not null && IsRewritableHtml(httpContext, proxyResponse))
         {
             var html = CommerceAdminTenantBinding.Inject(

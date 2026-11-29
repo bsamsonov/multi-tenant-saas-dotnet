@@ -11,10 +11,16 @@ namespace OneBiz.Gateway.Commerce;
 /// <c>fetch</c> send <c>X-OneBiz-Admin-Tenant: &lt;tenant&gt;</c> on same-origin calls to <c>/apps/commerce/admin/</c> and
 /// <c>/apps/commerce/auth/</c>; the admin route compares it with the session's current selection and answers 409 when
 /// they differ. The header is a consistency check, not a credential: the session and the role checks still decide access.
+/// The script also keeps the tenant the tab was opened for in <c>sessionStorage</c> and, when a later document of the same
+/// tab is bound to another tenant, relaunches the page with <c>onebiz-tenant=&lt;remembered&gt;</c>, so the launch check
+/// (<see cref="CommerceAdminLaunchMiddleware"/>) answers 409 instead of silently opening another tenant's store.
 /// </summary>
 internal static partial class CommerceAdminTenantBinding
 {
     public const string HeaderName = "X-OneBiz-Admin-Tenant";
+
+    /// <summary>The script template, an embedded resource so it can be read, linted and tested as plain JavaScript.</summary>
+    internal const string ResourceName = "OneBiz.Gateway.Commerce.admin-tenant-binding.js";
 
     [GeneratedRegex(@"<head(\s[^>]*)?>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex HeadTag();
@@ -52,17 +58,18 @@ internal static partial class CommerceAdminTenantBinding
         // The default JSON encoder escapes "<", ">" and quotes, so no tenant value could ever close the script element.
         var tenantJson = JsonSerializer.Serialize(tenant);
         var headerJson = JsonSerializer.Serialize(HeaderName);
-        return ScriptTemplate.Replace("__TENANT__", tenantJson, StringComparison.Ordinal)
+        var body = ScriptTemplate.Value.Replace("__TENANT__", tenantJson, StringComparison.Ordinal)
             .Replace("__HEADER__", headerJson, StringComparison.Ordinal);
+        return $"<script>{body}</script>";
     }
 
-    private const string ScriptTemplate = """
-            <script>(function(){var T=__TENANT__,H=__HEADER__,P=["/apps/commerce/admin/","/apps/commerce/auth/"],f=window.fetch;
-            window.fetch=function(input,init){try{var isReq=typeof Request!=="undefined"&&input instanceof Request;
-            var u=new URL(isReq?input.url:String(input),location.href);
-            if(u.origin===location.origin&&P.some(function(p){return u.pathname.indexOf(p)===0;})){
-            var h=new Headers(init&&init.headers?init.headers:(isReq?input.headers:undefined));h.set(H,T);
-            init=Object.assign({},init,{headers:h});}}catch(e){}
-            return f.call(this,input,init);};})();</script>
-            """;
+    private static readonly Lazy<string> ScriptTemplate = new(ReadTemplate);
+
+    private static string ReadTemplate()
+    {
+        using var stream = typeof(CommerceAdminTenantBinding).Assembly.GetManifestResourceStream(ResourceName)
+            ?? throw new InvalidOperationException($"The embedded resource {ResourceName} is missing.");
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return reader.ReadToEnd().Trim();
+    }
 }

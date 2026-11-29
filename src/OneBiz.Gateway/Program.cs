@@ -59,6 +59,8 @@ app.UseBffCsrfHeader();
 app.UseAuthentication();
 // A tab that still shows another tenant than the session's gets 409 before any plan lookup, permit, entitlement call or proxying.
 app.UseTenantPrecondition();
+// A Medusa admin document opened for another tenant than the session's gets 409 before the plan and role answers (step 6.6).
+app.UseCommerceAdminLaunchCheck();
 // Routing has selected endpoint metadata; authentication and the plan feature must precede the limiter.
 // Reject before authorization so exhausted budgets do not trigger another Platform entitlement check.
 app.UseMiddleware<TenantPlanMiddleware>();

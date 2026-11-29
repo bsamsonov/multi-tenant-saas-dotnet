@@ -14,7 +14,7 @@ internal static class ShellEndpoints
 {
     public const string IndexFile = "index.html";
 
-    /// <summary>One policy for every shell response. Step 6.6 revisits frame-src/frame-ancestors for embedded admins.</summary>
+    /// <summary>One policy for every shell response. The admins are opened in their own tabs, never framed (step 6.6), so it needs no frame-src.</summary>
     public const string ContentSecurityPolicy =
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
         + "connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";

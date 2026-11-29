@@ -19,7 +19,9 @@ namespace OneBiz.Gateway.Commerce;
 /// <item><c>/apps/commerce/app/**</c> (GET, HEAD) serves the admin SPA from the store under the same path. It is static,
 /// needs no token, and is not rate limited (one page load is dozens of asset requests). Its HTML pages are rewritten to
 /// bind the dashboard to the tenant it was opened for (<see cref="CommerceAdminTenantBinding"/>), and the admin API
-/// below refuses calls from a dashboard bound to another tenant (409).</item>
+/// below refuses calls from a dashboard bound to another tenant (409). A document opened with
+/// <c>?onebiz-tenant=&lt;slug&gt;</c> is checked against the session's selection first (<see cref="CommerceAdminLaunchMiddleware"/>),
+/// and every HTML document of the app is made unframeable (<see cref="CommerceAdminLaunch.ProtectFromFraming"/>).</item>
 /// <item><c>/apps/commerce/static/**</c> (GET, HEAD) serves the store's uploaded files (product images) to the storefront
 /// under the plan policy only: they are public content, no admin role and no token.</item>
 /// <item><c>/apps/commerce/admin/**</c> becomes <c>/admin/**</c> on the store with an <c>Authorization: Bearer</c> that the
@@ -154,6 +156,22 @@ internal static partial class CommerceAdminProxy
             return;
         }
 
+        var query = http.Request.QueryString;
+        if (gatewayPrefix == BffPaths.CommerceApp)
+        {
+            // The launch check (middleware) and this snapshot must agree on the tenant; if they ever differ the page is not served.
+            if (http.Items.TryGetValue(CommerceAdminLaunch.CheckedTenantItem, out var launched)
+                && launched is string checkedTenant
+                && !string.Equals(checkedTenant, tenant, StringComparison.Ordinal))
+            {
+                await CommerceAdminLaunch.WriteMismatchAsync(http, checkedTenant, tenant);
+                return;
+            }
+
+            // The launch parameter is a gateway matter and never reaches the store.
+            query = CommerceAdminLaunch.Parse(query).Rest;
+        }
+
         if (!TryBuildUpstreamPath(http.Request.Path, gatewayPrefix, upstreamPrefix, out var upstreamPath))
         {
             await InvalidPathAsync(http);
@@ -174,7 +192,7 @@ internal static partial class CommerceAdminProxy
         }
 
         var destinationUri = RequestUtilities.MakeDestinationAddress(
-            resolved.Destination.AbsoluteUri, upstreamPath, http.Request.QueryString);
+            resolved.Destination.AbsoluteUri, upstreamPath, query);
         if (!isAllowedPath(destinationUri.AbsolutePath))
         {
             await InvalidPathAsync(http);

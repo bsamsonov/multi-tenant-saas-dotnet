@@ -479,8 +479,8 @@ public sealed class CommerceAdminProxyTests
 
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             Assert.Contains("<script>", await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
-            Assert.False(response.Headers.Contains("Content-Security-Policy"));
-            Assert.False(response.Headers.Contains("X-Frame-Options"));
+            // Only the store's own policy and the frame protection of the admin; nothing of the shell's (default-src 'self').
+            Assert.Equal(["frame-ancestors 'self'", "frame-ancestors 'none'"], response.Headers.GetValues("Content-Security-Policy"));
             Assert.False(response.Headers.Contains("Referrer-Policy"));
         }
         finally
@@ -815,6 +815,341 @@ public sealed class CommerceAdminProxyTests
         Assert.Equal(1, script.Split("</script>").Length - 1);
     }
 
+    // ---- Step 6.6: the launch check (?onebiz-tenant=<slug>) on the admin documents -----------------------------------
+
+    private static HttpRequestMessage Html(string path, HttpMethod? method = null)
+    {
+        var request = new HttpRequestMessage(method ?? HttpMethod.Get, path);
+        request.Headers.Accept.ParseAdd("text/html");
+        return request;
+    }
+
+    [Theory]
+    [InlineData("/apps/commerce/app/orders/ord_1?tab=items&onebiz-tenant=bakery-a&x=%20y", "?tab=items&x=%20y")]
+    [InlineData("/apps/commerce/app/orders/ord_1?onebiz-tenant=bakery-a&tab=items&z=2", "?tab=items&z=2")]
+    [InlineData("/apps/commerce/app/products?z=2&onebiz-tenant=bakery-a", "?z=2")]
+    [InlineData("/apps/commerce/app/?onebiz-tenant=bakery-a", "")]
+    [InlineData("/apps/commerce/app?ONEBIZ-tenant=bakery-a&a=1", "?a=1")]
+    [InlineData("/apps/commerce/app/orders?onebiz%2Dtenant=bakery-a&a=1", "?a=1")]
+    public async Task LaunchForTheSelectedTenantIsForwardedWithoutTheParameterAndKeepsTheOtherQuery(string path, string upstreamQuery)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var response = await client.SendAsync(Html(path), Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = await ReadJsonAsync(response);
+        Assert.Equal(upstreamQuery, json.RootElement.GetProperty("query").GetString());
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    [Fact]
+    public async Task LaunchedDocumentIsBoundToTheCheckedTenantAndCannotBeFramed()
+    {
+        await using var fixture = await Fixture.StartAsync(bakeryBStore: true);
+        using var client = fixture.CreateClient();
+        fixture.Session.Properties.Items["onebiz.tenant"] = "bakery-b";
+
+        using var response = await client.SendAsync(Html("/apps/commerce/app/spa?onebiz-tenant=bakery-b"), Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("T=\"bakery-b\"", body, StringComparison.Ordinal);
+        Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+        Assert.Equal("/apps/commerce/app/spa", Assert.Single(fixture.Store.Requests).Replace("GET ", "", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AdminHtmlGetsFrameDenyAndAnExtraFrameAncestorsPolicyNextToTheStoresOwn()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var get = await client.SendAsync(Html("/apps/commerce/app/spa"), Ct);
+        using var head = await client.SendAsync(Html("/apps/commerce/app/spa", HttpMethod.Head), Ct);
+
+        foreach (var response in new[] { get, head })
+        {
+            Assert.Equal("DENY", Assert.Single(response.Headers.GetValues("X-Frame-Options")));
+            // Two policies: a browser enforces both, so the store's own is not dropped and the frame rule is the stricter one.
+            Assert.Equal(["frame-ancestors 'self'", "frame-ancestors 'none'"], response.Headers.GetValues("Content-Security-Policy"));
+        }
+    }
+
+    [Fact]
+    public async Task AssetsAndApiResponsesKeepTheirHeadersWithoutFrameProtection()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var asset = await client.GetAsync("/apps/commerce/app/assets/y.js", Ct);
+        using var api = await client.GetAsync("/apps/commerce/admin/products", Ct);
+
+        foreach (var response in new[] { asset, api })
+        {
+            Assert.False(response.Headers.Contains("X-Frame-Options"));
+            Assert.False(response.Headers.Contains("Content-Security-Policy"));
+        }
+    }
+
+    [Fact]
+    public async Task LaunchForAnotherTenantGets409BeforeAnythingReachesTheStore()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var response = await client.SendAsync(Html("/apps/commerce/app/orders/ord_1?onebiz-tenant=bakery-b"), Ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        AssertLaunchPage(response);
+        var body = await response.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("Store admin opened for another tenant", body, StringComparison.Ordinal);
+        Assert.Contains("This store admin was opened for bakery-b, but your session now works in bakery-a.", body, StringComparison.Ordinal);
+        Assert.Contains("href=\"/apps/commerce/app/?onebiz-tenant=bakery-a\">Open the store admin of bakery-a</a>", body, StringComparison.Ordinal);
+        Assert.Contains("href=\"/commerce\">Back to OneBiz</a>", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("<script", body, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<form", body, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(fixture.Store.Requests);
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    [Fact]
+    public async Task ConflictPageForAHeadRequestHasTheHeadersAndNoBody()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var response = await client.SendAsync(Html("/apps/commerce/app/?onebiz-tenant=bakery-b", HttpMethod.Head), Ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        AssertLaunchPage(response);
+        Assert.Equal("", await response.Content.ReadAsStringAsync(Ct));
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task ConflictPageEncodesEveryValueItShows()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+        fixture.Session.Properties.Items["onebiz.tenant"] = "<b>\"x\"&</b>";
+
+        using var response = await client.SendAsync(Html("/apps/commerce/app/?onebiz-tenant=bakery-b"), Ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync(Ct);
+        Assert.DoesNotContain("<b>", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"x\"", body, StringComparison.Ordinal);
+        Assert.Contains("&lt;b&gt;", body, StringComparison.Ordinal);
+        // The tenant in the link is URL-escaped first and HTML-encoded after that.
+        Assert.Contains("onebiz-tenant=%3Cb%3E%22x%22%26%3C%2Fb%3E", body, StringComparison.Ordinal);
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Theory]
+    [InlineData("member")]
+    [InlineData("no-commerce-plan")]
+    public async Task ConflictComesBeforeTheRoleAndPlanAnswers(string lack)
+    {
+        await using var fixture = await Fixture.StartAsync(accessToken: lack == "member" ? MemberToken : null);
+        if (lack == "no-commerce-plan")
+        {
+            fixture.Entitlements.Modules.Remove("commerce");
+        }
+
+        using var client = fixture.CreateClient();
+
+        // Without the parameter the same request is refused for the missing role / plan ...
+        using var plain = await client.SendAsync(Html("/apps/commerce/app/"), Ct);
+        Assert.Equal(HttpStatusCode.Forbidden, plain.StatusCode);
+
+        // ... and with a parameter of another tenant the user still learns that the tab targets another tenant.
+        using var launched = await client.SendAsync(Html("/apps/commerce/app/?onebiz-tenant=bakery-b"), Ct);
+        Assert.Equal(HttpStatusCode.Conflict, launched.StatusCode);
+        AssertLaunchPage(launched);
+
+        // The matching tenant is not special: role and plan are still enforced.
+        using var matching = await client.SendAsync(Html("/apps/commerce/app/?onebiz-tenant=bakery-a"), Ct);
+        Assert.Equal(HttpStatusCode.Forbidden, matching.StatusCode);
+        Assert.Empty(fixture.Store.Requests);
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    [Fact]
+    public async Task ConflictWithoutASelectedTenantOffersNoLinkToAnAdmin()
+    {
+        await using var fixture = await Fixture.StartAsync(tenant: null);
+        using var client = fixture.CreateClient();
+
+        using var response = await client.SendAsync(Html("/apps/commerce/app/?onebiz-tenant=bakery-a"), Ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        AssertLaunchPage(response);
+        var body = await response.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("This store admin was opened for bakery-a, but no tenant is selected.", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("Open the store admin of", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("onebiz-tenant=", body, StringComparison.Ordinal);
+        Assert.Contains("Back to OneBiz", body, StringComparison.Ordinal);
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Theory]
+    [InlineData("?onebiz-tenant=bakery-a&onebiz-tenant=bakery-a")]
+    [InlineData("?onebiz-tenant=bakery-a&ONEBIZ-TENANT=bakery-b")]
+    [InlineData("?onebiz-tenant=")]
+    [InlineData("?onebiz-tenant")]
+    [InlineData("?onebiz-tenant=Bad_Slug")]
+    [InlineData("?onebiz-tenant=Bakery-A")]
+    [InlineData("?onebiz-tenant=a")]
+    [InlineData("?onebiz-tenant=bakery--a")]
+    [InlineData("?onebiz-tenant=bakery-a%0A")]
+    [InlineData("?onebiz-tenant=bakery-a%00")]
+    [InlineData("?onebiz-tenant=%E0%A4%A")]
+    public async Task RepeatedEmptyOrMalformedParameterGets400AndNothingIsForwarded(string query)
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        using var response = await client.SendAsync(Html("/apps/commerce/app/orders/ord_1" + query), Ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        AssertLaunchPage(response);
+        var body = await response.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("Invalid store admin link.", body, StringComparison.Ordinal);
+        Assert.Contains("href=\"/commerce\">Back to OneBiz</a>", body, StringComparison.Ordinal);
+        Assert.Empty(fixture.Store.Requests);
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    [Fact]
+    public async Task AnonymousVisitorWithAMalformedParameterGets400AndWithAValidOneTheUsualLoginRedirect()
+    {
+        await using var fixture = await Fixture.StartAsync(session: false);
+        using var client = fixture.CreateClient();
+
+        using var invalid = await client.SendAsync(Html("/apps/commerce/app/?onebiz-tenant=Bad_Slug"), Ct);
+        using var valid = await client.SendAsync(Html("/apps/commerce/app/orders/ord_1?x=1&onebiz-tenant=bakery-b"), Ct);
+        using var plain = await client.SendAsync(Html("/apps/commerce/app/orders/ord_1?x=1"), Ct);
+
+        // The malformed parameter is refused whoever asks (nothing to protect, nothing to leak).
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        // A valid one changes nothing for an anonymous visitor: the same challenge, and the return URL keeps the parameter.
+        Assert.Equal(HttpStatusCode.Redirect, plain.StatusCode);
+        Assert.Equal(HttpStatusCode.Redirect, valid.StatusCode);
+        Assert.Equal(plain.Headers.Location?.GetLeftPart(UriPartial.Path), valid.Headers.Location?.GetLeftPart(UriPartial.Path));
+        Assert.Equal("/apps/commerce/app/orders/ord_1?x=1&onebiz-tenant=bakery-b", ReturnUrl(fixture, valid));
+        Assert.Equal("/apps/commerce/app/orders/ord_1?x=1", ReturnUrl(fixture, plain));
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    private static string? ReturnUrl(Fixture fixture, HttpResponseMessage challenge)
+    {
+        var state = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(challenge.Headers.Location!.Query)["state"].ToString();
+        var options = fixture.Host.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<OpenIdConnectOptions>>()
+            .Get(OpenIdConnectDefaults.AuthenticationScheme);
+        return options.StateDataFormat.Unprotect(state)?.RedirectUri;
+    }
+
+    [Fact]
+    public async Task TheParameterOnTheAdminApiAndOtherRoutesIsNotOurBusiness()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        // The admin API is not a document: nothing is checked and nothing is removed (as before this step).
+        using var api = await client.GetAsync("/apps/commerce/admin/products?onebiz-tenant=bakery-b", Ct);
+        Assert.Equal(HttpStatusCode.OK, api.StatusCode);
+        using var json = await ReadJsonAsync(api);
+        Assert.Equal("?onebiz-tenant=bakery-b", json.RootElement.GetProperty("query").GetString());
+
+        // A POST to the app route is not a launch either: 405 as before.
+        using var post = await client.PostAsync("/apps/commerce/app/?onebiz-tenant=bakery-b", new StringContent("{}"), Ct);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, post.StatusCode);
+    }
+
+    [Fact]
+    public async Task AssetsUnderTheAppRouteAreCheckedLikeEveryOtherRequestOfTheRoute()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        using var client = fixture.CreateClient();
+
+        // The route cannot tell a document from an asset by its path, so one rule covers all: check, then strip.
+        using var matching = await client.GetAsync("/apps/commerce/app/assets/y.js?onebiz-tenant=bakery-a&v=1", Ct);
+        Assert.Equal(HttpStatusCode.OK, matching.StatusCode);
+        Assert.Equal("GET /apps/commerce/app/assets/y.js", Assert.Single(fixture.Store.Requests));
+
+        using var other = await client.GetAsync("/apps/commerce/app/assets/y.js?onebiz-tenant=bakery-b", Ct);
+        Assert.Equal(HttpStatusCode.Conflict, other.StatusCode);
+        Assert.Single(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task SwitchBetweenTwoLaunchesMakesTheLaunchWithTheOldSlugAConflict()
+    {
+        await using var fixture = await Fixture.StartAsync(bakeryBStore: true);
+        using var client = fixture.CreateClient();
+
+        using var first = await client.SendAsync(Html("/apps/commerce/app/spa?onebiz-tenant=bakery-a"), Ct);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Contains("T=\"bakery-a\"", await first.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+
+        // Another tab switches the tenant; the launch of this tab still names the old one.
+        fixture.Session.Properties.Items["onebiz.tenant"] = "bakery-b";
+        using var second = await client.SendAsync(Html("/apps/commerce/app/spa?onebiz-tenant=bakery-a"), Ct);
+        Assert.Equal(HttpStatusCode.Conflict, second.StatusCode);
+        Assert.Contains("works in bakery-b", await second.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.Single(fixture.Store.Requests);
+
+        // The new tenant's own launch is served, bound to that tenant.
+        using var third = await client.SendAsync(Html("/apps/commerce/app/spa?onebiz-tenant=bakery-b"), Ct);
+        Assert.Equal(HttpStatusCode.OK, third.StatusCode);
+        Assert.Contains("T=\"bakery-b\"", await third.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ProxyRefusesToBindThePageToATenantOtherThanTheCheckedOne()
+    {
+        await using var fixture = await Fixture.StartAsync(bakeryBStore: true);
+        using var client = fixture.CreateClient();
+        // The selection changes after the launch check and before the proxy reads the session (the authorization step in between).
+        fixture.Entitlements.OnFirstLookup = () => fixture.Session.Properties.Items["onebiz.tenant"] = "bakery-b";
+
+        using var response = await client.SendAsync(Html("/apps/commerce/app/spa?onebiz-tenant=bakery-a"), Ct);
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("works in bakery-b", await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.Empty(fixture.Store.Requests);
+        Assert.Empty(fixture.Tokens.Requests);
+    }
+
+    private static void AssertLaunchPage(HttpResponseMessage response)
+    {
+        Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("utf-8", response.Content.Headers.ContentType?.CharSet);
+        Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
+        Assert.Equal("nosniff", Assert.Single(response.Headers.GetValues("X-Content-Type-Options")));
+        Assert.Equal("DENY", Assert.Single(response.Headers.GetValues("X-Frame-Options")));
+        Assert.Equal("same-origin", Assert.Single(response.Headers.GetValues("Referrer-Policy")));
+        var csp = Assert.Single(response.Headers.GetValues("Content-Security-Policy"));
+        Assert.Contains("frame-ancestors 'none'", csp, StringComparison.Ordinal);
+        Assert.Contains("default-src 'none'", csp, StringComparison.Ordinal);
+        Assert.Contains("form-action 'none'", csp, StringComparison.Ordinal);
+        Assert.DoesNotContain("script-src", csp, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheBindingScriptIsTheEmbeddedResourceWithItsPlaceholdersFilledIn()
+    {
+        var script = CommerceAdminTenantBinding.Script("bakery-a");
+
+        Assert.StartsWith("<script>(function(){var T=\"bakery-a\",H=\"X-OneBiz-Admin-Tenant\",", script, StringComparison.Ordinal);
+        Assert.EndsWith("})();</script>", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("__TENANT__", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("__HEADER__", script, StringComparison.Ordinal);
+        Assert.Contains("onebiz.admin-tenant", script, StringComparison.Ordinal);
+    }
+
     private static async Task<JsonDocument> ReadJsonAsync(HttpResponseMessage response) =>
         await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(Ct), cancellationToken: Ct);
 
@@ -822,13 +1157,22 @@ public sealed class CommerceAdminProxyTests
     {
         private readonly WebApplication _store;
 
-        private Fixture(WebApplication store, WebApplicationFactory<Program> host, FakeTokenSource tokens, StoreRecorder recorder)
+        private Fixture(
+            WebApplication store, WebApplicationFactory<Program> host, FakeTokenSource tokens, StoreRecorder recorder,
+            EntitlementTestSession session, StubEntitlementSource entitlements)
         {
             _store = store;
             Host = host;
             Tokens = tokens;
             Store = recorder;
+            Session = session;
+            Entitlements = entitlements;
         }
+
+        /// <summary>The server-side session of the test user; its selected tenant can be changed between (or during) requests.</summary>
+        public EntitlementTestSession Session { get; }
+
+        public StubEntitlementSource Entitlements { get; }
 
         public WebApplicationFactory<Program> Host { get; }
 
@@ -850,7 +1194,7 @@ public sealed class CommerceAdminProxyTests
 
         public static async Task<Fixture> StartAsync(
             string? accessToken = null, bool session = true, bool withStore = true, bool fakeTokens = true, bool withEmail = true,
-            string? shellRoot = null)
+            string? shellRoot = null, string? tenant = "bakery-a", bool bakeryBStore = false)
         {
             var recorder = new StoreRecorder();
             var store = await StartFakeStoreAsync(recorder);
@@ -862,7 +1206,12 @@ public sealed class CommerceAdminProxyTests
                 entitlements.Stores["bakery-a"] = new CommerceStore(new Uri("http://medusa-bakery-a"), "pk_bakery_a");
             }
 
-            var testSession = new EntitlementTestSession("bakery-a", true, accessToken ?? AdminToken);
+            if (bakeryBStore)
+            {
+                entitlements.Stores["bakery-b"] = new CommerceStore(new Uri("http://medusa-bakery-b"), "pk_bakery_b");
+            }
+
+            var testSession = new EntitlementTestSession(tenant, true, accessToken ?? AdminToken);
             if (withEmail)
             {
                 ((ClaimsIdentity)testSession.User.Identity!).AddClaims(
@@ -876,6 +1225,7 @@ public sealed class CommerceAdminProxyTests
 
             var resolver = new StubDestinationResolver();
             resolver.Destinations["http://medusa-bakery-a"] = new Uri("http://store-a.test");
+            resolver.Destinations["http://medusa-bakery-b"] = new Uri("http://store-a.test");
             var root = new WebApplicationFactory<Program>();
             var host = root.WithWebHostBuilder(builder =>
             {
@@ -914,7 +1264,7 @@ public sealed class CommerceAdminProxyTests
                     }
                 });
             });
-            return new Fixture(store, host, tokens, recorder);
+            return new Fixture(store, host, tokens, recorder, testSession, entitlements);
         }
 
         public async ValueTask DisposeAsync()
@@ -971,6 +1321,8 @@ public sealed class CommerceAdminProxyTests
                 http.Response.Headers.Append("Set-Cookie", "connect.sid=medusa-cookie; Path=/; HttpOnly");
                 http.Response.Headers.ETag = "\"v1\"";
                 http.Response.Headers.CacheControl = "public, max-age=3600";
+                http.Response.Headers.ContentSecurityPolicy = "frame-ancestors 'self'";
+                http.Response.Headers.XFrameOptions = "SAMEORIGIN";
                 http.Response.ContentType = "text/html; charset=utf-8";
                 await http.Response.WriteAsync(http.Request.Path.Value switch
                 {
@@ -1055,12 +1407,19 @@ public sealed class CommerceAdminProxyTests
     {
         public Dictionary<string, CommerceStore> Stores { get; } = new(StringComparer.Ordinal);
 
-        public ValueTask<TenantEntitlements> GetAsync(string tenant, string accessToken, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(new TenantEntitlements(
-                tenant,
-                "free",
-                new HashSet<string>(StringComparer.Ordinal) { "crm", "commerce" },
-                Stores.GetValueOrDefault(tenant)));
+        public HashSet<string> Modules { get; } = new(StringComparer.Ordinal) { "crm", "commerce" };
+
+        /// <summary>Runs once, at the first entitlement lookup of a request (the authorization step, before the proxy).</summary>
+        public Action? OnFirstLookup { get; set; }
+
+        public ValueTask<TenantEntitlements> GetAsync(string tenant, string accessToken, CancellationToken cancellationToken)
+        {
+            var hook = OnFirstLookup;
+            OnFirstLookup = null;
+            hook?.Invoke();
+            return ValueTask.FromResult(new TenantEntitlements(
+                tenant, "free", new HashSet<string>(Modules, StringComparer.Ordinal), Stores.GetValueOrDefault(tenant)));
+        }
 
         public ValueTask<EntitlementPlan[]> GetPlansAsync(string accessToken, CancellationToken cancellationToken) =>
             ValueTask.FromResult<EntitlementPlan[]>([]);
