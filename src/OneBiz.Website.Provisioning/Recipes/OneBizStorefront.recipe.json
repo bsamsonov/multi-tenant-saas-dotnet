@@ -1,0 +1,137 @@
+{
+  "name": "OneBizStorefront",
+  "displayName": "OneBiz Storefront",
+  "description": "Vetted tenant website baseline for OneBiz storefronts.",
+  "author": "OneBiz",
+  "website": "https://onebiz.test",
+  "version": "1.0.0",
+  "issetuprecipe": true,
+  "categories": [ "onebiz" ],
+  "tags": [ "storefront" ],
+  "steps": [
+    {
+      "name": "feature",
+      "enable": [
+        "OrchardCore.Admin",
+        "OrchardCore.Settings",
+        "OrchardCore.Themes",
+        "OrchardCore.Contents",
+        "OrchardCore.ContentTypes",
+        "OrchardCore.Title",
+        "OrchardCore.Autoroute",
+        "OrchardCore.Html",
+        "OrchardCore.Flows",
+        "OrchardCore.Widgets",
+        "OrchardCore.Liquid",
+        "OrchardCore.Users",
+        "OrchardCore.Roles",
+        "OrchardCore.HomeRoute",
+        "OrchardCore.Navigation",
+        "OrchardCore.Menu",
+        "OrchardCore.Resources",
+        "TheTheme",
+        "TheAdmin"
+      ]
+    },
+    {
+      "name": "themes",
+      "admin": "TheAdmin",
+      "site": "TheTheme"
+    },
+    {
+      "name": "ContentDefinition",
+      "ContentTypes": [
+        {
+          "Name": "Page",
+          "DisplayName": "Page",
+          "Settings": {
+            "ContentTypeSettings": {
+              "Creatable": true,
+              "Draftable": true,
+              "Versionable": true,
+              "Listable": true,
+              "Securable": true
+            }
+          },
+          "ContentTypePartDefinitionRecords": [
+            {
+              "PartName": "TitlePart",
+              "Name": "TitlePart",
+              "Settings": {
+                "ContentTypePartSettings": {
+                  "Position": "0"
+                }
+              }
+            },
+            {
+              "PartName": "AutoroutePart",
+              "Name": "AutoroutePart",
+              "Settings": {
+                "ContentTypePartSettings": {
+                  "Position": "1"
+                },
+                "AutoroutePartSettings": {
+                  "AllowCustomPath": true,
+                  "Pattern": "{{ Model.ContentItem | display_text | slugify }}",
+                  "ShowHomepageOption": true
+                }
+              }
+            },
+            {
+              "PartName": "HtmlBodyPart",
+              "Name": "HtmlBodyPart",
+              "Settings": {
+                "ContentTypePartSettings": {
+                  "Position": "2"
+                }
+              }
+            },
+            {
+              "PartName": "FlowPart",
+              "Name": "FlowPart",
+              "Settings": {
+                "ContentTypePartSettings": {
+                  "Position": "3"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "content",
+      "data": [
+        {
+          "ContentItemId": "4onebizstorefronthome00001",
+          "ContentType": "Page",
+          "DisplayText": "Welcome",
+          "Latest": true,
+          "Published": true,
+          "TitlePart": {
+            "Title": "Welcome"
+          },
+          "AutoroutePart": {
+            "Path": "welcome",
+            "SetHomepage": true
+          },
+          "HtmlBodyPart": {
+            "Html": "<p>Your OneBiz storefront is ready to customize.</p>"
+          },
+          "FlowPart": {
+            "Widgets": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "settings",
+      "HomeRoute": {
+        "Action": "Display",
+        "Controller": "Item",
+        "Area": "OrchardCore.Contents",
+        "ContentItemId": "4onebizstorefronthome00001"
+      }
+    }
+  ]
+}
