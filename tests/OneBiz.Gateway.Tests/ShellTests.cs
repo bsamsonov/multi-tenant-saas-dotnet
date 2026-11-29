@@ -146,6 +146,58 @@ public sealed class ShellTests
     }
 
     [Theory]
+    [InlineData("application/json, text/html;q=0")]
+    [InlineData("text/html;q=0, */*")]
+    [InlineData("text/html;q=0.0")]
+    [InlineData("text/html;q=abc")]
+    [InlineData("text/html;;;,,")]
+    [InlineData("not a media type")]
+    public async Task AnAcceptHeaderThatRefusesOrBreaksHtmlIsAPlain404(string accept)
+    {
+        using var shell = TempShell.Create();
+        await using var host = ShellHost.Create(shell.Root);
+        using var client = host.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/customers");
+        request.Headers.TryAddWithoutValidation("Accept", accept);
+
+        using var response = await client.SendAsync(request, Ct);
+
+        await AssertNotTheShellAsync(response, HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task AnAcceptHeaderWithALowButPositiveQualityForHtmlGetsTheIndex()
+    {
+        using var shell = TempShell.Create();
+        await using var host = ShellHost.Create(shell.Root);
+        using var client = host.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/customers");
+        request.Headers.TryAddWithoutValidation("Accept", "text/html;q=0.5");
+
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains(IndexMarker, await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PostToAnExistingBffRouteKeepsItsMethodNotAllowedAnswer()
+    {
+        using var shell = TempShell.Create();
+        await using var host = ShellHost.Create(shell.Root);
+        using var client = host.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/bff/user") { Content = new StringContent("{}") };
+        request.Headers.Accept.ParseAdd("text/html");
+        request.Headers.Add("X-CSRF", "1");
+
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
+        Assert.Contains("GET", response.Content.Headers.Allow);
+        Assert.DoesNotContain(IndexMarker, await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("POST")]
     [InlineData("PUT")]
     [InlineData("DELETE")]
@@ -159,7 +211,11 @@ public sealed class ShellTests
 
         using var response = await client.SendAsync(request, Ct);
 
-        await AssertNotTheShellAsync(response, HttpStatusCode.NotFound);
+        // The fallback is a candidate for GET and HEAD only, so the pipeline answers 405 with Allow, as it does everywhere else.
+        Assert.NotEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(["GET", "HEAD"], response.Content.Headers.Allow.Order());
+        Assert.DoesNotContain(IndexMarker, await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.NotEqual("text/html", response.Content.Headers.ContentType?.MediaType);
     }
 
     [Theory]

@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Routing.Matching;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
@@ -28,6 +29,7 @@ internal static class ShellEndpoints
             .Bind(configuration.GetSection("Shell"))
             .Validate(ShellOptions.IsValid, "Shell:Root must be an absolute path.")
             .ValidateOnStart();
+        services.Configure<RouteOptions>(options => options.ConstraintMap[ShellRouteConstraint.Name] = typeof(ShellRouteConstraint));
         services.AddSingleton(sp => new ShellSite(sp.GetRequiredService<IOptions<ShellOptions>>().Value.Root));
         return services;
     }
@@ -87,7 +89,10 @@ internal static class ShellEndpoints
             return routes;
         }
 
-        routes.MapFallback("{*path}", context => ServeIndexAsync(context, files));
+        // Only a candidate for GET/HEAD on a client route: any other request (POST /bff/user, a reserved path) is matched
+        // exactly as before the shell existed, so a 405 with its Allow header is not turned into a 404.
+        routes.MapFallback($"{{*path:{ShellRouteConstraint.Name}}}", context => ServeIndexAsync(context, files))
+            .WithMetadata(new HttpMethodMetadata(["GET", "HEAD"]));
         return routes;
     }
 
@@ -97,7 +102,7 @@ internal static class ShellEndpoints
         var isHead = HttpMethods.IsHead(request.Method);
         if ((!HttpMethods.IsGet(request.Method) && !isHead)
             || !ShellPaths.IsClientRoute(request.Path)
-            || !request.Headers.Accept.Any(a => a?.Contains("text/html", StringComparison.OrdinalIgnoreCase) == true))
+            || !AcceptsHtml(request))
         {
             // Not ours: the same answer the pipeline gave before the shell existed.
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -128,6 +133,34 @@ internal static class ShellEndpoints
         {
             await response.SendFileAsync(index, context.RequestAborted);
         }
+    }
+
+    /// <summary>True when Accept lists text/html with a quality that is absent or above zero; <c>*/*</c> alone does not count.</summary>
+    private static bool AcceptsHtml(HttpRequest request)
+    {
+        IList<MediaTypeHeaderValue> accept;
+        try
+        {
+            accept = request.GetTypedHeaders().Accept;
+        }
+        catch (Exception)
+        {
+            // A malformed header is not a browser navigation.
+            return false;
+        }
+
+        return accept.Any(a => a.MediaType.Equals("text/html", StringComparison.OrdinalIgnoreCase) && HasUsableQuality(a));
+    }
+
+    private static bool HasUsableQuality(MediaTypeHeaderValue mediaType)
+    {
+        if (mediaType.Quality is { } quality)
+        {
+            return quality > 0;
+        }
+
+        // No quality means 1; a "q" parameter that did not parse is a broken header, not an invitation.
+        return !mediaType.Parameters.Any(p => p.Name.Equals("q", StringComparison.OrdinalIgnoreCase));
     }
 
     private static void AddSecurityHeaders(IHeaderDictionary headers)
