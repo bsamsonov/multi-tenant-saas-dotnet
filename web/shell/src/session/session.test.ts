@@ -21,6 +21,7 @@ const user = {
   tenant: 'bakery-a',
   tenants: ['bakery-a', 'bakery-b'],
   logoutUrl: '/bff/logout?sid=abc',
+  isTenantAdmin: false,
 }
 
 const memory = () => {
@@ -83,7 +84,19 @@ describe('parseBffUser', () => {
       tenant: null,
       tenants: [],
       logoutUrl: '/bff/logout?sid=1',
+      isTenantAdmin: false,
     })
+  })
+
+  it('takes isTenantAdmin only from a boolean true; missing or malformed means no admin', () => {
+    const base = { userId: 'u', tenants: [], logoutUrl: '/bff/logout?sid=1' }
+
+    expect(parseBffUser({ ...base, isTenantAdmin: true }).isTenantAdmin).toBe(true)
+    expect(parseBffUser({ ...base, isTenantAdmin: false }).isTenantAdmin).toBe(false)
+    expect(parseBffUser(base).isTenantAdmin).toBe(false)
+    for (const value of ['true', 1, null, {}, []]) {
+      expect(parseBffUser({ ...base, isTenantAdmin: value }).isTenantAdmin).toBe(false)
+    }
   })
 
   it.each([

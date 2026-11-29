@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import type { ModuleInfo } from '../modules.ts'
 import { BillingPage } from '../pages/BillingPage.tsx'
+import { CommercePage } from '../pages/CommercePage.tsx'
 import { CustomerProfilePage } from '../pages/CustomerProfilePage.tsx'
 import { CustomersPage } from '../pages/CustomersPage.tsx'
 import { DashboardPage } from '../pages/Dashboard.tsx'
 import { ReportsPage } from '../pages/ReportsPage.tsx'
+import { WebsitePage } from '../pages/WebsitePage.tsx'
 import { useTenant } from '../tenant/TenantProvider.tsx'
 
 export const FORBIDDEN_MESSAGE = 'Only a tenant admin can change the plan.'
@@ -18,17 +20,14 @@ function OpenModule({ module, customerId }: { module: ModuleInfo; customerId: st
       return <DashboardPage />
     case 'crm':
       return customerId === undefined ? <CustomersPage /> : <CustomerProfilePage key={customerId} customerId={customerId} />
+    case 'commerce':
+      return <CommercePage />
+    case 'website':
+      return <WebsitePage />
     case 'reports':
       return <ReportsPage />
     case 'billing':
       return <BillingPage />
-    default:
-      return (
-        <section>
-          <h1>{module.title}</h1>
-          <p>This module&apos;s page is not built yet.</p>
-        </section>
-      )
   }
 }
 

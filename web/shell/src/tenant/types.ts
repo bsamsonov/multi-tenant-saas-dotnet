@@ -5,6 +5,12 @@ export interface TenantPlan {
   readonly modules: readonly string[]
 }
 
+/** Where the tenant's public site and its admin are (absolute https URLs from the platform; the shell never builds them). */
+export interface TenantWebsite {
+  readonly url: string
+  readonly adminUrl: string
+}
+
 /** What GET /api/platform/tenant (and POST /api/platform/subscription) returns. */
 export interface Tenant {
   readonly slug: string
@@ -12,6 +18,8 @@ export interface Tenant {
   readonly releaseChannel: string
   readonly plan: TenantPlan | null
   readonly commerce: Record<string, unknown> | null
+  /** Null when the plan has no website module, or when the payload's value is missing or not usable: "not set up yet". */
+  readonly website: TenantWebsite | null
 }
 
 /** One item of GET /api/platform/plans. */

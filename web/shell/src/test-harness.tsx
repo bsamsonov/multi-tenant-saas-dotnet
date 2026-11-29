@@ -70,6 +70,9 @@ export const tenantOn = (code: string, slug = 'bakery-a') => {
     releaseChannel: 'stable',
     plan: { code: p.code, name: p.name, since: '2026-01-01T00:00:00Z', modules: p.modules },
     commerce: null,
+    website: p.modules.includes('website')
+      ? { url: `https://${slug}.dev.localhost:7010/`, adminUrl: `https://${slug}.dev.localhost:7010/admin` }
+      : null,
   }
 }
 

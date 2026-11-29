@@ -31,6 +31,15 @@ export function matchRoute(path: string): RouteMatch | null {
   }
 }
 
+/**
+ * A page of the Medusa store admin for one tenant. The shell never links to the admin without `onebiz-tenant`: the gateway
+ * compares it with the session's selected tenant and answers 409 when another tab switched in between.
+ * `subPath` is already URL-safe (`''`, `orders`, `products`, `orders/{encodedId}`).
+ */
+export function storeAdminUrl(slug: string, subPath: string): string {
+  return `/apps/commerce/app/${subPath}?onebiz-tenant=${encodeURIComponent(slug)}`
+}
+
 /** The platform's tenant slug rule (3 to 40 characters, lower-case letters, digits and inner hyphens). */
 const TENANT_SLUG = /^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/
 const ORDER_ID = /^[A-Za-z0-9_-]{1,64}$/
@@ -47,7 +56,10 @@ export interface OpenOrderMatch {
   readonly slug: string
   /** The order id (validated, already decoded). */
   readonly orderId: string
-  /** Where the order opens: built only from the validated segments, never from a parameter of the link. */
+  /**
+   * Where the order opens: built only from the validated segments, never from a parameter of the link. It names the
+   * tenant the order belongs to (`onebiz-tenant`), so the gateway refuses the document when the session works elsewhere.
+   */
   readonly target: string
 }
 
@@ -71,5 +83,5 @@ export function matchOpenOrder(path: string): OpenOrderMatch | null {
     return null
   }
 
-  return { slug, orderId, target: `/apps/commerce/app/orders/${encodeURIComponent(orderId)}` }
+  return { slug, orderId, target: storeAdminUrl(slug, `orders/${encodeURIComponent(orderId)}`) }
 }

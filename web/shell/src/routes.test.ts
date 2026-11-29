@@ -51,7 +51,7 @@ describe('matchOpenOrder', () => {
     expect(matchOpenOrder('/open/bakery-a/orders/order_01-X')).toEqual({
       slug: 'bakery-a',
       orderId: 'order_01-X',
-      target: '/apps/commerce/app/orders/order_01-X',
+      target: '/apps/commerce/app/orders/order_01-X?onebiz-tenant=bakery-a',
     })
     expect(matchOpenOrder('/open/bakery-a/orders/order_1/')?.orderId).toBe('order_1')
     expect(matchOpenOrder('/open/bakery%2Da/orders/o%5F1')).toMatchObject({ slug: 'bakery-a', orderId: 'o_1' })

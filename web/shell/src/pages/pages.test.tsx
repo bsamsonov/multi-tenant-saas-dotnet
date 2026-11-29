@@ -1378,15 +1378,6 @@ describe('concurrency 7: rapid clicks', () => {
 })
 
 describe('module page and routes', () => {
-  it('keeps Commerce and Website as not built yet', async () => {
-    route({}, 'growth')
-    at('/website')
-
-    renderApp()
-
-    expect(await screen.findByText("This module's page is not built yet.")).toBeInTheDocument()
-  })
-
   it('does not mount a locked module page and sends no request', async () => {
     route({ [SUMMARY]: () => ok(summary()) }, 'free')
     at('/reports')

@@ -8,14 +8,15 @@ import { calls, deferred, memory, ok, problem, renderApp, route, tenantOn, useFe
 useFetchMock()
 
 const OPEN = '/open/bakery-b/orders/order_1'
-const TARGET = '/apps/commerce/app/orders/order_1'
+const TARGET = '/apps/commerce/app/orders/order_1?onebiz-tenant=bakery-b'
 const noContent = () => new Response(null, { status: 204 })
 const at = (path: string) => window.history.replaceState(null, '', path)
 const banner = () => screen.getByRole('banner')
 
 function newSession() {
   const navigate = vi.fn()
-  return { navigate, session: createSession({ storage: memory(), navigate }) }
+  const replace = vi.fn()
+  return { navigate, replace, session: createSession({ storage: memory(), navigate, replace }) }
 }
 
 /** /bff/user for a user of several tenants: the nth answer selects `selected[n]` (the last one repeats). */
@@ -27,16 +28,18 @@ function sessionOf(selected: (string | null)[], tenants = ['bakery-a', 'bakery-b
 const tenantByHeader: Handler = (init) => ok(tenantOn('pro', new Headers(init?.headers).get('X-OneBiz-Tenant') ?? 'bakery-a'))
 
 describe('the deep link route', () => {
-  it('opens the order at once when the session already works in its tenant', async () => {
-    const { navigate, session } = newSession()
+  it('opens the order at once, replacing this page in the history, when the session already works in its tenant', async () => {
+    const { navigate, replace, session } = newSession()
     route({ 'GET /bff/user': sessionOf(['bakery-b']), 'GET /api/platform/tenant': tenantByHeader })
     at(OPEN)
 
     renderApp(undefined, session)
 
     expect(await screen.findByText('Opening order order_1 in bakery-b…')).toBeInTheDocument()
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith(TARGET))
-    expect(navigate).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(TARGET))
+    expect(replace).toHaveBeenCalledTimes(1)
+    // Not a navigation that adds an entry: Back from the admin must not land on /open/... and open the admin again.
+    expect(navigate).not.toHaveBeenCalled()
     expect(calls('POST /bff/tenant')).toHaveLength(0)
   })
 
@@ -57,7 +60,7 @@ describe('the deep link route', () => {
 
   it('switches on the click and navigates once the reload shows the order tenant', async () => {
     const u = userEvent.setup()
-    const { navigate, session } = newSession()
+    const { navigate, replace, session } = newSession()
     route({
       'GET /bff/user': sessionOf(['bakery-a', 'bakery-b']),
       'GET /api/platform/tenant': tenantByHeader,
@@ -70,6 +73,7 @@ describe('the deep link route', () => {
 
     await waitFor(() => expect(navigate).toHaveBeenCalledWith(TARGET))
     expect(navigate).toHaveBeenCalledTimes(1)
+    expect(replace).not.toHaveBeenCalled()
     expect(JSON.parse(String(calls('POST /bff/tenant')[0]![1]!.body))).toEqual({ tenant: 'bakery-b' })
     expect(calls('GET /bff/user')).toHaveLength(2)
   })
@@ -260,12 +264,26 @@ describe('the deep link route', () => {
   })
 
   it('builds the target from the validated segments only, never from the query', async () => {
-    const { navigate, session } = newSession()
+    const { navigate, replace, session } = newSession()
     route({ 'GET /bff/user': sessionOf(['bakery-b']), 'GET /api/platform/tenant': tenantByHeader })
     at(`${OPEN}?next=https://evil.example&returnUrl=/x#frag`)
 
     renderApp(undefined, session)
 
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith(TARGET))
+    await waitFor(() => expect(replace).toHaveBeenCalledWith(TARGET))
+    expect(navigate).not.toHaveBeenCalled()
+  })
+
+  it('names the order tenant in the target, so a switch in another tab before the document request ends in a 409', async () => {
+    const { replace, session } = newSession()
+    route({ 'GET /bff/user': sessionOf(['bakery-b']), 'GET /api/platform/tenant': tenantByHeader })
+    at('/open/bakery-b/orders/order_1')
+
+    renderApp(undefined, session)
+
+    await waitFor(() => expect(replace).toHaveBeenCalledTimes(1))
+    const url = new URL(String(replace.mock.calls[0]![0]), 'https://localhost')
+    expect(url.pathname).toBe('/apps/commerce/app/orders/order_1')
+    expect(url.searchParams.getAll('onebiz-tenant')).toEqual(['bakery-b'])
   })
 })

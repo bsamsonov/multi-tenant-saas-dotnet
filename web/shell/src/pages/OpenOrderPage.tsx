@@ -20,6 +20,8 @@ export function OpenOrderPage({ match }: { match: OpenOrderMatch }) {
   const { switchTenant, switchPending, planChangePending } = useTenant()
   const [message, setMessage] = useState<string | null>(null)
   const navigated = useRef(false)
+  // True while the click's own switch runs: the click then opens the order itself, after checking the tenant its reload returned.
+  const [switching, setSwitching] = useState(false)
   const { slug, orderId, target } = match
   // The order route this page shows while it is mounted; null once the user left. A switch that ends later may only open
   // the order for the route that started it.
@@ -35,40 +37,53 @@ export function OpenOrderPage({ match }: { match: OpenOrderMatch }) {
   const current = user?.tenant ?? null
   const inCurrentTenant = current === slug
 
-  // Once only: the click and the effect below may both see "the session is in the order's tenant".
-  const open = useCallback(() => {
-    if (!navigated.current) {
-      navigated.current = true
-      sessionApi.navigate(target)
-    }
-  }, [sessionApi, target])
+  // Once only. The automatic open replaces this page in the history: Back must not land on /open/... and open the admin again.
+  // The open after the click is a plain navigation (the user chose it, and Back returns to the confirmation).
+  const open = useCallback(
+    (how: 'replace' | 'navigate') => {
+      if (!navigated.current) {
+        navigated.current = true
+        if (how === 'replace') {
+          sessionApi.replace(target)
+        } else {
+          sessionApi.navigate(target)
+        }
+      }
+    },
+    [sessionApi, target],
+  )
 
   useEffect(() => {
-    if (inCurrentTenant) {
-      open()
+    if (inCurrentTenant && !switching) {
+      open('replace')
     }
-  }, [inCurrentTenant, open])
+  }, [inCurrentTenant, switching, open])
 
   async function switchAndOpen() {
     setMessage(null)
     const startedOn = routeKey
-    const result = await switchTenant(slug)
-    if (liveRoute.current !== startedOn) {
-      return // the user left this page (or moved to another order) while the switch ran: no redirect, no message
-    }
-
-    if (result.status === 'switched') {
-      // Another tab may have switched again meanwhile: only the tenant the reload returned decides.
-      if (result.tenant === slug) {
-        open()
-      } else {
-        setMessage(TENANT_CHANGED_ELSEWHERE_MESSAGE)
+    setSwitching(true)
+    try {
+      const result = await switchTenant(slug)
+      if (liveRoute.current !== startedOn) {
+        return // the user left this page (or moved to another order) while the switch ran: no redirect, no message
       }
 
-      return
-    }
+      if (result.status === 'switched') {
+        // Another tab may have switched again meanwhile: only the tenant the reload returned decides.
+        if (result.tenant === slug) {
+          open('navigate')
+        } else {
+          setMessage(TENANT_CHANGED_ELSEWHERE_MESSAGE)
+        }
 
-    setMessage(switchFailureMessage(result, slug))
+        return
+      }
+
+      setMessage(switchFailureMessage(result, slug))
+    } finally {
+      setSwitching(false)
+    }
   }
 
   if (user === null) {

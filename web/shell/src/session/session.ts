@@ -8,6 +8,8 @@ export interface BffUser {
   readonly tenant: string | null
   readonly tenants: readonly string[]
   readonly logoutUrl: string
+  /** A hint for which links to show (the gateway checks the role itself); false when the payload does not say. */
+  readonly isTenantAdmin: boolean
 }
 
 export type SessionState =
@@ -71,12 +73,15 @@ export function parseBffUser(value: unknown): BffUser {
     tenant: tenant ?? null,
     tenants: tenants as string[],
     logoutUrl,
+    isTenantAdmin: v.isTenantAdmin === true,
   }
 }
 
 export interface SessionOptions {
   /** Top-level navigation. Default: window.location.assign. */
   readonly navigate?: (url: string) => void
+  /** Top-level navigation that replaces the current history entry. Default: window.location.replace. */
+  readonly replace?: (url: string) => void
   readonly storage?: Pick<Storage, 'getItem' | 'setItem'>
   readonly now?: () => number
   readonly getLocation?: () => BrowserLocation
@@ -103,6 +108,8 @@ export interface Session {
   clearNotice(): void
   /** Top-level navigation through the injectable `navigate` option. */
   navigate(url: string): void
+  /** Top-level navigation that replaces the current history entry (Back does not return to this page), through the injectable `replace` option. */
+  replace(url: string): void
   /**
    * Starts listening for 401s and tenant-mismatch 409s of apiFetch. A mismatch starts the reconcile chain, or is recorded
    * on the running one, which asks once more when a 409 named a tenant other than the one its answer showed (never two
@@ -126,6 +133,7 @@ interface Chain {
 
 export function createSession(options: SessionOptions = {}): Session {
   const navigate = options.navigate ?? ((url: string) => window.location.assign(url))
+  const replace = options.replace ?? ((url: string) => window.location.replace(url))
   const now = options.now ?? (() => Date.now())
   const getLocation = options.getLocation ?? (() => window.location)
   const getStorage = () => options.storage ?? window.sessionStorage
@@ -338,6 +346,7 @@ export function createSession(options: SessionOptions = {}): Session {
       }
     },
     navigate,
+    replace,
     start() {
       const stopUnauthorized = onUnauthorized(handleUnauthorized)
       const stopMismatch = onTenantMismatch(handleTenantMismatch)

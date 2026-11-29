@@ -7,6 +7,7 @@ import { modules } from './modules.ts'
 import { apiFetch, ModuleNotInPlanError } from './api/http.ts'
 import { SessionProvider, useSessionApi } from './session/SessionProvider.tsx'
 import { TenantProvider, useTenant } from './tenant/TenantProvider.tsx'
+import { SITE_NOT_SET_UP_MESSAGE } from './pages/WebsitePage.tsx'
 import { createSession, RELOGIN_KEY, SESSION_ENDED_MESSAGE, type Session } from './session/session.ts'
 
 const fetchMock = vi.fn<typeof fetch>()
@@ -18,6 +19,7 @@ const user = {
   tenant: 'bakery-a',
   tenants: ['bakery-a'],
   logoutUrl: '/bff/logout?sid=abc%2B1',
+  isTenantAdmin: false,
 }
 
 function ok(body: unknown) {
@@ -58,6 +60,7 @@ const tenantOn = (code: string) => {
     releaseChannel: 'stable',
     plan: { code: p.code, name: p.name, since: '2026-01-01T00:00:00Z', modules: p.modules },
     commerce: null,
+    website: null,
   }
 }
 
@@ -365,14 +368,14 @@ function ReloadSession() {
 }
 
 describe('module page', () => {
-  it('says an open module is not built yet', async () => {
+  it('shows the page of an open module', async () => {
     route()
     window.history.replaceState(null, '', '/commerce')
 
     renderApp()
 
     expect(await screen.findByRole('heading', { name: 'Commerce' })).toBeInTheDocument()
-    expect(screen.getByText("This module's page is not built yet.")).toBeInTheDocument()
+    expect(screen.getByText('Only a tenant admin can open the store admin.')).toBeInTheDocument()
   })
 
   async function openWebsite(overrides: Record<string, Handler> = {}) {
@@ -401,7 +404,7 @@ describe('module page', () => {
 
     await u.click(button)
 
-    expect(await screen.findByText("This module's page is not built yet.")).toBeInTheDocument()
+    expect(await screen.findByText(SITE_NOT_SET_UP_MESSAGE)).toBeInTheDocument()
     expect(JSON.parse(String(calls('POST /api/platform/subscription')[0]![1]!.body))).toEqual({ planCode: 'growth' })
     expect(within(banner()).getByText('Growth')).toBeInTheDocument()
     expect(within(switcher()).queryByLabelText('Available on Growth')).not.toBeInTheDocument()
@@ -418,7 +421,7 @@ describe('module page', () => {
 
     expect(screen.getByRole('button', { name: 'Upgrade to Growth' })).toBeDisabled()
     await act(async () => reply.resolve(ok(tenantOn('growth'))))
-    await screen.findByText("This module's page is not built yet.")
+    await screen.findByText(SITE_NOT_SET_UP_MESSAGE)
   })
 
   it('re-enables the button after a failure', async () => {
@@ -453,7 +456,7 @@ describe('module page', () => {
 
     await u.click(button)
 
-    expect(await screen.findByText("This module's page is not built yet.")).toBeInTheDocument()
+    expect(await screen.findByText(SITE_NOT_SET_UP_MESSAGE)).toBeInTheDocument()
     expect(calls('GET /api/platform/tenant')).toHaveLength(2)
   })
 
@@ -490,7 +493,7 @@ describe('module page', () => {
 
     await act(async () => reply.resolve(ok(tenantOn('growth'))))
     await u.click(within(switcher()).getByRole('link', { name: /Website/ }))
-    expect(await screen.findByText("This module's page is not built yet.")).toBeInTheDocument()
+    expect(await screen.findByText(SITE_NOT_SET_UP_MESSAGE)).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Website' })).toBeInTheDocument()
   })
 
@@ -568,7 +571,7 @@ describe('module page', () => {
     expect(screen.getByRole('button', { name: 'Upgrade to Growth' })).toBeDisabled()
 
     await act(async () => second.resolve(ok(tenantOn('growth'))))
-    expect(await screen.findByText("This module's page is not built yet.")).toBeInTheDocument()
+    expect(await screen.findByText(SITE_NOT_SET_UP_MESSAGE)).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 

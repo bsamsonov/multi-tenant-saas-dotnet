@@ -1,5 +1,5 @@
 import { isNumber, isRecord, isStringArray } from '../api/guards.ts'
-import type { Plan, Tenant, TenantPlan } from './types.ts'
+import type { Plan, Tenant, TenantPlan, TenantWebsite } from './types.ts'
 
 function parseTenantPlan(value: unknown): TenantPlan {
   if (!isRecord(value)) {
@@ -14,13 +14,36 @@ function parseTenantPlan(value: unknown): TenantPlan {
   return { code, name, since, modules }
 }
 
+/** An absolute `https:` URL without credentials, as the platform sends it; anything else is not a link the shell follows. */
+function isHttpsUrl(value: unknown): value is string {
+  if (typeof value !== 'string') {
+    return false
+  }
+
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && url.username === '' && url.password === '' && url.hostname !== ''
+  } catch {
+    return false
+  }
+}
+
+/** The `website` field: only a pair of absolute https URLs counts; a missing, null or malformed value is "not set up". */
+export function parseWebsite(value: unknown): TenantWebsite | null {
+  if (!isRecord(value) || !isHttpsUrl(value.url) || !isHttpsUrl(value.adminUrl)) {
+    return null
+  }
+
+  return { url: value.url, adminUrl: value.adminUrl }
+}
+
 /** Validates the /api/platform/tenant payload; throws when its shape is not the contract. */
 export function parseTenant(value: unknown): Tenant {
   if (!isRecord(value)) {
     throw new Error('Unexpected tenant payload.')
   }
 
-  const { slug, name, releaseChannel, plan, commerce } = value
+  const { slug, name, releaseChannel, plan, commerce, website } = value
   if (
     typeof slug !== 'string' ||
     typeof name !== 'string' ||
@@ -36,6 +59,7 @@ export function parseTenant(value: unknown): Tenant {
     releaseChannel,
     plan: plan === null || plan === undefined ? null : parseTenantPlan(plan),
     commerce: commerce ?? null,
+    website: parseWebsite(website),
   }
 }
 

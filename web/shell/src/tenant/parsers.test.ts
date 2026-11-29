@@ -15,7 +15,32 @@ const planItem = {
 
 describe('parseTenant', () => {
   it('accepts a valid payload', () => {
-    expect(parseTenant(tenant)).toEqual(tenant)
+    expect(parseTenant(tenant)).toEqual({ ...tenant, website: null })
+  })
+
+  it('takes the website links of the platform as they are', () => {
+    const website = { url: 'https://bakery-a.dev.localhost:7010/', adminUrl: 'https://bakery-a.dev.localhost:7010/admin' }
+
+    expect(parseTenant({ ...tenant, website }).website).toEqual(website)
+  })
+
+  it.each([
+    ['missing', undefined],
+    ['null', null],
+    ['a string', 'https://bakery-a.dev.localhost:7010/'],
+    ['an array', []],
+    ['without adminUrl', { url: 'https://bakery-a.dev.localhost:7010/' }],
+    ['with a number url', { url: 1, adminUrl: 'https://bakery-a.dev.localhost:7010/admin' }],
+    ['with a plain http url', { url: 'http://bakery-a.dev.localhost:7010/', adminUrl: 'https://bakery-a.dev.localhost:7010/admin' }],
+    ['with a plain http admin url', { url: 'https://bakery-a.dev.localhost:7010/', adminUrl: 'http://bakery-a.dev.localhost:7010/admin' }],
+    ['with a relative url', { url: '/', adminUrl: 'https://bakery-a.dev.localhost:7010/admin' }],
+    ['with a scheme-relative url', { url: '//evil.example/', adminUrl: 'https://bakery-a.dev.localhost:7010/admin' }],
+    ['with a script url', { url: 'https://bakery-a.dev.localhost:7010/', adminUrl: 'javascript:alert(1)' }],
+    ['with a data url', { url: 'data:text/html,x', adminUrl: 'https://bakery-a.dev.localhost:7010/admin' }],
+    ['with credentials', { url: 'https://user:pw@bakery-a.dev.localhost:7010/', adminUrl: 'https://bakery-a.dev.localhost:7010/admin' }],
+    ['with a blank url', { url: '', adminUrl: '' }],
+  ])('treats a website that is %s as not set up, without rejecting the tenant', (_name, website) => {
+    expect(parseTenant({ ...tenant, website }).website).toBeNull()
   })
 
   it('accepts a tenant without a plan or commerce', () => {
