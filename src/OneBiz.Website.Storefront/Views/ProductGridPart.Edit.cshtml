@@ -1,0 +1,13 @@
+@model ProductGridPartEditViewModel
+<div class="mb-3">
+    <label asp-for="Heading" class="form-label">@T["Heading"]</label>
+    <input asp-for="Heading" class="form-control" maxlength="100" />
+    <span asp-validation-for="Heading"></span>
+    <span class="hint">@T["Optional title above the grid (at most 100 characters)."]</span>
+</div>
+<div class="mb-3">
+    <label asp-for="Limit" class="form-label">@T["Number of products"]</label>
+    <input asp-for="Limit" type="number" min="1" max="50" class="form-control" />
+    <span asp-validation-for="Limit"></span>
+    <span class="hint">@T["Between 1 and 50."]</span>
+</div>

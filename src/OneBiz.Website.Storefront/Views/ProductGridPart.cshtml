@@ -1,0 +1,39 @@
+@* Views stay C# 8 compatible: in Development Orchard compiles module views at runtime. *@
+@model ProductGridViewModel
+<section class="onebiz-product-grid">
+    @if (!string.IsNullOrWhiteSpace(Model.Heading))
+    {
+        <h2>@Model.Heading</h2>
+    }
+    @if (Model.Status == StoreResultStatus.NotConfigured)
+    {
+        <p>@StorefrontTexts.NotConnected</p>
+    }
+    else if (Model.Status == StoreResultStatus.Unavailable)
+    {
+        <p>@StorefrontTexts.Unavailable</p>
+    }
+    else if (Model.Products.Count == 0)
+    {
+        <p>@StorefrontTexts.NoProducts</p>
+    }
+    else
+    {
+        <ul class="onebiz-products">
+            @foreach (var product in Model.Products)
+            {
+                <li class="onebiz-product">
+                    @if (product.ThumbnailUrl != null)
+                    {
+                        <img class="onebiz-product-thumbnail" src="@product.ThumbnailUrl" alt="@product.Title" loading="lazy" width="160" />
+                    }
+                    <a class="onebiz-product-title" href="@Href("~/products/" + Uri.EscapeDataString(product.Handle))">@product.Title</a>
+                    @if (product.Price != null)
+                    {
+                        <span class="onebiz-product-price">@product.Price.Format()</span>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</section>

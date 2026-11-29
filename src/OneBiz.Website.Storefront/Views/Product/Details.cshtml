@@ -1,0 +1,20 @@
+@model ProductPageViewModel
+@{
+    var product = Model.Product;
+}
+<article class="onebiz-product-page">
+    <h1>@product.Title</h1>
+    @if (product.ThumbnailUrl != null)
+    {
+        <img class="onebiz-product-image" src="@product.ThumbnailUrl" alt="@product.Title" width="320" />
+    }
+    @if (product.Price != null)
+    {
+        <p class="onebiz-product-price">@product.Price.Format()</p>
+    }
+    @if (!string.IsNullOrWhiteSpace(product.Description))
+    {
+        <p class="onebiz-product-description">@product.Description</p>
+    }
+    <p><a href="@Href("~/")">@T["Back to the shop"]</a></p>
+</article>

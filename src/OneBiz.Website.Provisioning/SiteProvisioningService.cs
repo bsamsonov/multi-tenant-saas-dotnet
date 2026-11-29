@@ -39,6 +39,7 @@ internal sealed partial class SiteProvisioningService(
 {
     public const string StorefrontRecipeName = "OneBizStorefront";
     public const string SsoFeatureId = "OneBiz.Website.Sso";
+    public const string StorefrontFeatureId = "OneBiz.Website.Storefront";
     public const string ExternalAuthenticationFeatureId = "OrchardCore.Users.ExternalAuthentication";
     private const string SiteNameSettingKey = "OneBizSiteName";
     private const string AdminUsername = "site-admin";
@@ -87,6 +88,7 @@ internal sealed partial class SiteProvisioningService(
             }
 
             await EnsureSsoFeaturesEnabledAsync(shellName);
+        await EnsureStorefrontFeatureEnabledAsync(shellName);
             await ApplySiteSettingsAsync(shellName, name, commerce);
             LogSiteCreated(logger, slug, shellName);
             return SitePutOutcome.Ok(new SiteProvisioningResponse(slug, name, "running", Created: true));
@@ -112,6 +114,7 @@ internal sealed partial class SiteProvisioningService(
             }
 
             await EnsureSsoFeaturesEnabledAsync(shellName);
+        await EnsureStorefrontFeatureEnabledAsync(shellName);
             await ApplySiteSettingsAsync(shellName, name, commerce);
             LogSiteCreated(logger, slug, shellName);
             return SitePutOutcome.Ok(new SiteProvisioningResponse(slug, name, "running", Created: true));
@@ -140,6 +143,7 @@ internal sealed partial class SiteProvisioningService(
         }
 
         await EnsureSsoFeaturesEnabledAsync(shellName);
+        await EnsureStorefrontFeatureEnabledAsync(shellName);
         await ApplySiteSettingsAsync(shellName, name, commerce);
         return SitePutOutcome.Ok(new SiteProvisioningResponse(slug, name, "running", Created: false));
     }
@@ -383,6 +387,32 @@ internal sealed partial class SiteProvisioningService(
             // Enabling with force: true pulls in OrchardCore.Users.ExternalAuthentication and reloads the shell;
             // site settings are written in a separate scope afterwards.
             await featuresManager.EnableFeaturesAsync(ssoFeatures, force: true);
+        });
+    }
+
+    private async Task EnsureStorefrontFeatureEnabledAsync(string shellName)
+    {
+        var shellScope = await shellHost.GetScopeAsync(shellName);
+        await shellScope.UsingAsync(async scope =>
+        {
+            var featuresManager = scope.ServiceProvider.GetRequiredService<IShellFeaturesManager>();
+            var enabledFeatures = await featuresManager.GetEnabledFeaturesAsync();
+            if (enabledFeatures.Any(f => string.Equals(f.Id, StorefrontFeatureId, StringComparison.Ordinal)))
+            {
+                return;
+            }
+
+            var availableFeatures = await featuresManager.GetAvailableFeaturesAsync();
+            var storefrontFeatures = availableFeatures
+                .Where(f => string.Equals(f.Id, StorefrontFeatureId, StringComparison.Ordinal))
+                .ToArray();
+            if (storefrontFeatures.Length == 0)
+            {
+                throw new InvalidOperationException($"Feature '{StorefrontFeatureId}' is not available for shell '{shellName}'.");
+            }
+
+            // Sites created before the storefront module existed get the widget type through the feature migration.
+            await featuresManager.EnableFeaturesAsync(storefrontFeatures, force: true);
         });
     }
 

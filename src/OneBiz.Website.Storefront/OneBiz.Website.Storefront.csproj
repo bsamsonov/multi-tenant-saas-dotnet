@@ -21,6 +21,8 @@
   <ItemGroup>
     <!-- Commerce connection settings (OneBizCommerceSettings) are written by the provisioning module. -->
     <ProjectReference Include="..\OneBiz.Website.Provisioning\OneBiz.Website.Provisioning.csproj" />
+    <!-- Service discovery for the typed Medusa client (tenant containers do not inherit the host HTTP client defaults). -->
+    <ProjectReference Include="..\OneBiz.ServiceDefaults\OneBiz.ServiceDefaults.csproj" />
   </ItemGroup>
 
   <ItemGroup>

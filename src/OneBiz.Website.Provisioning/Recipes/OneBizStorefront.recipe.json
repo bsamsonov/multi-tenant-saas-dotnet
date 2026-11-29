@@ -26,6 +26,7 @@
         "OrchardCore.Users",
         "OrchardCore.Users.ExternalAuthentication",
         "OneBiz.Website.Sso",
+        "OneBiz.Website.Storefront",
         "OrchardCore.Roles",
         "OrchardCore.HomeRoute",
         "OrchardCore.Navigation",
@@ -121,7 +122,23 @@
             "Html": "<p>Your OneBiz storefront is ready to customize.</p>"
           },
           "FlowPart": {
-            "Widgets": []
+            "Widgets": [
+              {
+                "ContentItemId": "4onebizstorefrontgrid00001",
+                "ContentType": "ProductGrid",
+                "DisplayText": "Product grid",
+                "Latest": true,
+                "Published": true,
+                "ProductGridPart": {
+                  "Heading": "Our products",
+                  "Limit": 12
+                },
+                "FlowMetadata": {
+                  "Alignment": 0,
+                  "Size": 100
+                }
+              }
+            ]
           }
         }
       ]
