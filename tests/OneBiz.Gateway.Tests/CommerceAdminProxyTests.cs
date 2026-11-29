@@ -463,6 +463,33 @@ public sealed class CommerceAdminProxyTests
     }
 
     [Fact]
+    public async Task TheShellPolicyDoesNotReachTheAdminPagesItsInlineScriptWouldBreak()
+    {
+        var shellRoot = Path.Combine(Path.GetTempPath(), "onebiz-shell-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(shellRoot);
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(shellRoot, "index.html"), "<!doctype html>", Ct);
+            await using var fixture = await Fixture.StartAsync(shellRoot: shellRoot);
+            using var client = fixture.CreateClient();
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/apps/commerce/app/spa");
+            request.Headers.Accept.ParseAdd("text/html");
+            using var response = await client.SendAsync(request, Ct);
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Contains("<script>", await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+            Assert.False(response.Headers.Contains("Content-Security-Policy"));
+            Assert.False(response.Headers.Contains("X-Frame-Options"));
+            Assert.False(response.Headers.Contains("Referrer-Policy"));
+        }
+        finally
+        {
+            Directory.Delete(shellRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task PageWithoutAHeadTagGetsTheScriptBeforeItsFirstScript()
     {
         await using var fixture = await Fixture.StartAsync();
@@ -822,7 +849,8 @@ public sealed class CommerceAdminProxyTests
         }
 
         public static async Task<Fixture> StartAsync(
-            string? accessToken = null, bool session = true, bool withStore = true, bool fakeTokens = true, bool withEmail = true)
+            string? accessToken = null, bool session = true, bool withStore = true, bool fakeTokens = true, bool withEmail = true,
+            string? shellRoot = null)
         {
             var recorder = new StoreRecorder();
             var store = await StartFakeStoreAsync(recorder);
@@ -854,6 +882,11 @@ public sealed class CommerceAdminProxyTests
                 builder.UseSetting("hostBuilder:reloadConfigOnChange", "false");
                 builder.UseSetting("Oidc:Authority", "https://identity.test");
                 builder.UseSetting("ConnectionStrings:rabbitmq", "amqp://guest:guest@localhost");
+                if (shellRoot is not null)
+                {
+                    builder.UseSetting("Shell:Root", shellRoot);
+                }
+
                 builder.ConfigureTestServices(services =>
                 {
                     services.DisableAllExternalWolverineTransports();

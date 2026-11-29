@@ -4,6 +4,7 @@ using OneBiz.Gateway.Commerce;
 using OneBiz.Gateway.Entitlements;
 using OneBiz.Gateway.Proxy;
 using OneBiz.Gateway.RateLimiting;
+using OneBiz.Gateway.Shell;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -18,6 +19,7 @@ builder.Services.AddModuleEntitlements(builder.Configuration);
 builder.Services.AddSingleton<IEntitlementGenerations, EntitlementGenerations>();
 builder.AddEntitlementMessaging();
 builder.Services.AddTenantPlanRateLimiting(builder.Configuration);
+builder.Services.AddShell(builder.Configuration);
 
 builder.AddPlatformProxy()
     .AddWebsiteProxy(builder.Configuration);
@@ -46,8 +48,8 @@ app.Use(async (context, next) =>
 });
 
 // App origin: BFF, APIs, apps, static shell, and /sites/{slug} compatibility redirects.
-app.UseDefaultFiles();
-app.UseStaticFiles();
+// The shell's production build comes from Shell:Root (not wwwroot) and is served before routing, CSRF and auth.
+app.UseShellFiles();
 app.UseRouting();
 
 // Reject API calls without the CSRF header before session authentication or tenant rate limiting.
@@ -66,5 +68,7 @@ app.MapCommerceProxy();
 app.MapCommerceAdminProxy();
 app.MapWebsiteProxy();
 app.MapReverseProxy();
+// Lowest order: client routes of the shell, only where nothing else matched.
+app.MapShellFallback();
 
 app.Run();
