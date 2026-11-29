@@ -279,7 +279,7 @@ of `/apps/commerce/app/**` the gateway compares it, before the plan and role ans
 ("Store admin opened for another tenant", no script, with a link to the admin of the current tenant), a repeated, empty or
 malformed value (the platform's slug rule) a `400` page, and nothing reaches the store or the token exchange. On a match the
 parameter is removed from the upstream query; anonymous visitors get the usual login redirect with the parameter kept in the
-return URL. Without the parameter nothing changes (curl, bookmarks). The injected script remembers the tenant of the tab in
+return URL. Without the parameter a request binds to the session's selected tenant as before (curl, bookmarks), except that in a browser tab whose admin was opened for another tenant the injected script relaunches the page with the remembered tenant, which leads to the `409` page (it links to the admin of the current tenant). The injected script remembers the tenant of the tab in
 `sessionStorage` (`onebiz.admin-tenant`), removes the parameter from the address bar, and on a later document of the same
 tab that is bound to another tenant (a reload after a switch in another tab) relaunches itself with the remembered tenant,
 so the gateway shows the `409` page instead of silently opening the other store. Admin HTML (the dashboard documents and
@@ -347,7 +347,7 @@ has the `website` module, else `null`. This is the desired state computed from t
 `404` after an upgrade. On the sites listener the gateway adds `X-Frame-Options: DENY` and an extra
 `Content-Security-Policy: frame-ancestors 'none'` to every response (redirects, errors and its own `429` included) of the
 site admin (`/admin/**`) and of the sign-in and sign-out paths (`/signin-oidc`, `/signout-callback-oidc`, Orchard's `/Login`
-and its related external-login, two-factor, recovery, `LogOff` and `AccessDenied` routes), whatever the site sent; storefront
+and its related external-login, two-factor, recovery, `LogOff` and `AccessDenied` routes, Orchard's account pages under `/Users/**` such as `/Users/LogOff`, and the error pages under `/Error/**` such as `/Error/403`), whatever the site sent; storefront
 pages keep their headers.
 
 **Site admin sign-in:** Opening `https://{slug}.dev.localhost:7010/admin` signs a tenant admin into that site's Orchard Core
