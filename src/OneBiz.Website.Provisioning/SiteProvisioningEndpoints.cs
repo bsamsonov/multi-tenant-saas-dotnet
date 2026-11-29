@@ -24,13 +24,13 @@ internal static class SiteProvisioningEndpoints
         SiteProvisioningService service,
         HttpContext httpContext)
     {
-        var errors = SiteValidation.ValidatePut(slug, request, out var normalizedName, out var commerce);
+        var errors = SiteValidation.ValidatePut(slug, request, out var normalizedName, out var enabled, out var commerce);
         if (errors.Count > 0)
         {
             return TypedResults.ValidationProblem(errors);
         }
 
-        var outcome = await service.ApplyAsync(slug, normalizedName, request.Enabled, commerce);
+        var outcome = await service.ApplyAsync(slug, normalizedName, enabled, commerce);
         if (outcome.IsBusy)
         {
             httpContext.Response.Headers.RetryAfter = "5";

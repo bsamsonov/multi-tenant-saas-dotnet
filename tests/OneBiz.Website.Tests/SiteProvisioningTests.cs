@@ -1,8 +1,8 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -16,6 +16,8 @@ using OrchardCore.Environment.Extensions;
 using OrchardCore.Environment.Shell;
 using OrchardCore.Environment.Shell.Descriptor;
 using OrchardCore.Environment.Shell.Models;
+using OrchardCore.Setup.Events;
+using OrchardCore.Setup.Services;
 using Testcontainers.PostgreSql;
 
 namespace OneBiz.Website.Tests;
@@ -43,6 +45,8 @@ public sealed class SiteProvisioningFixture : IAsyncLifetime
     public WebApplicationFactory<Program> Factory =>
         _factory ?? throw new InvalidOperationException("Fixture not initialized.");
 
+    internal TestSetupFaultInjector SetupFaults { get; } = new();
+
     public async ValueTask InitializeAsync()
     {
         await _postgres.StartAsync();
@@ -57,6 +61,7 @@ public sealed class SiteProvisioningFixture : IAsyncLifetime
             builder.UseSetting("OneBiz:Provisioning:Authority", Issuer);
             builder.ConfigureServices(services =>
             {
+                services.AddSingleton<ISetupEventHandler>(SetupFaults);
                 services.PostConfigure<ShellOptions>(options => options.ShellsApplicationDataPath = _appDataPath);
                 // Configure (not PostConfigure) supplies a static OIDC config before JwtBearer builds its metadata manager.
                 services.Configure<JwtBearerOptions>("OneBizProvisioning", options =>
@@ -173,12 +178,12 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
         Assert.Equal("running", created.GetProperty("state").GetString());
         Assert.True(created.GetProperty("created").GetBoolean());
 
-        // Verify shell name mapping, deterministic table prefix, and vetted-only features.
+        // Verify shell name mapping, random table prefix, shell setup secret, and vetted-only features.
         var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
         Assert.True(shellHost.TryGetSettings(expectedShellName, out var tenantSettings));
         Assert.Equal(slug, tenantSettings.RequestUrlPrefix);
-        var expectedPrefix = "t_" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(slug)).AsSpan(0, 5));
-        Assert.Equal(expectedPrefix, tenantSettings["TablePrefix"]);
+        Assert.Matches("^t_[0-9a-f]{10}$", tenantSettings["TablePrefix"] ?? string.Empty);
+        Assert.False(string.IsNullOrWhiteSpace(tenantSettings["Secret"]));
 
         var tenantScope = await shellHost.GetScopeAsync(expectedShellName);
         HashSet<string> enabledFeatures = [];
@@ -342,6 +347,7 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
     [InlineData("ab", "Valid Name")]
     [InlineData("host", "Valid Name")]
     [InlineData("default", "Valid Name")]
+    [InlineData("signin-oidc", "Valid Name")]
     [InlineData("a--b", "Valid Name")]
     [InlineData("Upper", "Valid Name")]
     [InlineData("valid-slug", "   ")]
@@ -458,4 +464,240 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
         Assert.Equal("absent", body.GetProperty("state").GetString());
     }
+
+    [Fact]
+    public async Task PutWithoutEnabledReturnsValidationProblemAndLeavesRunningSiteUnchanged()
+    {
+        const string slug = "enabled-required-shop";
+        using var authed = fixture.CreateAuthenticatedClient();
+        using var anonymous = fixture.CreateAnonymousClient();
+
+        using var createResponse = await authed.PutAsJsonAsync($"/host/api/onebiz/sites/{slug}", new
+        {
+            name = "Enabled Required Shop",
+            enabled = true,
+            commerce = (object?)null,
+        }, Ct);
+        Assert.Equal(HttpStatusCode.OK, createResponse.StatusCode);
+
+        using var initialPage = await anonymous.GetAsync($"/{slug}/", Ct);
+        Assert.Equal(HttpStatusCode.OK, initialPage.StatusCode);
+
+        // PUT omitting "enabled" must fail validation and never disable the running site.
+        using var missingEnabledContent = new StringContent(
+            """{"name":"Enabled Required Shop","commerce":null}""",
+            Encoding.UTF8,
+            "application/json");
+        using var missingEnabledResponse = await authed.PutAsync($"/host/api/onebiz/sites/{slug}", missingEnabledContent, Ct);
+        Assert.Equal(HttpStatusCode.BadRequest, missingEnabledResponse.StatusCode);
+        Assert.Equal("application/problem+json", missingEnabledResponse.Content.Headers.ContentType?.MediaType);
+        var problem = await missingEnabledResponse.Content.ReadFromJsonAsync<JsonElement>(Ct);
+        Assert.True(problem.GetProperty("errors").TryGetProperty("enabled", out _));
+
+        using var pageAfterInvalidPut = await anonymous.GetAsync($"/{slug}/", Ct);
+        Assert.Equal(HttpStatusCode.OK, pageAfterInvalidPut.StatusCode);
+
+        using var statusResponse = await authed.GetAsync($"/host/api/onebiz/sites/{slug}", Ct);
+        Assert.Equal(HttpStatusCode.OK, statusResponse.StatusCode);
+        var status = await statusResponse.Content.ReadFromJsonAsync<JsonElement>(Ct);
+        Assert.Equal("running", status.GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task FailedSetupLeavesUninitializedShellUnroutableWithSecretEvenAfterDisablePut()
+    {
+        const string slug = "failed-setup-shop";
+        const string shellName = "failed_setup_shop";
+        using var authed = fixture.CreateAuthenticatedClient();
+        using var anonymous = fixture.CreateAnonymousClient();
+
+        fixture.SetupFaults.Enqueue(slug, ctx => ctx.Errors["TestFault"] = "Simulated setup failure");
+        try
+        {
+            using var failedPut = await authed.PutAsJsonAsync($"/host/api/onebiz/sites/{slug}", new
+            {
+                name = "Failed Setup Shop",
+                enabled = true,
+                commerce = (object?)null,
+            }, Ct);
+            Assert.Equal(HttpStatusCode.InternalServerError, failedPut.StatusCode);
+
+            var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+            Assert.True(shellHost.TryGetSettings(shellName, out var shellSettings));
+            Assert.True(shellSettings.IsUninitialized());
+            Assert.False(string.IsNullOrWhiteSpace(shellSettings["Secret"]));
+
+            // Uninitialized shell must never expose Orchard's interactive setup wizard.
+            using var rootGet = await anonymous.GetAsync($"/{slug}/", Ct);
+            Assert.Equal(HttpStatusCode.NotFound, rootGet.StatusCode);
+            var rootBody = await rootGet.Content.ReadAsStringAsync(Ct);
+            Assert.DoesNotContain("setup", rootBody, StringComparison.OrdinalIgnoreCase);
+
+            using var queryGet = await anonymous.GetAsync($"/{slug}/?token=anything", Ct);
+            Assert.Equal(HttpStatusCode.NotFound, queryGet.StatusCode);
+            var queryBody = await queryGet.Content.ReadAsStringAsync(Ct);
+            Assert.DoesNotContain("setup", queryBody, StringComparison.OrdinalIgnoreCase);
+
+            // Disabling the uninitialized shell must still leave it 404 publicly.
+            using var disablePut = await authed.PutAsJsonAsync($"/host/api/onebiz/sites/{slug}", new
+            {
+                name = "Failed Setup Shop",
+                enabled = false,
+                commerce = (object?)null,
+            }, Ct);
+            Assert.Equal(HttpStatusCode.OK, disablePut.StatusCode);
+            var disabledBody = await disablePut.Content.ReadFromJsonAsync<JsonElement>(Ct);
+            Assert.Equal("disabled", disabledBody.GetProperty("state").GetString());
+
+            using var afterDisableGet = await anonymous.GetAsync($"/{slug}/", Ct);
+            Assert.Equal(HttpStatusCode.NotFound, afterDisableGet.StatusCode);
+            using var afterDisableQuery = await anonymous.GetAsync($"/{slug}/?anything", Ct);
+            Assert.Equal(HttpStatusCode.NotFound, afterDisableQuery.StatusCode);
+        }
+        finally
+        {
+            fixture.SetupFaults.Clear(slug);
+        }
+    }
+
+    [Fact]
+    public async Task RandomTablePrefixesDifferAcrossSlugsAndRetriedSetupSucceedsWithFreshPrefix()
+    {
+        using var authed = fixture.CreateAuthenticatedClient();
+        using var anonymous = fixture.CreateAnonymousClient();
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+
+        // 1. Two slugs receive distinct random t_<10 hex> table prefixes.
+        using var alphaResponse = await authed.PutAsJsonAsync("/host/api/onebiz/sites/prefix-alpha", new
+        {
+            name = "Prefix Alpha",
+            enabled = true,
+            commerce = (object?)null,
+        }, Ct);
+        Assert.Equal(HttpStatusCode.OK, alphaResponse.StatusCode);
+
+        using var betaResponse = await authed.PutAsJsonAsync("/host/api/onebiz/sites/prefix-beta", new
+        {
+            name = "Prefix Beta",
+            enabled = true,
+            commerce = (object?)null,
+        }, Ct);
+        Assert.Equal(HttpStatusCode.OK, betaResponse.StatusCode);
+
+        Assert.True(shellHost.TryGetSettings("prefix_alpha", out var alphaSettings));
+        Assert.True(shellHost.TryGetSettings("prefix_beta", out var betaSettings));
+        var alphaPrefix = alphaSettings["TablePrefix"] ?? string.Empty;
+        var betaPrefix = betaSettings["TablePrefix"] ?? string.Empty;
+        Assert.Matches("^t_[0-9a-f]{10}$", alphaPrefix);
+        Assert.Matches("^t_[0-9a-f]{10}$", betaPrefix);
+        Assert.NotEqual(alphaPrefix, betaPrefix);
+
+        // 2. A retried setup after a forced failure allocates a fresh prefix and succeeds.
+        const string retrySlug = "retry-prefix-shop";
+        const string retryShellName = "retry_prefix_shop";
+        fixture.SetupFaults.Enqueue(retrySlug, ctx => ctx.Errors["TestFault"] = "Simulated mid-setup failure");
+        try
+        {
+            using var firstPut = await authed.PutAsJsonAsync($"/host/api/onebiz/sites/{retrySlug}", new
+            {
+                name = "Retry Prefix Shop",
+                enabled = true,
+                commerce = (object?)null,
+            }, Ct);
+            Assert.Equal(HttpStatusCode.InternalServerError, firstPut.StatusCode);
+
+            Assert.True(shellHost.TryGetSettings(retryShellName, out var failedSettings));
+            Assert.True(failedSettings.IsUninitialized());
+            var firstPrefix = failedSettings["TablePrefix"] ?? string.Empty;
+            Assert.Matches("^t_[0-9a-f]{10}$", firstPrefix);
+
+            using var retryPut = await authed.PutAsJsonAsync($"/host/api/onebiz/sites/{retrySlug}", new
+            {
+                name = "Retry Prefix Shop",
+                enabled = true,
+                commerce = (object?)null,
+            }, Ct);
+            var retryBody = await retryPut.Content.ReadAsStringAsync(Ct);
+            Assert.True(retryPut.StatusCode == HttpStatusCode.OK,
+                $"Expected 200 OK on setup retry, got {(int)retryPut.StatusCode}: {retryBody}");
+            var retryJson = JsonSerializer.Deserialize<JsonElement>(retryBody);
+            Assert.Equal("running", retryJson.GetProperty("state").GetString());
+            Assert.True(retryJson.GetProperty("created").GetBoolean());
+
+            Assert.True(shellHost.TryGetSettings(retryShellName, out var succeededSettings));
+            Assert.True(succeededSettings.IsRunning());
+            var secondPrefix = succeededSettings["TablePrefix"] ?? string.Empty;
+            Assert.Matches("^t_[0-9a-f]{10}$", secondPrefix);
+            Assert.NotEqual(firstPrefix, secondPrefix);
+
+            using var page = await anonymous.GetAsync($"/{retrySlug}/", Ct);
+            Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+            var html = await page.Content.ReadAsStringAsync(Ct);
+            Assert.Contains("Retry Prefix Shop", html, StringComparison.Ordinal);
+        }
+        finally
+        {
+            fixture.SetupFaults.Clear(retrySlug);
+        }
+
+        // 3. If Orchard reports the prefix as already in use, provisioning regenerates it and retries setup once.
+        const string collisionSlug = "collision-retry-shop";
+        const string collisionShellName = "collision_retry_shop";
+        string? collidingPrefix = null;
+        fixture.SetupFaults.Enqueue(collisionSlug, ctx =>
+        {
+            collidingPrefix = ctx.ShellSettings["TablePrefix"];
+            ctx.Errors["DatabaseConnectionString"] = "The provided database, table prefix and schema are already in use.";
+        });
+        try
+        {
+            using var collisionPut = await authed.PutAsJsonAsync($"/host/api/onebiz/sites/{collisionSlug}", new
+            {
+                name = "Collision Retry Shop",
+                enabled = true,
+                commerce = (object?)null,
+            }, Ct);
+            var collisionBody = await collisionPut.Content.ReadAsStringAsync(Ct);
+            Assert.True(collisionPut.StatusCode == HttpStatusCode.OK,
+                $"Expected 200 OK after prefix collision retry, got {(int)collisionPut.StatusCode}: {collisionBody}");
+
+            Assert.True(shellHost.TryGetSettings(collisionShellName, out var collisionSettings));
+            Assert.True(collisionSettings.IsRunning());
+            var regeneratedPrefix = collisionSettings["TablePrefix"] ?? string.Empty;
+            Assert.Matches("^t_[0-9a-f]{10}$", regeneratedPrefix);
+            Assert.False(string.IsNullOrWhiteSpace(collidingPrefix));
+            Assert.NotEqual(collidingPrefix, regeneratedPrefix);
+        }
+        finally
+        {
+            fixture.SetupFaults.Clear(collisionSlug);
+        }
+    }
+}
+
+internal sealed class TestSetupFaultInjector : ISetupEventHandler
+{
+    private readonly ConcurrentDictionary<string, ConcurrentQueue<Action<SetupContext>>> _faults = new(StringComparer.OrdinalIgnoreCase);
+
+    public void Enqueue(string slug, Action<SetupContext> fault) =>
+        _faults.GetOrAdd(slug, _ => new ConcurrentQueue<Action<SetupContext>>()).Enqueue(fault);
+
+    public void Clear(string slug) => _faults.TryRemove(slug, out _);
+
+    public Task SetupAsync(SetupContext context)
+    {
+        var slug = context.ShellSettings?.RequestUrlPrefix;
+        if (!string.IsNullOrEmpty(slug)
+            && _faults.TryGetValue(slug, out var queue)
+            && queue.TryDequeue(out var fault))
+        {
+            fault(context);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task FailedAsync(SetupContext context) => Task.CompletedTask;
+
+    public Task SucceededAsync() => Task.CompletedTask;
 }

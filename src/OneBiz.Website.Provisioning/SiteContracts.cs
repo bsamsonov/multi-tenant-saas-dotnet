@@ -4,7 +4,7 @@ namespace OneBiz.Website.Provisioning;
 
 internal sealed record SiteDesiredStateRequest(
     [property: JsonPropertyName("name")] string? Name,
-    [property: JsonPropertyName("enabled")] bool Enabled,
+    [property: JsonPropertyName("enabled")] bool? Enabled,
     [property: JsonPropertyName("commerce")] SiteCommerceDto? Commerce);
 
 internal sealed record SiteCommerceDto(

@@ -76,6 +76,7 @@ internal sealed partial class SiteProvisioningService(
                 return SitePutOutcome.Ok(new SiteProvisioningResponse(slug, ReadFallbackName(shellSettings, name), "disabled", Created: false));
             }
 
+            await RotatePrefixForRetryAsync(slug, shellSettings, name);
             var setupFailure = await RunSetupAsync(slug, shellSettings, name);
             if (setupFailure is { } failure)
             {
@@ -145,12 +146,13 @@ internal sealed partial class SiteProvisioningService(
     private async Task<ShellSettings> CreateShellSettingsAsync(string slug, string shellName, string siteName)
     {
         var (databaseProvider, connectionString, schema) = ResolveDatabaseSettings();
-        var tablePrefix = SiteValidation.TablePrefixForSlug(slug);
+        var tablePrefix = GenerateTablePrefix();
 
         var settings = shellSettingsManager.CreateDefaultSettings();
         settings.Name = shellName;
         settings.RequestUrlPrefix = slug;
         settings.AsUninitialized();
+        settings["Secret"] = GenerateShellSecret();
         settings["DatabaseProvider"] = databaseProvider;
         settings["ConnectionString"] = connectionString;
         settings["TablePrefix"] = tablePrefix;
@@ -164,10 +166,53 @@ internal sealed partial class SiteProvisioningService(
         return settings;
     }
 
+    private async Task RotatePrefixForRetryAsync(string slug, ShellSettings shellSettings, string siteName)
+    {
+        var previousPrefix = shellSettings["TablePrefix"];
+        var freshPrefix = GenerateTablePrefix(avoid: previousPrefix);
+        if (!string.IsNullOrEmpty(previousPrefix))
+        {
+            LogRetryingSetupWithFreshPrefix(logger, slug, shellSettings.Name, previousPrefix, freshPrefix);
+        }
+
+        shellSettings["TablePrefix"] = freshPrefix;
+        if (string.IsNullOrEmpty(shellSettings["Secret"]))
+        {
+            shellSettings["Secret"] = GenerateShellSecret();
+        }
+
+        shellSettings[SiteNameSettingKey] = siteName;
+        await shellHost.UpdateShellSettingsAsync(shellSettings);
+    }
+
     private async Task<SitePutOutcome?> RunSetupAsync(string slug, ShellSettings shellSettings, string siteName)
     {
+        var (failure, prefixInUse) = await RunSetupAttemptAsync(slug, shellSettings, siteName);
+        if (failure is null || !prefixInUse)
+        {
+            return failure;
+        }
+
+        var collidingPrefix = shellSettings["TablePrefix"];
+        var freshPrefix = GenerateTablePrefix(avoid: collidingPrefix);
+        LogTablePrefixCollisionRetry(logger, slug, shellSettings.Name, collidingPrefix ?? string.Empty, freshPrefix);
+
+        shellSettings.AsUninitialized();
+        shellSettings["TablePrefix"] = freshPrefix;
+        await shellHost.UpdateShellSettingsAsync(shellSettings);
+
+        (failure, _) = await RunSetupAttemptAsync(slug, shellSettings, siteName);
+        return failure;
+    }
+
+    private async Task<(SitePutOutcome? Failure, bool PrefixInUse)> RunSetupAttemptAsync(
+        string slug,
+        ShellSettings shellSettings,
+        string siteName)
+    {
         var (databaseProvider, connectionString, schema) = ResolveDatabaseSettings();
-        var tablePrefix = shellSettings["TablePrefix"] ?? SiteValidation.TablePrefixForSlug(slug);
+        var tablePrefix = shellSettings["TablePrefix"]
+            ?? throw new InvalidOperationException($"Shell '{shellSettings.Name}' has no TablePrefix configured.");
 
         var recipes = await setupService.GetSetupRecipesAsync();
         var recipe = recipes.FirstOrDefault(r =>
@@ -175,7 +220,7 @@ internal sealed partial class SiteProvisioningService(
         if (recipe is null)
         {
             LogRecipeMissing(logger, StorefrontRecipeName, slug);
-            return SitePutOutcome.Failure();
+            return (SitePutOutcome.Failure(), PrefixInUse: false);
         }
 
         var setupContext = new SetupContext
@@ -211,7 +256,7 @@ internal sealed partial class SiteProvisioningService(
         catch (Exception exception)
         {
             LogSetupException(logger, exception, slug, shellSettings.Name);
-            return SitePutOutcome.Failure();
+            return (SitePutOutcome.Failure(), PrefixInUse: false);
         }
         finally
         {
@@ -222,11 +267,32 @@ internal sealed partial class SiteProvisioningService(
         {
             var summary = string.Join("; ", setupContext.Errors.Select(e => $"{e.Key}: {e.Value}"));
             LogSetupFailed(logger, slug, shellSettings.Name, summary);
-            return SitePutOutcome.Failure();
+            return (SitePutOutcome.Failure(), IsTablePrefixInUse(setupContext.Errors));
         }
 
-        return null;
+        return (null, PrefixInUse: false);
     }
+
+    private static bool IsTablePrefixInUse(IDictionary<string, string> errors) =>
+        errors.ContainsKey(SetupConstants.DatabaseTablePrefix)
+        || errors.Values.Any(message =>
+            message.Contains("table prefix", StringComparison.OrdinalIgnoreCase)
+            && message.Contains("already in use", StringComparison.OrdinalIgnoreCase));
+
+    internal static string GenerateTablePrefix(string? avoid = null)
+    {
+        string candidate;
+        do
+        {
+            candidate = "t_" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(5));
+        }
+        while (string.Equals(candidate, avoid, StringComparison.Ordinal));
+
+        return candidate;
+    }
+
+    private static string GenerateShellSecret() =>
+        Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
 
     private async Task ApplySiteSettingsAsync(string shellName, string siteName, ValidatedCommerce? commerce)
     {
@@ -368,6 +434,12 @@ internal sealed partial class SiteProvisioningService(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not acquire provisioning lock for tenant {Slug}.")]
     private static partial void LogLockNotAcquired(ILogger logger, string slug);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Retrying setup for uninitialized website tenant {Slug} (shell {ShellName}) with fresh table prefix {NewTablePrefix}; abandoned partial tables with prefix {OldTablePrefix} may remain in the database.")]
+    private static partial void LogRetryingSetupWithFreshPrefix(ILogger logger, string slug, string shellName, string oldTablePrefix, string newTablePrefix);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Table prefix {OldTablePrefix} is already in use for website tenant {Slug} (shell {ShellName}); regenerating prefix {NewTablePrefix} and retrying setup once.")]
+    private static partial void LogTablePrefixCollisionRetry(ILogger logger, string slug, string shellName, string oldTablePrefix, string newTablePrefix);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Setup recipe {RecipeName} was not found while provisioning tenant {Slug}.")]
     private static partial void LogRecipeMissing(ILogger logger, string recipeName, string slug);

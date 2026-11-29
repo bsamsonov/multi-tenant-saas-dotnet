@@ -1,7 +1,5 @@
-using System.Collections.Frozen;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.RegularExpressions;
+using OneBiz.Contracts;
 
 namespace OneBiz.Website.Provisioning;
 
@@ -10,23 +8,26 @@ internal static partial class SiteValidation
     private const int MaxNameLength = 100;
     private const int MaxPublishableKeyLength = 200;
 
-    /// <summary>
-    /// Reserved slugs that collide with host prefixes, platform routes or built-in tenant names.
-    /// Includes <c>host</c>, <c>default</c>, and the control plane's reserved slug list.
-    /// </summary>
-    private static readonly FrozenSet<string> ReservedSlugs = FrozenSet.Create(
-        StringComparer.Ordinal,
-        "admin", "alive", "api", "app", "apps", "bff", "default", "health", "host", "onebiz", "platform", "sites", "www");
-
     public static Dictionary<string, string[]> ValidatePut(
         string slug,
         SiteDesiredStateRequest request,
         out string normalizedName,
+        out bool enabled,
         out ValidatedCommerce? commerce)
     {
         var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
         normalizedName = request.Name?.Trim() ?? string.Empty;
         commerce = null;
+
+        if (request.Enabled is { } requestedEnabled)
+        {
+            enabled = requestedEnabled;
+        }
+        else
+        {
+            enabled = false;
+            errors["enabled"] = ["Enabled is required."];
+        }
 
         if (!IsValidSlug(slug))
         {
@@ -66,7 +67,7 @@ internal static partial class SiteValidation
         !string.IsNullOrEmpty(slug)
         && SlugPattern().IsMatch(slug)
         && !slug.Contains("--", StringComparison.Ordinal)
-        && !ReservedSlugs.Contains(slug);
+        && !ReservedTenantSlugs.Contains(slug);
 
     /// <summary>
     /// Orchard Core's tenant name validators (<c>TenantValidator</c> and <c>TenantSetupOptions</c>) enforce
@@ -74,16 +75,6 @@ internal static partial class SiteValidation
     /// is one-to-one.
     /// </summary>
     public static string ShellNameForSlug(string slug) => slug.Replace('-', '_');
-
-    /// <summary>
-    /// Short deterministic table prefix (<c>t_</c> + 10 lowercase hex chars of SHA-256(slug)) so Orchard Core
-    /// table and index identifiers stay well below PostgreSQL's 63-byte identifier limit.
-    /// </summary>
-    public static string TablePrefixForSlug(string slug)
-    {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(slug));
-        return "t_" + Convert.ToHexStringLower(hash.AsSpan(0, 5));
-    }
 
     /// <summary>\z (not $): .NET's $ also matches before a trailing newline.</summary>
     [GeneratedRegex(@"^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])\z", RegexOptions.CultureInvariant)]
