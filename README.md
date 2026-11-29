@@ -103,7 +103,7 @@ GitHub Actions · Trivy · Syft.
 ## Running locally
 
 Prerequisites: .NET 10 SDK, Docker with the `buildx` plugin (Aspire builds a small network tunnel image),
-Node.js 20+ (from step 3).
+Node.js 22+ (Medusa from step 3, the React shell from step 6).
 
 ```bash
 dotnet run --project src/OneBiz.AppHost
@@ -129,6 +129,18 @@ dotnet test     # integration tests start PostgreSQL in Docker (Testcontainers)
 
 Schema changes: `dotnet tool restore`, then
 `dotnet ef migrations add <Name> --project src/OneBiz.Platform.Data --output-dir Migrations`.
+
+### Shell (React)
+
+The AppHost runs `npm install` in `web/shell` and starts the Vite dev server on `http://localhost:5173`. The shell is a
+static layout for now; the gateway will serve it in a later step. To work on it without the AppHost:
+
+```bash
+cd web/shell
+npm ci          # install exact versions from package-lock.json
+npm test        # Vitest
+npm run build   # type check and production build into dist/
+```
 
 ### How a request is authenticated
 
@@ -411,7 +423,7 @@ src/
   OneBiz.Contracts/        integration event schemas
   OneBiz.Storefront/       Orchard Core module (planned)
 apps/medusa/               Medusa store app (one container per tenant) and RabbitMQ event subscribers
-web/shell/                 React shell (planned)
+web/shell/                 React + TypeScript shell (Vite, Vitest)
 infra/keycloak/            realm export
 tests/                     integration tests; tenant-isolation tests (planned)
 docs/adr/                  architecture decision records
@@ -434,6 +446,7 @@ docs/adr/                  architecture decision records
 - [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
 - [ ] **6. React shell:** app switcher, upgrade prompts.
+  - [x] **6.1 Shell skeleton:** Vite + React + TypeScript, Vitest, Aspire resource.
 - [ ] **7. CI, supply chain:** build/test, Trivy, SBOM, license report, threat model.
 
 ## What is real, what is mocked
