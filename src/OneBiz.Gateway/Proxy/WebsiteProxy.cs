@@ -187,7 +187,7 @@ internal readonly record struct SitesHostMatch(SitesHostKind Kind, string? Slug)
 /// On the sites listener, selects the site by <c>Host</c> (<c>{slug}.{domain}</c>) and forwards the request path unchanged
 /// to the Orchard Core website host with <c>X-Forwarded-Host</c> (the site host) and <c>X-Forwarded-Proto</c>, dropping
 /// <c>X-Forwarded-Prefix</c>. Public tenant sites are anonymous and isolated from the BFF session: the gateway
-/// session cookie, <c>Authorization</c>, <c>X-Tenant-Id</c>, and <c>X-CSRF</c> are never forwarded (cookies are not
+/// session cookie, <c>Authorization</c>, <c>X-Tenant-Id</c>, <c>X-OneBiz-Tenant</c>, and <c>X-CSRF</c> are never forwarded (cookies are not
 /// port-isolated), while the website's own cookies remain intact.
 /// The bare origin answers 404, except that legacy <c>/{slug}/{rest}</c> links get a 302 to the site's own origin.
 /// On the app origin, <c>/sites/{slug}/{rest}</c> issues the same 302, while <c>/sites</c>, <c>/sites/</c>, and
@@ -397,6 +397,8 @@ internal static class WebsiteProxy
             proxyRequest.Headers.Remove("Authorization");
             proxyRequest.Headers.Remove(TenantHeader);
             proxyRequest.Headers.Remove(CsrfHeaderMiddleware.HeaderName);
+            // The sites listener branches off before the tenant precondition, so the shell's selection header is not consumed here.
+            proxyRequest.Headers.Remove(TenantPreconditionMiddleware.HeaderName);
             StripGatewayRequestCookies(proxyRequest);
         }
 

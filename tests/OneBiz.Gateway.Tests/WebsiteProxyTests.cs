@@ -36,6 +36,7 @@ public sealed class WebsiteProxyTests
         using var request = new HttpRequestMessage(HttpMethod.Get, "/menu/today?x=1");
         request.Headers.Add("Cookie", $"{BffAuthentication.SessionCookieName}=session-secret; {BffAuthentication.SessionCookieName}C1=chunk");
         request.Headers.Add("X-Tenant-Id", "forged-tenant");
+        request.Headers.Add("X-OneBiz-Tenant", "bakery-b");
         request.Headers.Add("X-CSRF", "1");
         request.Headers.Add("X-Forwarded-Prefix", "/forged");
         request.Headers.Add("X-Forwarded-Host", "evil.example");
@@ -53,6 +54,7 @@ public sealed class WebsiteProxyTests
         Assert.Null(forwarded.Cookie);
         Assert.Null(forwarded.Authorization);
         Assert.Null(forwarded.TenantId);
+        Assert.Null(forwarded.SelectedTenant);
         Assert.Null(forwarded.Csrf);
     }
 
@@ -771,6 +773,7 @@ public sealed class WebsiteProxyTests
         string? Cookie,
         string? Authorization,
         string? TenantId,
+        string? SelectedTenant,
         string? Csrf);
 
     private sealed class RecordingWebsiteHandler(string[]? responseSetCookies = null) : HttpMessageHandler
@@ -788,6 +791,7 @@ public sealed class WebsiteProxyTests
                 Header(request, "Cookie"),
                 request.Headers.Authorization?.ToString(),
                 Header(request, "X-Tenant-Id"),
+                Header(request, "X-OneBiz-Tenant"),
                 Header(request, "X-CSRF")));
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
