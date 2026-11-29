@@ -1,4 +1,4 @@
-using Microsoft.AspNetCore.Routing.Matching;
+using System.Globalization;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
@@ -29,7 +29,6 @@ internal static class ShellEndpoints
             .Bind(configuration.GetSection("Shell"))
             .Validate(ShellOptions.IsValid, "Shell:Root must be an absolute path.")
             .ValidateOnStart();
-        services.Configure<RouteOptions>(options => options.ConstraintMap[ShellRouteConstraint.Name] = typeof(ShellRouteConstraint));
         services.AddSingleton(sp => new ShellSite(sp.GetRequiredService<IOptions<ShellOptions>>().Value.Root));
         return services;
     }
@@ -79,36 +78,37 @@ internal static class ShellEndpoints
 
     /// <summary>
     /// Client routes (a browser navigation to a path that is no file and not reserved) get <c>index.html</c>.
-    /// A fallback endpoint has the lowest order, so every matched endpoint wins, even when it answers 401, 403 or 404.
+    /// The index is not an endpoint: this runs after routing and answers only when routing matched nothing, so every
+    /// matched endpoint wins (even with 401, 403 or 404) and routing's own 405 with its Allow header stays untouched.
     /// </summary>
-    public static IEndpointRouteBuilder MapShellFallback(this IEndpointRouteBuilder routes)
+    public static IApplicationBuilder UseShellIndex(this WebApplication app)
     {
-        var files = routes.ServiceProvider.GetRequiredService<ShellSite>().Files;
+        var files = app.Services.GetRequiredService<ShellSite>().Files;
         if (files is null)
         {
-            return routes;
+            return app;
         }
 
-        // Only a candidate for GET/HEAD on a client route: any other request (POST /bff/user, a reserved path) is matched
-        // exactly as before the shell existed, so a 405 with its Allow header is not turned into a 404.
-        routes.MapFallback($"{{*path:{ShellRouteConstraint.Name}}}", context => ServeIndexAsync(context, files))
-            .WithMetadata(new HttpMethodMetadata(["GET", "HEAD"]));
-        return routes;
+        return app.Use(async (context, next) =>
+        {
+            if (context.GetEndpoint() is null && IsIndexRequest(context.Request))
+            {
+                await ServeIndexAsync(context, files);
+                return;
+            }
+
+            await next(context);
+        });
     }
+
+    private static bool IsIndexRequest(HttpRequest request) =>
+        (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
+        && ShellPaths.IsClientRoute(request.Path)
+        && AcceptsHtml(request);
 
     private static async Task ServeIndexAsync(HttpContext context, IFileProvider files)
     {
-        var request = context.Request;
-        var isHead = HttpMethods.IsHead(request.Method);
-        if ((!HttpMethods.IsGet(request.Method) && !isHead)
-            || !ShellPaths.IsClientRoute(request.Path)
-            || !AcceptsHtml(request))
-        {
-            // Not ours: the same answer the pipeline gave before the shell existed.
-            context.Response.StatusCode = StatusCodes.Status404NotFound;
-            return;
-        }
-
+        var isHead = HttpMethods.IsHead(context.Request.Method);
         var index = files.GetFileInfo(IndexFile);
         var response = context.Response;
         if (!index.Exists)
@@ -135,17 +135,15 @@ internal static class ShellEndpoints
         }
     }
 
-    /// <summary>True when Accept lists text/html with a quality that is absent or above zero; <c>*/*</c> alone does not count.</summary>
+    /// <summary>
+    /// True when Accept is a well-formed list that names text/html with every quality parameter above zero (none means 1);
+    /// <c>*/*</c> alone does not count. One bad entry makes the whole header "not a browser navigation".
+    /// </summary>
     private static bool AcceptsHtml(HttpRequest request)
     {
-        IList<MediaTypeHeaderValue> accept;
-        try
+        var values = request.Headers.Accept;
+        if (values.Count == 0 || !MediaTypeHeaderValue.TryParseStrictList(values, out var accept))
         {
-            accept = request.GetTypedHeaders().Accept;
-        }
-        catch (Exception)
-        {
-            // A malformed header is not a browser navigation.
             return false;
         }
 
@@ -154,13 +152,21 @@ internal static class ShellEndpoints
 
     private static bool HasUsableQuality(MediaTypeHeaderValue mediaType)
     {
-        if (mediaType.Quality is { } quality)
+        foreach (var parameter in mediaType.Parameters)
         {
-            return quality > 0;
+            if (!parameter.Name.Equals("q", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!double.TryParse(parameter.Value.Value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quality)
+                || quality is <= 0 or > 1)
+            {
+                return false;
+            }
         }
 
-        // No quality means 1; a "q" parameter that did not parse is a broken header, not an invitation.
-        return !mediaType.Parameters.Any(p => p.Name.Equals("q", StringComparison.OrdinalIgnoreCase));
+        return true;
     }
 
     private static void AddSecurityHeaders(IHeaderDictionary headers)

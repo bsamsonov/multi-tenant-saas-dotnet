@@ -51,6 +51,8 @@ app.Use(async (context, next) =>
 // The shell's production build comes from Shell:Root (not wwwroot) and is served before routing, CSRF and auth.
 app.UseShellFiles();
 app.UseRouting();
+// The SPA index for client routes: only where routing matched no endpoint, so 404/405 answers stay as without the shell.
+app.UseShellIndex();
 
 // Reject API calls without the CSRF header before session authentication or tenant rate limiting.
 app.UseBffCsrfHeader();
@@ -68,7 +70,5 @@ app.MapCommerceProxy();
 app.MapCommerceAdminProxy();
 app.MapWebsiteProxy();
 app.MapReverseProxy();
-// Lowest order: client routes of the shell, only where nothing else matched.
-app.MapShellFallback();
 
 app.Run();

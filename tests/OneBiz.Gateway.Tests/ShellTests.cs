@@ -152,6 +152,9 @@ public sealed class ShellTests
     [InlineData("text/html;q=abc")]
     [InlineData("text/html;;;,,")]
     [InlineData("not a media type")]
+    [InlineData("text/html, invalid-value")]
+    [InlineData("text/html;q=0.5;q=broken")]
+    [InlineData("text/html;q=0.5;q=0")]
     public async Task AnAcceptHeaderThatRefusesOrBreaksHtmlIsAPlain404(string accept)
     {
         using var shell = TempShell.Create();
@@ -193,7 +196,7 @@ public sealed class ShellTests
         using var response = await client.SendAsync(request, Ct);
 
         Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
-        Assert.Contains("GET", response.Content.Headers.Allow);
+        Assert.Equal(["GET"], response.Content.Headers.Allow.Order());
         Assert.DoesNotContain(IndexMarker, await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
     }
 
@@ -211,11 +214,39 @@ public sealed class ShellTests
 
         using var response = await client.SendAsync(request, Ct);
 
-        // The fallback is a candidate for GET and HEAD only, so the pipeline answers 405 with Allow, as it does everywhere else.
-        Assert.NotEqual(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal(["GET", "HEAD"], response.Content.Headers.Allow.Order());
+        // No endpoint matches, so the answer is the same 404 as before the shell existed (not a 405).
+        await AssertNotTheShellAsync(response, HttpStatusCode.NotFound);
+        Assert.Empty(response.Content.Headers.Allow);
+    }
+
+    [Fact]
+    public async Task GetOnAPostOnlyBffRouteKeepsItsMethodNotAllowedAnswer()
+    {
+        using var shell = TempShell.Create();
+        await using var host = ShellHost.Create(shell.Root);
+        using var client = host.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/bff/tenant");
+        request.Headers.Accept.ParseAdd("text/html");
+        request.Headers.Add("X-CSRF", "1");
+
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
+        Assert.Equal(["POST"], response.Content.Headers.Allow.Order());
         Assert.DoesNotContain(IndexMarker, await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
-        Assert.NotEqual("text/html", response.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Fact]
+    public async Task PostToAFileLikePathIsA404NotA405()
+    {
+        using var shell = TempShell.Create();
+        await using var host = ShellHost.Create(shell.Root);
+        using var client = host.CreateClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/customers.json") { Content = new StringContent("{}") };
+
+        using var response = await client.SendAsync(request, Ct);
+
+        await AssertNotTheShellAsync(response, HttpStatusCode.NotFound);
     }
 
     [Theory]
