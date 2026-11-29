@@ -3,11 +3,20 @@ import type { CurrencyAmount } from './pages/types.ts'
 
 export const NO_DATA = '—'
 
-/** "$12.50"; Medusa sends lower-case codes. A code Intl rejects falls back to "12.50 XYZ". */
+/**
+ * "$12.50"; Medusa sends lower-case codes. Always two decimals: the ledger and the reports carry cents, and a
+ * zero-decimal currency such as JPY would otherwise show a 0.49 commission as 0. A code Intl rejects falls back to
+ * "12.50 XYZ".
+ */
 export function formatMoney(amount: number, currencyCode: string): string {
   const code = currencyCode.toUpperCase()
   try {
-    return new Intl.NumberFormat('en', { style: 'currency', currency: code }).format(amount)
+    return new Intl.NumberFormat('en', {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amount)
   } catch {
     return `${amount.toFixed(2)} ${code}`
   }

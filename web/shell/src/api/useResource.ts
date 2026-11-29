@@ -84,12 +84,16 @@ export function useResource<T>(path: string | null, parse: (value: unknown) => T
 
   useEffect(() => {
     if (path === null || slug === null) {
+      setStored((prev) => (prev === EMPTY ? prev : EMPTY)) // nothing requested: an old result must not come back
       return
     }
 
     const id = ++requestId.current
     const controller = new AbortController()
     const requestKey = requestKeyOf(slug, planCode, path, reloads)
+    // The request starts: whatever is stored belongs to an older request, even one with the same key (default
+    // period, October, default again), so it no longer counts until this request settles. Old data stays as busy.
+    setStored((prev) => (prev.requestKey === null ? prev : { ...prev, requestKey: null }))
     const settle = (next: Pick<Stored<T>, 'status' | 'data' | 'message'>) => {
       if (id === requestId.current) {
         setStored({ requestKey, loadedPath: next.data === undefined ? null : path, ...next })
@@ -144,8 +148,9 @@ export function useResource<T>(path: string | null, parse: (value: unknown) => T
     return { status: 'idle', data: undefined, loadedPath: null, busy: false, message: undefined, reload }
   }
 
-  // The stored result counts only for the request it was made for; before the effect ran (or while a newer
-  // request runs) the page is loading and the older data, if any, is marked busy.
+  // The stored result counts only for the request it was made for. Before the effect ran the key differs, and the
+  // effect clears the stored key when it starts a request, so until that request settles the page is loading and
+  // the older data, if any, is marked busy.
   const current = stored.requestKey === requestKeyOf(slug, planCode, path, reloads)
   const status = current ? stored.status : 'loading'
   return {

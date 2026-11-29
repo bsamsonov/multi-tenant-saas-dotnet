@@ -76,8 +76,8 @@ function CommissionCard() {
           <p>No commission yet.</p>
         ) : (
           <ul>
-            {data.commissions.map((c) => (
-              <li key={c.currencyCode}>
+            {data.commissions.map((c, i) => (
+              <li key={`${c.currencyCode}:${i}`}>
                 Captured {formatMoney(c.capturedTotal, c.currencyCode)}, commission{' '}
                 {formatMoney(c.commissionTotal, c.currencyCode)}
               </li>
@@ -105,8 +105,8 @@ function SalesCard() {
               <p>No orders yet.</p>
             ) : (
               <ul>
-                {data.currencies.map((c) => (
-                  <li key={c.currency}>
+                {data.currencies.map((c, i) => (
+                  <li key={`${c.currency}:${i}`}>
                     {c.ordersPlaced} {c.ordersPlaced === 1 ? 'order' : 'orders'}, revenue{' '}
                     {formatMoney(c.revenue, c.currency)}, net {formatMoney(c.netRevenue, c.currency)}
                   </li>

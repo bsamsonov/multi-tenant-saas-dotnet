@@ -11,6 +11,11 @@ describe('formatMoney', () => {
     expect(formatMoney(1234.5, 'usd')).toBe('$1,234.50')
   })
 
+  it('keeps two decimals for a zero-decimal currency, so a small commission is not rounded away', () => {
+    expect(formatMoney(0.49, 'jpy')).toContain('0.49')
+    expect(formatMoney(1500, 'jpy')).toContain('1,500.00')
+  })
+
   it('falls back to "12.50 CODE" when Intl rejects the code', () => {
     expect(formatMoney(12.5, 'x')).toBe('12.50 X')
     expect(formatMoney(12.5, 'dollars')).toBe('12.50 DOLLARS')

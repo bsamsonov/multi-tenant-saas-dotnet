@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { AppLink } from '../components/AppLink.tsx'
 import { useResource } from '../api/useResource.ts'
 import { customerName, formatDate, formatMoneyList } from '../format.ts'
@@ -50,6 +50,18 @@ export function CustomersPage() {
   const hasPrevious = view.offset > 0
   const hasNext = total !== null && view.offset + PAGE_SIZE < total
 
+  // The segment may have shrunk since the last page was loaded: an answer past its total moves to the last page that
+  // exists (offset 0 when nothing is left) and loads it once. The deps are primitives, so this runs once per answer.
+  const answeredTotal = resource.status === 'ready' && resource.loadedPath === path && data !== undefined ? data.total : null
+  useEffect(() => {
+    if (answeredTotal === null || view.offset === 0 || view.offset < answeredTotal) {
+      return
+    }
+
+    const offset = answeredTotal === 0 ? 0 : Math.floor((answeredTotal - 1) / PAGE_SIZE) * PAGE_SIZE
+    setView((v) => (v.offset === view.offset && v.filter === view.filter ? { ...v, offset } : v))
+  }, [answeredTotal, view.offset, view.filter])
+
   // Functional updates: the last click wins and the offset stays inside [0, last page], however fast the clicks come.
   const select = (filter: Filter) => setView({ filter, offset: 0 })
   const previous = () => setView((v) => ({ ...v, offset: Math.max(0, v.offset - PAGE_SIZE) }))
@@ -78,8 +90,8 @@ export function CustomersPage() {
               head={['Email', 'Segment', 'Orders', 'Lifetime value', 'Last order']}
               numeric={[2]}
             >
-              {data.customers.map((c) => (
-                <tr key={c.customerId}>
+              {data.customers.map((c, i) => (
+                <tr key={`${c.customerId}:${i}`}>
                   <Cell>
                     <AppLink href={`/crm/${encodeURIComponent(c.customerId)}`}>{customerName(c.email)}</AppLink>
                   </Cell>

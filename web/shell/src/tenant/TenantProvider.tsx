@@ -72,7 +72,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   const loadSeq = useRef(0)
   const latestLoad = useRef<Promise<boolean> | null>(null)
 
-  const attempt = useCallback(async (background: boolean): Promise<boolean | typeof SUPERSEDED> => {
+  const attempt = useCallback(async (background: boolean, clearDenied: boolean): Promise<boolean | typeof SUPERSEDED> => {
     const id = ++requestId.current
     if (!background) {
       setState({ status: 'loading' })
@@ -92,8 +92,12 @@ export function TenantProvider({ children }: { children: ReactNode }) {
           plans,
           // A background refresh of the same tenant on the same plan keeps what the server refused: the gateway
           // and the platform may disagree for a moment, and dropping the denial would reopen the module, remount
-          // its page and loop on the same 403. A plan change or a foreground load starts clean.
-          denied: background && prev.status === 'ready' && sameTenantAndPlan(prev.tenant, tenant) ? prev.denied : {},
+          // its page and loop on the same 403. A plan change, a foreground load or a refresh the user asked for
+          // (`clearDenied`) starts clean: the module may retry once, and a new denial needs another click.
+          denied:
+            background && !clearDenied && prev.status === 'ready' && sameTenantAndPlan(prev.tenant, tenant)
+              ? prev.denied
+              : {},
         }))
         return true
       }
@@ -122,10 +126,10 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const load = useCallback(
-    (background: boolean): Promise<boolean> => {
+    (background: boolean, clearDenied = false): Promise<boolean> => {
       const seq = ++loadSeq.current
       const promise = (async () => {
-        const result = await attempt(background)
+        const result = await attempt(background, clearDenied)
         if (result !== SUPERSEDED) {
           return result
         }
@@ -209,7 +213,13 @@ export function TenantProvider({ children }: { children: ReactNode }) {
         }
 
         if (error instanceof ApiError && error.status === 409) {
-          return { status: 'conflict', reloaded: await refresh() }
+          // The user asked for this plan, so the refreshed state is a fresh start: a stale denial must not
+          // keep the module locked until a page reload.
+          const reloadable = signedIn && slug !== null && slug !== undefined
+          return {
+            status: 'conflict',
+            reloaded: reloadable ? await load(stateRef.current.status === 'ready', true) : false,
+          }
         }
 
         if (error instanceof ApiError && error.status === 403) {
@@ -226,7 +236,7 @@ export function TenantProvider({ children }: { children: ReactNode }) {
         setPlanChangePending(false)
       }
     },
-    [load, refresh],
+    [load, signedIn, slug],
   )
 
   const accessOf = useCallback(

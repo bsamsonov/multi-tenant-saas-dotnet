@@ -178,6 +178,70 @@ describe('Customers page', () => {
     expect(previous()).toBeDisabled()
   })
 
+  it('moves to the last page that exists when the segment shrank below the offset', async () => {
+    const u = userEvent.setup()
+    let shrunk = false
+    route({
+      [CUSTOMERS]: () => (shrunk ? ok(customerList([customerItem(1)], { total: 1 })) : ok(customerList([customerItem(0)], { total: 40 }))),
+      [customersUrl(null, 25)]: () => ((shrunk = true), ok(customerList([], { total: 25, offset: 25 }))),
+    })
+    at('/crm')
+    renderApp()
+    await screen.findByRole('link', { name: 'customer0@example.test' })
+
+    await u.click(within(main()).getByRole('button', { name: 'Next' }))
+
+    expect(await screen.findByRole('link', { name: 'customer1@example.test' })).toBeInTheDocument()
+    await settle()
+    expect(calls(customersUrl(null, 25))).toHaveLength(1)
+    expect(calls(CUSTOMERS)).toHaveLength(2)
+    expect(calls(customersUrl(null, 50))).toHaveLength(0)
+    expect(within(main()).getByRole('button', { name: 'Previous' })).toBeDisabled()
+  })
+
+  it('goes to the last page that exists, not to the first, when the total is above 0', async () => {
+    const u = userEvent.setup()
+    route({
+      [CUSTOMERS]: () => ok(customerList([customerItem(0)], { total: 80 })),
+      [customersUrl(null, 25)]: () => ok(customerList([customerItem(1)], { total: 80, offset: 25 })),
+      [customersUrl(null, 50)]: () => ok(customerList([], { total: 30, offset: 50 })),
+    })
+    at('/crm')
+    renderApp()
+    await screen.findByRole('link', { name: 'customer0@example.test' })
+    await u.click(within(main()).getByRole('button', { name: 'Next' }))
+    await screen.findByRole('link', { name: 'customer1@example.test' })
+    expect(calls(customersUrl(null, 25))).toHaveLength(1)
+
+    await u.click(within(main()).getByRole('button', { name: 'Next' }))
+
+    await waitFor(() => expect(calls(customersUrl(null, 25))).toHaveLength(2))
+    expect(await screen.findByRole('link', { name: 'customer1@example.test' })).toBeInTheDocument()
+    await settle()
+    expect(calls(customersUrl(null, 50))).toHaveLength(1)
+    expect(calls(customersUrl(null, 25))).toHaveLength(2)
+    expect(calls(CUSTOMERS)).toHaveLength(1)
+  })
+
+  it('shows the empty text and offset 0 when nothing is left', async () => {
+    const u = userEvent.setup()
+    let empty = false
+    route({
+      [CUSTOMERS]: () => (empty ? ok(customerList([], { total: 0 })) : ok(customerList([customerItem(0)], { total: 40 }))),
+      [customersUrl(null, 25)]: () => ((empty = true), ok(customerList([], { total: 0, offset: 25 }))),
+    })
+    at('/crm')
+    renderApp()
+    await screen.findByRole('link', { name: 'customer0@example.test' })
+
+    await u.click(within(main()).getByRole('button', { name: 'Next' }))
+
+    expect(await screen.findByText('No customers found.')).toBeInTheDocument()
+    await settle()
+    expect(calls(CUSTOMERS)).toHaveLength(2)
+    expect(calls(customersUrl(null, 25))).toHaveLength(1)
+  })
+
   it('keeps the old rows, marked busy, while the next page loads', async () => {
     const u = userEvent.setup()
     const second = deferred()
@@ -520,6 +584,32 @@ describe('Billing page', () => {
     expect(calls(`${STATEMENT}?period=2026-10`)).toHaveLength(1)
   })
 
+  it('replaces the rows when the month changes even if the ledger repeats a payment id', async () => {
+    const entry = (paymentId: string, orderId: string, capturedAt: string) => ({
+      ...statement().entries[0]!,
+      paymentId,
+      orderId,
+      capturedAt,
+    })
+    route({
+      [STATEMENT]: () =>
+        ok(statement({ entries: [entry('pay_P', 'order_a', '2026-11-03T12:00:00+00:00'), entry('pay_P', 'order_b', '2026-11-04T12:00:00+00:00')] })),
+      [`${STATEMENT}?period=2026-10`]: () =>
+        ok(statement({ period: '2026-10', entries: [entry('pay_Q', 'order_q', '2026-10-05T12:00:00+00:00')] })),
+    })
+    at('/billing')
+    renderApp()
+    const before = await screen.findByRole('table', { name: 'Commission entries' })
+    expect(within(before).getAllByRole('row')).toHaveLength(3)
+
+    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '2026-10' } })
+
+    await screen.findByText(/Showing 2026-10/)
+    const rows = within(screen.getByRole('table', { name: 'Commission entries' })).getAllByRole('row')
+    expect(rows).toHaveLength(2)
+    expect(rows[1]).toHaveTextContent('order_q')
+  })
+
   it('shows the format text for a 400 without a message', async () => {
     route({ [STATEMENT]: () => problem(400) })
     at('/billing')
@@ -745,6 +835,32 @@ describe('concurrency 1: only the latest request writes', () => {
 
     expect(replies[0]!.signal!.aborted).toBe(true)
     expect(await screen.findByText(/Showing 2026-10/)).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('does not show an old error for a new request that has the same parameters', async () => {
+    const october = deferred()
+    const again = deferred()
+    let defaults = 0
+    route({
+      [SUMMARY]: () => (++defaults === 1 ? problem(429) : again.promise),
+      [`${SUMMARY}?period=2026-10`]: () => october.promise,
+    })
+    at('/reports')
+    renderApp()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many requests')
+    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '2026-10' } })
+    await settle()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByLabelText('Period'), { target: { value: '' } })
+    await settle()
+
+    expect(calls(SUMMARY)).toHaveLength(2)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
+    await act(async () => again.resolve(ok(summary())))
+    expect(await screen.findByText(/Showing 2026-11/)).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -994,6 +1110,54 @@ describe('concurrency 5: a denial is applied once and does not loop', () => {
 
     expect(await screen.findByRole('link', { name: 'customer1@example.test' })).toBeInTheDocument()
     expect(calls(CUSTOMERS)).toHaveLength(2)
+  })
+})
+
+describe('concurrency 5b: an explicit retry after a stale denial', () => {
+  it('clears the denial when "Upgrade to Pro" answers 409 (already on this plan) and loads the module once', async () => {
+    const u = userEvent.setup()
+    let denied = true
+    route(
+      {
+        [SUMMARY]: () => (denied ? moduleNotInPlan('reports', 'pro') : ok(summary())),
+        'POST /api/platform/subscription': () => problem(409),
+      },
+      'pro',
+    )
+    at('/reports')
+    renderApp()
+    await screen.findByRole('button', { name: 'Upgrade to Pro' })
+    await waitFor(() => expect(calls('GET /api/platform/tenant')).toHaveLength(2)) // the refresh after the denial
+    await settle()
+    expect(calls(SUMMARY)).toHaveLength(1)
+    denied = false
+
+    await u.click(screen.getByRole('button', { name: 'Upgrade to Pro' }))
+
+    expect(await screen.findByRole('table', { name: 'Summary by currency' })).toBeInTheDocument()
+    await settle()
+    expect(calls(SUMMARY)).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: 'Upgrade to Pro' })).not.toBeInTheDocument()
+  })
+
+  it('applies a denial that comes back after the 409 again, without a loop', async () => {
+    const u = userEvent.setup()
+    route(
+      { [SUMMARY]: () => moduleNotInPlan('reports', 'pro'), 'POST /api/platform/subscription': () => problem(409) },
+      'pro',
+    )
+    at('/reports')
+    renderApp()
+    await screen.findByRole('button', { name: 'Upgrade to Pro' })
+    await waitFor(() => expect(calls('GET /api/platform/tenant')).toHaveLength(2))
+
+    await u.click(screen.getByRole('button', { name: 'Upgrade to Pro' }))
+
+    await waitFor(() => expect(calls(SUMMARY)).toHaveLength(2))
+    await settle()
+    await settle()
+    expect(calls(SUMMARY)).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Upgrade to Pro' })).toBeInTheDocument()
   })
 })
 
