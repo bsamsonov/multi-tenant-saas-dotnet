@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Net;
 using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using OrchardCore.Environment.Shell;
@@ -45,8 +47,8 @@ public sealed class WebsiteHostSmokeTests : IAsyncLifetime
             builder.UseEnvironment("Development");
             builder.UseSetting("hostBuilder:reloadConfigOnChange", "false");
             builder.UseSetting("ConnectionStrings:websitedb", _postgres.GetConnectionString());
-            // Matches Aspire's Secret(...) format (32 alphanumeric chars, Special = false).
-            builder.UseSetting("OrchardCore:OrchardCore_AutoSetup:Tenants:0:AdminPassword", "OneBizHostAdminPass1234567890abc");
+            // Matches Aspire's website-admin-password parameter (32 chars with lower, upper, digit, special).
+            builder.UseSetting("OrchardCore:OrchardCore_AutoSetup:Tenants:0:AdminPassword", "OneBizHostAdminPass!1234567890ab");
             builder.ConfigureServices(services =>
                 services.PostConfigure<ShellOptions>(options => options.ShellsApplicationDataPath = _appDataPath));
         });
@@ -76,51 +78,120 @@ public sealed class WebsiteHostSmokeTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task HostAutoSetupsToRunningUnknownTenantReturns404AndHealthReturns200()
+    public async Task HostAutoSetupsAtStartupGatesHealthProtectsForwardedHeadersAndShadowsProxiedHealth()
     {
         using var client = _factory!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-
-        using var health = await client.GetAsync("/health", Ct);
-        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
-        Assert.Equal("Healthy", await health.Content.ReadAsStringAsync(Ct));
-
-        using var unknownBefore = await client.GetAsync("/unknown-tenant/", Ct);
-        Assert.Equal(HttpStatusCode.NotFound, unknownBefore.StatusCode);
-
-        // First request to /host/ triggers AutoSetup for the Default tenant.
-        using var setupResponse = await client.GetAsync("/host/", Ct);
-        Assert.NotEqual(HttpStatusCode.NotFound, setupResponse.StatusCode);
-        Assert.True((int)setupResponse.StatusCode < 500,
-            $"Expected non-5xx from /host/ during auto-setup, got {(int)setupResponse.StatusCode} ({setupResponse.StatusCode}).");
-
-        // Follow up on /host/ once setup has completed.
-        using var hostResponse = await client.GetAsync("/host/", Ct);
-        Assert.NotEqual(HttpStatusCode.NotFound, hostResponse.StatusCode);
-        Assert.True((int)hostResponse.StatusCode < 500,
-            $"Expected non-5xx from /host/ after auto-setup, got {(int)hostResponse.StatusCode} ({hostResponse.StatusCode}).");
-
         var shellHost = _factory.Services.GetRequiredService<IShellHost>();
-        var defaultSettings = shellHost.GetSettings(ShellSettings.DefaultShellName);
+
+        // G2: Default tenant auto-setups at startup without any tenant HTTP request; /health is 200 only once Running.
+        var stopwatch = Stopwatch.StartNew();
+        ShellSettings? defaultSettings = null;
+        while (stopwatch.Elapsed < TimeSpan.FromSeconds(60))
+        {
+            using var healthProbe = await client.GetAsync("/health", Ct);
+            var isRunningAfterProbe = shellHost.TryGetSettings(ShellSettings.DefaultShellName, out defaultSettings)
+                && defaultSettings.IsRunning();
+
+            if (!isRunningAfterProbe)
+            {
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, healthProbe.StatusCode);
+                using var aliveProbe = await client.GetAsync("/alive", Ct);
+                Assert.Equal(HttpStatusCode.OK, aliveProbe.StatusCode);
+                await Task.Delay(TimeSpan.FromMilliseconds(200), Ct);
+                continue;
+            }
+
+            break;
+        }
+
+        Assert.NotNull(defaultSettings);
         Assert.Equal(TenantState.Running, defaultSettings.State);
         Assert.Equal("host", defaultSettings.RequestUrlPrefix);
 
-        // Verify forwarded headers (including X-Forwarded-Prefix) are applied before UseOrchardCore so generated URLs carry /sites.
-        using var prefixedRequest = new HttpRequestMessage(HttpMethod.Get, "/host/admin");
-        prefixedRequest.Headers.Add("X-Forwarded-Prefix", "/sites");
-        prefixedRequest.Headers.Add("X-Forwarded-Proto", "https");
-        prefixedRequest.Headers.Add("X-Forwarded-Host", "localhost:7008");
-        using var prefixedResponse = await client.SendAsync(prefixedRequest, Ct);
-        Assert.Equal(HttpStatusCode.Found, prefixedResponse.StatusCode);
-        Assert.NotNull(prefixedResponse.Headers.Location);
-        Assert.Equal("https", prefixedResponse.Headers.Location.Scheme);
-        Assert.Equal("localhost:7008", prefixedResponse.Headers.Location.Authority);
-        Assert.StartsWith("/sites/host/", prefixedResponse.Headers.Location.AbsolutePath, StringComparison.OrdinalIgnoreCase);
+        using var healthReady = await client.GetAsync("/health", Ct);
+        Assert.Equal(HttpStatusCode.OK, healthReady.StatusCode);
+        Assert.Equal("Healthy", await healthReady.Content.ReadAsStringAsync(Ct));
 
-        using var unknownAfter = await client.GetAsync("/unknown-tenant/", Ct);
-        Assert.Equal(HttpStatusCode.NotFound, unknownAfter.StatusCode);
+        // Verify /host/ serves directly after startup auto-setup and unknown tenants still return 404.
+        using var hostResponse = await client.GetAsync("/host/", Ct);
+        Assert.NotEqual(HttpStatusCode.NotFound, hostResponse.StatusCode);
+        Assert.True((int)hostResponse.StatusCode < 500,
+            $"Expected non-5xx from /host/ after startup auto-setup, got {(int)hostResponse.StatusCode} ({hostResponse.StatusCode}).");
 
-        using var healthAfter = await client.GetAsync("/health", Ct);
-        Assert.Equal(HttpStatusCode.OK, healthAfter.StatusCode);
-        Assert.Equal("Healthy", await healthAfter.Content.ReadAsStringAsync(Ct));
+        using var unknownTenant = await client.GetAsync("/unknown-tenant/", Ct);
+        Assert.Equal(HttpStatusCode.NotFound, unknownTenant.StatusCode);
+
+        // G3: From loopback, forwarded headers (including X-Forwarded-Prefix) are trusted and applied before Orchard Core.
+        var loopbackContext = await _factory.Server.SendAsync(context =>
+        {
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
+            context.Request.Method = HttpMethods.Get;
+            context.Request.Scheme = "http";
+            context.Request.Host = new HostString("localhost");
+            context.Request.Path = "/host/admin";
+            context.Request.Headers["X-Forwarded-Prefix"] = "/sites";
+            context.Request.Headers["X-Forwarded-Proto"] = "https";
+            context.Request.Headers["X-Forwarded-Host"] = "localhost:7008";
+        }, Ct);
+        Assert.Equal(StatusCodes.Status302Found, loopbackContext.Response.StatusCode);
+        Assert.Equal("/sites/host", loopbackContext.Request.PathBase.Value);
+        Assert.True(Uri.TryCreate(loopbackContext.Response.Headers.Location.ToString(), UriKind.Absolute, out var loopbackLocation));
+        Assert.Equal("https", loopbackLocation.Scheme);
+        Assert.Equal("localhost:7008", loopbackLocation.Authority);
+        Assert.StartsWith("/sites/host/", loopbackLocation.AbsolutePath, StringComparison.OrdinalIgnoreCase);
+
+        // G3: From a non-loopback peer, forged forwarded headers are ignored and the original host/scheme/path base stay intact.
+        var untrustedContext = await _factory.Server.SendAsync(context =>
+        {
+            context.Connection.RemoteIpAddress = IPAddress.Parse("203.0.113.10");
+            context.Request.Method = HttpMethods.Get;
+            context.Request.Scheme = "http";
+            context.Request.Host = new HostString("localhost");
+            context.Request.Path = "/host/admin";
+            context.Request.Headers["X-Forwarded-Prefix"] = "/sites";
+            context.Request.Headers["X-Forwarded-Proto"] = "https";
+            context.Request.Headers["X-Forwarded-Host"] = "evil.example";
+        }, Ct);
+        Assert.Equal(StatusCodes.Status302Found, untrustedContext.Response.StatusCode);
+        Assert.Equal("http", untrustedContext.Request.Scheme);
+        Assert.Equal("localhost", untrustedContext.Request.Host.Value);
+        // Orchard Core moves the matched tenant prefix ("/host") into PathBase; the forged "/sites" prefix is absent.
+        Assert.Equal("/host", untrustedContext.Request.PathBase.Value);
+        var untrustedLocationHeader = untrustedContext.Response.Headers.Location.ToString();
+        Assert.DoesNotContain("evil.example", untrustedLocationHeader, StringComparison.OrdinalIgnoreCase);
+        Assert.True(Uri.TryCreate(untrustedLocationHeader, UriKind.RelativeOrAbsolute, out var untrustedLocation));
+        if (untrustedLocation.IsAbsoluteUri)
+        {
+            Assert.Equal("http", untrustedLocation.Scheme);
+            Assert.Equal("localhost", untrustedLocation.Authority);
+            Assert.StartsWith("/host/", untrustedLocation.AbsolutePath, StringComparison.OrdinalIgnoreCase);
+        }
+        else
+        {
+            Assert.StartsWith("/host/", untrustedLocation.OriginalString, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // G6: Proxied /health and /alive requests (X-Forwarded-Prefix: /sites from loopback) bypass host endpoints and return 404.
+        var proxiedHealth = await _factory.Server.SendAsync(context =>
+        {
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
+            context.Request.Method = HttpMethods.Get;
+            context.Request.Scheme = "http";
+            context.Request.Host = new HostString("localhost");
+            context.Request.Path = "/health";
+            context.Request.Headers["X-Forwarded-Prefix"] = "/sites";
+        }, Ct);
+        Assert.Equal(StatusCodes.Status404NotFound, proxiedHealth.Response.StatusCode);
+
+        var proxiedAlive = await _factory.Server.SendAsync(context =>
+        {
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
+            context.Request.Method = HttpMethods.Get;
+            context.Request.Scheme = "http";
+            context.Request.Host = new HostString("localhost");
+            context.Request.Path = "/alive";
+            context.Request.Headers["X-Forwarded-Prefix"] = "/sites";
+        }, Ct);
+        Assert.Equal(StatusCodes.Status404NotFound, proxiedAlive.Response.StatusCode);
     }
 }

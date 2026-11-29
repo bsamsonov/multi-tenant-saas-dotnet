@@ -116,9 +116,23 @@ var platform = builder.AddDotnetProject("platform", "../OneBiz.Platform/OneBiz.P
 
 // Website: one Orchard Core host, one Orchard tenant per platform tenant (Bridge model).
 // The Default tenant is host-only (prefix "host") and stays internal; public sites are proxied at /sites/{slug}/.
-var websiteAdminPassword = Secret("website-admin-password");
+// Dedicated password generator so Orchard Core's default ASP.NET Identity password policy stays intact for all tenants.
+var websiteAdminPassword = builder.AddParameter(
+    "website-admin-password",
+    new GenerateParameterDefault
+    {
+        MinLength = 32,
+        Special = true,
+        MinLower = 1,
+        MinUpper = 1,
+        MinNumeric = 1,
+        MinSpecial = 1,
+    },
+    secret: true,
+    persist: true);
 var website = builder.AddDotnetProject("website", "../OneBiz.Website/OneBiz.Website.csproj",
         options => options.LaunchProfileName = "https")
+    .WithHttpHealthCheck("/health")
     .WithReference(websiteDb).WaitFor(websiteDb)
     .WithEnvironment("OrchardCore__DatabaseProvider", "Postgres")
     .WithEnvironment("OrchardCore__Default__RequestUrlPrefix", "host")

@@ -1,10 +1,11 @@
-using Microsoft.AspNetCore.HttpOverrides;
-using Microsoft.AspNetCore.Identity;
+using OneBiz.Website;
 using OrchardCore.Environment.Shell;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
+builder.Services.AddHealthChecks()
+    .AddCheck<DefaultTenantHealthCheck>("default-tenant");
 
 // Bridge Aspire's websitedb connection string into Orchard Core's shared database and AutoSetup config.
 var connectionString = builder.Configuration.GetConnectionString("websitedb");
@@ -23,37 +24,31 @@ if (!string.IsNullOrWhiteSpace(connectionString))
 
 builder.Services
     .AddOrchardCms()
-    .AddSetupFeatures("OrchardCore.AutoSetup")
-    // Aspire generates alphanumeric secrets (Special = false); allow them for the host admin password.
-    .ConfigureServices(services =>
-        services.Configure<IdentityOptions>(options => options.Password.RequireNonAlphanumeric = false));
+    .AddSetupFeatures("OrchardCore.AutoSetup");
+
+builder.Services.AddHostedService<DefaultTenantAutoSetupService>();
 
 var app = builder.Build();
 
 // Process forwarded headers (including X-Forwarded-Prefix from the gateway) before Orchard Core
-// resolves tenants and builds URLs under /sites/{slug}/.
-var forwardedHeaders = new ForwardedHeadersOptions
-{
-    ForwardedHeaders = ForwardedHeaders.XForwardedFor
-        | ForwardedHeaders.XForwardedProto
-        | ForwardedHeaders.XForwardedHost
-        | ForwardedHeaders.XForwardedPrefix,
-};
-// The website host is internal behind the gateway; trust forwarded headers from gateway endpoints.
-forwardedHeaders.KnownIPNetworks.Clear();
-forwardedHeaders.KnownProxies.Clear();
-app.UseForwardedHeaders(forwardedHeaders);
+// resolves tenants and builds URLs under /sites/{slug}/. Trust loopback by default plus configured peers.
+app.UseForwardedHeaders(ForwardedHeadersConfiguration.Create(builder.Configuration));
 
-// Map Aspire /health and /alive before Orchard Core's tenant middleware so health checks are never
-// routed into a tenant or swallowed when no shell matches.
+// Map Aspire /health and /alive before Orchard Core's tenant middleware so direct health probes are never
+// routed into a tenant. Proxied requests carry a forwarded PathBase (e.g. /sites) and must go through tenant matching.
 app.UseRouting();
 app.MapDefaultEndpoints();
 app.Use(async (context, next) =>
 {
-    if (context.GetEndpoint() is { RequestDelegate: { } endpoint })
+    if (!context.Request.PathBase.HasValue && context.GetEndpoint() is { RequestDelegate: { } endpoint })
     {
         await endpoint(context);
         return;
+    }
+
+    if (context.Request.PathBase.HasValue && context.GetEndpoint() is not null)
+    {
+        context.SetEndpoint(null);
     }
 
     await next(context);
