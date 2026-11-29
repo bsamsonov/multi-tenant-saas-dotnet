@@ -172,6 +172,10 @@ Keycloak Admin REST API.
 - **Admin sign-in unavailable until URI registration completes (accepted risk).** Because `onebiz-sites` starts with an
   empty `redirectUris` list (including after a realm re-import), a site's admin sign-in is rejected by Keycloak until
   reconciliation or startup resync registers its URIs.
+- **Keycloak restarted on its own loses the registrations (accepted risk).** Only the local stand re-imports the realm;
+  the platform re-registers every running site on its own start, not when Keycloak restarts. Restarting Keycloak alone
+  (or a re-import in the middle of a startup pass) leaves sites without redirect URIs until the platform restarts or
+  the site is reconciled again. A production realm is not re-imported, so this applies to the dev stand only.
 
 ## Alternatives considered
 
