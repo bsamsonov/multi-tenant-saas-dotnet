@@ -27,7 +27,14 @@
                     {
                         <img class="onebiz-product-thumbnail" src="@product.ThumbnailUrl" alt="@product.Title" loading="lazy" width="160" />
                     }
-                    <a class="onebiz-product-title" href="@Href("~/products/" + Uri.EscapeDataString(product.Handle))">@product.Title</a>
+                    @if (StorefrontHandles.IsValid(product.Handle))
+                    {
+                        <a class="onebiz-product-title" href="@Href("~/products/" + Uri.EscapeDataString(product.Handle))">@product.Title</a>
+                    }
+                    else
+                    {
+                        <span class="onebiz-product-title">@product.Title</span>
+                    }
                     @if (product.Price != null)
                     {
                         <span class="onebiz-product-price">@product.Price.Format()</span>

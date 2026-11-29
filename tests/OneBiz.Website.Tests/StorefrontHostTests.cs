@@ -86,6 +86,12 @@ internal sealed class StubMedusaStore : IAsyncDisposable
         {
             var handle = context.Request.Query["handle"].ToString();
             var regionId = context.Request.Query["region_id"].ToString();
+            if (regionId.Length == 0 && context.Request.Query["fields"].ToString().Contains("calculated_price", StringComparison.Ordinal))
+            {
+                // Like Medusa: calculated prices need a pricing context.
+                return Results.Json(new { message = "Pricing context is required" }, statusCode: StatusCodes.Status400BadRequest);
+            }
+
             var limit = int.TryParse(context.Request.Query["limit"], out var parsedLimit) ? parsedLimit : 50;
             var products = Products
                 .Where(p => handle.Length == 0 || p.Handle == handle)
@@ -167,7 +173,8 @@ public sealed class StorefrontFixture : IAsyncLifetime
             "<script>alert('title')</script> Tom & \"Jerry\"",
             9m,
             "<img src=x onerror=alert('desc')>",
-            "https://cdn.test/h.png?a=1&b=\"2\""));
+            "https://cdn.test/h.png?a=1&b=\"2\""),
+        new StubProduct("café-noir", "Cafe Noir", 3m));
 
     internal CapturingLoggerProvider Logs => _logs;
 
@@ -425,6 +432,20 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
         Assert.DoesNotContain(
             fixture.Logs.Entries,
             entry => entry.Message.Contains(StorefrontFixture.KeyBroken, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task GridShowsAHandleTheProductRouteWouldRejectAsPlainTextWithoutALink()
+    {
+        await fixture.ProvisionSiteAsync("store-html", "Store Html", fixture.StoreHtml.Url, StorefrontFixture.KeyHtml, Ct);
+
+        var (_, home) = await GetAsync("/store-html/");
+        var (status, _) = await GetAsync("/store-html/products/caf%C3%A9-noir");
+
+        Assert.Contains("""<span class="onebiz-product-title">Cafe Noir</span>""", home, StringComparison.Ordinal);
+        Assert.DoesNotContain("caf%C3%A9", home, StringComparison.Ordinal);
+        Assert.Contains("""<a class="onebiz-product-title" href="/store-html/products/html-product">""", home, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.NotFound, status);
     }
 
     [Fact]

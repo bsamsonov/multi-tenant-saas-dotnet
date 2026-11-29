@@ -208,7 +208,67 @@ public sealed class MedusaStoreClientTests
 
         Assert.Equal(StoreResultStatus.Success, result.Status);
         Assert.Null(Assert.Single(result.Value!).Price);
-        Assert.False(QueryHelpers.ParseQuery(handler.Requests[1].RequestUri!.Query).ContainsKey("region_id"));
+        var query = QueryHelpers.ParseQuery(handler.Requests[1].RequestUri!.Query);
+        Assert.False(query.ContainsKey("region_id"));
+        Assert.DoesNotContain("calculated_price", query["fields"].ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StoreThatRejectsPricesWithoutARegionStillListsProductsWhenThereIsNoRegion()
+    {
+        var (client, handler, _) = Create();
+        var store = StubMedusaHandler.Store("""[{"id":"p1","handle":"a","title":"A"}]""", """{"regions":[]}""");
+        handler.Respond = request =>
+            request.RequestUri!.AbsolutePath == "/store/products"
+            && request.RequestUri.Query.Contains("calculated_price", StringComparison.Ordinal)
+            && !request.RequestUri.Query.Contains("region_id=", StringComparison.Ordinal)
+                ? StubMedusaHandler.Json("{}", HttpStatusCode.BadRequest)
+                : store(request);
+
+        var result = await client.ListProductsAsync(Connection, 12, Ct);
+
+        Assert.Equal(StoreResultStatus.Success, result.Status);
+        Assert.Equal("A", Assert.Single(result.Value!).Title);
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("42")]
+    [InlineData("\"text\"")]
+    [InlineData("null")]
+    [InlineData("true")]
+    public async Task NonObjectRootOfEitherResponseIsUnavailableNotAnException(string root)
+    {
+        foreach (var brokenPath in new[] { "/store/regions", "/store/products" })
+        {
+            var (client, handler, _) = Create();
+            var store = StubMedusaHandler.Store("[]");
+            handler.Respond = request => request.RequestUri!.AbsolutePath == brokenPath ? StubMedusaHandler.Json(root) : store(request);
+
+            var list = await client.ListProductsAsync(Connection, 12, Ct);
+            var product = await client.GetProductAsync(Connection, "a", Ct);
+
+            Assert.Equal(StoreResultStatus.Unavailable, list.Status);
+            Assert.Equal(StoreResultStatus.Unavailable, product.Status);
+        }
+    }
+
+    [Fact]
+    public async Task ProductItemsAndVariantsOfUnexpectedShapeAreSkippedNotFatal()
+    {
+        var (client, handler, _) = Create();
+        handler.Respond = StubMedusaHandler.Store("""
+            [1, "x", null, [], {"id":"p0","handle":"z","title":"Z","variants":{"calculated_price":{}}},
+             {"id":"p1","handle":"a","title":"A","variants":[7,[],{"calculated_price":[]},{"calculated_price":{"calculated_amount":"x","currency_code":"eur"}},
+             {"calculated_price":{"calculated_amount":2.5,"currency_code":"eur"}}]}]
+            """);
+
+        var result = await client.ListProductsAsync(Connection, 12, Ct);
+
+        Assert.Equal(StoreResultStatus.Success, result.Status);
+        Assert.Equal(["z", "a"], result.Value!.Select(p => p.Handle));
+        Assert.Null(result.Value![0].Price);
+        Assert.Equal(2.5m, result.Value![1].Price!.Amount);
     }
 
     [Theory]
@@ -277,6 +337,131 @@ public sealed class MedusaStoreClientTests
         var warnings = logs.Entries.Where(e => e.Level == LogLevel.Warning).ToArray();
         Assert.NotEmpty(warnings);
         Assert.All(logs.Entries, e => Assert.DoesNotContain("pk_test_secret_key", e.Message, StringComparison.Ordinal));
+    }
+
+    private static (MedusaStoreClient Client, StubMedusaHandler Handler) CreateWithRetry(TimeSpan? attemptTimeout = null)
+    {
+        var handler = new StubMedusaHandler();
+        var retry = new TransientRetryHandler([TimeSpan.Zero, TimeSpan.Zero], attemptTimeout ?? TimeSpan.FromSeconds(5)) { InnerHandler = handler };
+        var factory = LoggerFactory.Create(_ => { });
+        return (new MedusaStoreClient(new HttpClient(retry), factory.CreateLogger<MedusaStoreClient>()), handler);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.TooManyRequests)]
+    [InlineData(HttpStatusCode.RequestTimeout)]
+    public async Task TransientStatusOnTheFirstAttemptIsRetriedAndProductsAreShown(HttpStatusCode status)
+    {
+        var (client, handler) = CreateWithRetry();
+        var store = StubMedusaHandler.Store("""[{"id":"p1","handle":"a","title":"A"}]""");
+        var failed = false;
+        handler.Respond = request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/store/products" && !failed)
+            {
+                failed = true;
+                return StubMedusaHandler.Json("{}", status);
+            }
+
+            return store(request);
+        };
+
+        var result = await client.ListProductsAsync(Connection, 12, Ct);
+
+        Assert.Equal(StoreResultStatus.Success, result.Status);
+        Assert.Equal("A", Assert.Single(result.Value!).Title);
+        Assert.Equal(2, handler.ProductRequests);
+        Assert.All(handler.Requests, r => Assert.Equal("pk_test_secret_key", Assert.Single(r.Headers.GetValues("x-publishable-api-key"))));
+    }
+
+    [Fact]
+    public async Task NetworkErrorIsRetried()
+    {
+        var (client, handler) = CreateWithRetry();
+        var store = StubMedusaHandler.Store("""[{"id":"p1","handle":"a","title":"A"}]""");
+        var calls = 0;
+        handler.Respond = request => ++calls == 1 ? throw new HttpRequestException("reset") : store(request);
+
+        var result = await client.ListProductsAsync(Connection, 12, Ct);
+
+        Assert.Equal(StoreResultStatus.Success, result.Status);
+    }
+
+    [Fact]
+    public async Task AlwaysFailingStoreIsUnavailableAfterTheBoundedNumberOfAttempts()
+    {
+        var (client, handler) = CreateWithRetry();
+        handler.Respond = _ => StubMedusaHandler.Json("{}", HttpStatusCode.ServiceUnavailable);
+
+        var result = await client.ListProductsAsync(Connection, 12, Ct);
+
+        Assert.Equal(StoreResultStatus.Unavailable, result.Status);
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    public async Task NonTransientStatusIsNotRetried(HttpStatusCode status)
+    {
+        var (client, handler) = CreateWithRetry();
+        handler.Respond = _ => StubMedusaHandler.Json("{}", status);
+
+        var result = await client.ListProductsAsync(Connection, 12, Ct);
+
+        Assert.Equal(StoreResultStatus.Unavailable, result.Status);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task HangingAttemptTimesOutPerAttemptAndIsRetried()
+    {
+        var handler = new HangingThenOkHandler();
+        var retry = new TransientRetryHandler([TimeSpan.Zero, TimeSpan.Zero], TimeSpan.FromMilliseconds(100)) { InnerHandler = handler };
+        using var http = new HttpClient(retry) { Timeout = TimeSpan.FromSeconds(10) };
+        var client = new MedusaStoreClient(http, LoggerFactory.Create(_ => { }).CreateLogger<MedusaStoreClient>());
+
+        var result = await client.ListProductsAsync(Connection, 12, Ct);
+
+        Assert.Equal(StoreResultStatus.Success, result.Status);
+        Assert.True(handler.Calls >= 3);
+    }
+
+    [Fact]
+    public async Task RetriesStayInsideTheOverallBudget()
+    {
+        var handler = new HangingThenOkHandler { HangForever = true };
+        var retry = new TransientRetryHandler([TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50)], TimeSpan.FromSeconds(30)) { InnerHandler = handler };
+        using var http = new HttpClient(retry) { Timeout = TimeSpan.FromMilliseconds(300) };
+        var client = new MedusaStoreClient(http, LoggerFactory.Create(_ => { }).CreateLogger<MedusaStoreClient>());
+
+        var result = await client.ListProductsAsync(Connection, 12, Ct);
+
+        Assert.Equal(StoreResultStatus.Unavailable, result.Status);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    private sealed class HangingThenOkHandler : HttpMessageHandler
+    {
+        private int _calls;
+
+        public bool HangForever { get; set; }
+
+        public int Calls => _calls;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var call = Interlocked.Increment(ref _calls);
+            if (HangForever || (request.RequestUri!.AbsolutePath == "/store/regions" && call < 3))
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            return StubMedusaHandler.Store("[]")(request);
+        }
     }
 
     [Fact]
@@ -498,6 +683,16 @@ public sealed class StorefrontCatalogTests
 
 public sealed class ProductHandleAndGridValidationTests
 {
+    [Theory]
+    [InlineData("café-noir", false)]
+    [InlineData("sourdough-loaf", true)]
+    [InlineData("Sourdough", false)]
+    public void GridAndRouteShareOneHandleValidator(string handle, bool valid)
+    {
+        Assert.Equal(valid, StorefrontHandles.IsValid(handle));
+        Assert.Equal(valid, Storefront.Controllers.ProductController.IsValidHandle(handle));
+    }
+
     [Theory]
     [InlineData("sourdough-loaf", true)]
     [InlineData("a", true)]

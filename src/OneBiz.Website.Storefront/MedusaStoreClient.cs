@@ -12,7 +12,10 @@ public sealed class MedusaStoreClient(HttpClient httpClient, ILogger<MedusaStore
     public const int MaxLimit = 50;
     public const string PublishableKeyHeader = "x-publishable-api-key";
 
-    private const string ProductFields = "id,title,handle,description,thumbnail,variants.calculated_price";
+    private const string ProductFields = "id,title,handle,description,thumbnail";
+
+    // Medusa rejects calculated prices without a pricing context, so they are requested only together with a region.
+    private const string PriceField = ",variants.calculated_price";
 
     public async Task<StoreResult<IReadOnlyList<StoreProduct>>> ListProductsAsync(
         StoreConnection connection,
@@ -69,7 +72,8 @@ public sealed class MedusaStoreClient(HttpClient httpClient, ILogger<MedusaStore
 
             var regionId = ParseFirstRegionId(regionBody);
 
-            var query = $"limit={limit}&fields={Uri.EscapeDataString(ProductFields)}";
+            var fields = regionId is null ? ProductFields : ProductFields + PriceField;
+            var query = $"limit={limit}&fields={Uri.EscapeDataString(fields)}";
             if (regionId is not null)
             {
                 query += $"&region_id={Uri.EscapeDataString(regionId)}";
@@ -137,7 +141,8 @@ public sealed class MedusaStoreClient(HttpClient httpClient, ILogger<MedusaStore
     private static string? ParseFirstRegionId(string body)
     {
         using var document = JsonDocument.Parse(body);
-        if (!document.RootElement.TryGetProperty("regions", out var regions) || regions.ValueKind != JsonValueKind.Array)
+        if (document.RootElement.ValueKind != JsonValueKind.Object
+            || !document.RootElement.TryGetProperty("regions", out var regions) || regions.ValueKind != JsonValueKind.Array)
         {
             throw new InvalidDataException("The regions response has no regions array.");
         }
@@ -161,7 +166,8 @@ public sealed class MedusaStoreClient(HttpClient httpClient, ILogger<MedusaStore
     private static List<StoreProduct> ParseProducts(string body)
     {
         using var document = JsonDocument.Parse(body);
-        if (!document.RootElement.TryGetProperty("products", out var products) || products.ValueKind != JsonValueKind.Array)
+        if (document.RootElement.ValueKind != JsonValueKind.Object
+            || !document.RootElement.TryGetProperty("products", out var products) || products.ValueKind != JsonValueKind.Array)
         {
             throw new InvalidDataException("The products response has no products array.");
         }

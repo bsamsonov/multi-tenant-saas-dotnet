@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -6,9 +5,9 @@ using OneBiz.Website.Storefront.ViewModels;
 
 namespace OneBiz.Website.Storefront.Controllers;
 
-public sealed partial class ProductController(StorefrontCatalog catalog) : Controller
+public sealed class ProductController(StorefrontCatalog catalog) : Controller
 {
-    public const int MaxHandleLength = 100;
+    public const int MaxHandleLength = StorefrontHandles.MaxLength;
 
     [AllowAnonymous]
     [HttpGet("products/{handle}")]
@@ -34,10 +33,5 @@ public sealed partial class ProductController(StorefrontCatalog catalog) : Contr
         }
     }
 
-    internal static bool IsValidHandle(string? handle) =>
-        handle is { Length: > 0 and <= MaxHandleLength } && HandlePattern().IsMatch(handle);
-
-    // \z, not $: a trailing newline must not pass.
-    [GeneratedRegex(@"^[a-z0-9]+(?:-[a-z0-9]+)*\z", RegexOptions.CultureInvariant)]
-    private static partial Regex HandlePattern();
+    internal static bool IsValidHandle(string? handle) => StorefrontHandles.IsValid(handle);
 }
