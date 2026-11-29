@@ -267,6 +267,22 @@ The OIDC correlation and nonce cookies are renamed to `onebiz-site-corr.` and `o
 Demo users `alice` and `bob` in `infra/keycloak/onebiz-realm.json` have fixed UUIDs so re-importing the realm on Keycloak
 restart preserves their `sub` claim and existing Orchard external login links.
 
+**Storefront:** The `OneBiz.Website.Storefront` module (enabled by the `OneBizStorefront` recipe and on every `PUT` for a
+running site, so older sites get it too; never on the `Default` tenant) shows the products of the site's own Medusa store.
+The store URL and publishable key come from the site's commerce settings written by provisioning; the URL is the
+service-discovery name `http://medusa-<tenant>`, which the AppHost makes resolvable for the website. Data is read
+server-side from the Medusa Store API (`/store/regions`, `/store/products`, header `x-publishable-api-key`), never in the
+browser, and prices come from the first region as `6.00 EUR`. The **Product grid** widget (content type `ProductGrid`,
+`Heading` up to 100 characters, `Limit` 1 to 50, default 12) can be placed in any page's FlowPart; new sites get one on the
+home page. Product pages are served at `/{slug}/products/{handle}` in the site theme (handle `^[a-z0-9]+(-[a-z0-9]+)*$`,
+at most 100 characters, otherwise `404` without calling the store; unknown product or site without commerce settings
+`404`; store down `503`). Store data is HTML-encoded and only absolute `http(s)` thumbnails are used. A missing or broken
+store never breaks a page: the widget shows "This store is not connected yet." or "Products are temporarily unavailable.".
+Successful results are cached in memory per tenant, store URL and key hash for `OneBiz:Storefront:CacheDuration` (default
+60 seconds); failures are not cached, and changed commerce settings use new cache entries. Each store call is bounded by a
+5 second timeout; the host's standard resilience handler is not applied inside tenant containers (its pipeline registry
+belongs to the host), only service discovery is.
+
 ### Plans and module access
 
 The gateway checks named authorization policies on `/apps/{module}/**` placeholder routes.
