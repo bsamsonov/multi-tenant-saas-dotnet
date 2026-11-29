@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.ServiceDiscovery;
+using OneBiz.ServiceDefaults;
 using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
@@ -16,6 +17,9 @@ namespace Microsoft.Extensions.Hosting;
 public static class Extensions
 {
     private const string HealthEndpointPath = "/health";
+    /// <summary>The ActivitySource that Wolverine 6.66 publishes its send, receive and execute spans on.</summary>
+    public const string WolverineActivitySourceName = "Wolverine";
+
     private const string AlivenessEndpointPath = "/alive";
 
     public static TBuilder AddServiceDefaults<TBuilder>(this TBuilder builder) where TBuilder : IHostApplicationBuilder
@@ -61,7 +65,12 @@ public static class Extensions
             })
             .WithTracing(tracing =>
             {
+                // Processors run in registration order and before the exporter that AddOpenTelemetryExporters adds last,
+                // so the tenant attributes are on the span when it is exported.
                 tracing.AddSource(builder.Environment.ApplicationName)
+                    .AddSource(WolverineActivitySourceName)
+                    .AddProcessor<TenantTagProcessor>()
+                    .AddProcessor<RootDatabaseSpanFilter>()
                     .AddAspNetCoreInstrumentation(tracing =>
                         // Exclude health check requests from tracing
                         tracing.Filter = context =>
