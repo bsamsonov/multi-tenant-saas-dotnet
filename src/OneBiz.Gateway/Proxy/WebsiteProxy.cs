@@ -1,5 +1,10 @@
-using System.Collections.Frozen;
+using System.Globalization;
 using System.Text;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.Extensions.Primitives;
+using Microsoft.Net.Http.Headers;
+using OneBiz.Contracts;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Bff;
 using OneBiz.Gateway.RateLimiting;
@@ -10,20 +15,22 @@ using Yarp.ReverseProxy.Forwarder;
 namespace OneBiz.Gateway.Proxy;
 
 /// <summary>
-/// Configured public origin for tenant websites (<c>Website:PublicOrigin</c>, default <c>https://localhost:7010</c>).
+/// Configured public origin for tenant websites (<c>Website:PublicOrigin</c>, default <c>https://localhost:7010</c>)
+/// and its local listener port (<c>Website:ListenerPort</c>, defaulting to the public origin port).
 /// Serving tenant HTML on a separate origin isolates tenant scripts from the BFF's <c>/api/**</c> and <c>/bff/**</c>
 /// endpoints under the browser same-origin policy.
 /// </summary>
 internal sealed class WebsitePublicOrigin
 {
     public const string ConfigKey = "Website:PublicOrigin";
+    public const string ListenerPortConfigKey = "Website:ListenerPort";
     public const string DefaultOrigin = "https://localhost:7010";
 
     private readonly string _host;
     private readonly int _port;
     private readonly bool _isDefaultPort;
 
-    public WebsitePublicOrigin(string origin)
+    public WebsitePublicOrigin(string origin, int? listenerPort = null)
     {
         var raw = string.IsNullOrWhiteSpace(origin) ? DefaultOrigin : origin.Trim();
         if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri)
@@ -37,18 +44,46 @@ internal sealed class WebsitePublicOrigin
                 $"{ConfigKey} must be an absolute http(s) origin without a path, query, or fragment (got '{raw}').");
         }
 
+        if (listenerPort is { } port && port is < 1 or > 65535)
+        {
+            throw new InvalidOperationException(
+                $"{ListenerPortConfigKey} must be a TCP port between 1 and 65535 (got '{port}').");
+        }
+
         Origin = uri.GetLeftPart(UriPartial.Authority);
         _host = uri.Host;
         _port = uri.Port;
         _isDefaultPort = uri.IsDefaultPort;
+        ListenerPort = listenerPort ?? uri.Port;
     }
 
-    public static WebsitePublicOrigin FromConfiguration(IConfiguration configuration) =>
-        new(configuration[ConfigKey] ?? DefaultOrigin);
+    public static WebsitePublicOrigin FromConfiguration(IConfiguration configuration)
+    {
+        int? listenerPort = null;
+        var rawListenerPort = configuration[ListenerPortConfigKey];
+        if (!string.IsNullOrWhiteSpace(rawListenerPort))
+        {
+            if (!int.TryParse(rawListenerPort.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+                || parsed is < 1 or > 65535)
+            {
+                throw new InvalidOperationException(
+                    $"{ListenerPortConfigKey} must be a TCP port between 1 and 65535 (got '{rawListenerPort}').");
+            }
+
+            listenerPort = parsed;
+        }
+
+        return new(configuration[ConfigKey] ?? DefaultOrigin, listenerPort);
+    }
 
     public string Origin { get; }
 
-    public bool IsSitesRequest(HttpRequest request)
+    public int ListenerPort { get; }
+
+    public bool IsSitesListener(HttpContext context) =>
+        context.Connection.LocalPort == ListenerPort;
+
+    public bool IsSitesHost(HttpRequest request)
     {
         if (!request.Host.HasValue)
         {
@@ -83,21 +118,10 @@ internal static class WebsiteProxy
     public const string Prefix = "/sites";
     private const string ClusterId = "website";
     private const string TenantHeader = "X-Tenant-Id";
+    private static readonly string CorrelationCookiePrefix = $"{CookieAuthenticationDefaults.CookiePrefix}Correlation.";
+    private const string AntiforgeryCookiePrefix = ".AspNetCore.Antiforgery.";
 
     private static readonly WebsiteForwardTransformer Transformer = new();
-
-    private static readonly FrozenSet<string> BlockedSitesFirstSegments = FrozenSet.Create(
-        StringComparer.OrdinalIgnoreCase,
-        "host",
-        "health",
-        "alive",
-        "bff",
-        "api",
-        "apps",
-        "sites",
-        "signin-oidc",
-        "signout-callback-oidc",
-        "signout-oidc");
 
     public static IReverseProxyBuilder AddWebsiteProxy(this IReverseProxyBuilder proxy, IConfiguration configuration)
     {
@@ -124,10 +148,16 @@ internal static class WebsiteProxy
         return proxy;
     }
 
-    public static void UseWebsiteSitesOrigin(this IApplicationBuilder sitesApp)
+    public static void UseWebsiteSitesOrigin(this IApplicationBuilder sitesApp, WebsitePublicOrigin websiteOrigin)
     {
         sitesApp.Use(async (context, next) =>
         {
+            if (!websiteOrigin.IsSitesHost(context.Request))
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
             if (IsBlockedOnSitesOrigin(context.Request.Path))
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -181,7 +211,7 @@ internal static class WebsiteProxy
             return true;
         }
 
-        return BlockedSitesFirstSegments.GetAlternateLookup<ReadOnlySpan<char>>().Contains(firstSegment);
+        return ReservedTenantSlugs.Contains(firstSegment);
     }
 
     private static async Task ForwardWebsiteAsync(
@@ -266,6 +296,9 @@ internal static class WebsiteProxy
         {
             await base.TransformRequestAsync(httpContext, proxyRequest, destinationPrefix, cancellationToken);
 
+            // Let SocketsHttpHandler set Host from the resolved destination instead of forwarding the public authority.
+            proxyRequest.Headers.Host = null;
+
             proxyRequest.Headers.Remove("X-Forwarded-For");
             if (httpContext.Connection.RemoteIpAddress is { } remoteIp)
             {
@@ -286,11 +319,27 @@ internal static class WebsiteProxy
             proxyRequest.Headers.Remove("Authorization");
             proxyRequest.Headers.Remove(TenantHeader);
             proxyRequest.Headers.Remove(CsrfHeaderMiddleware.HeaderName);
-            StripGatewaySessionCookie(proxyRequest);
+            StripGatewayRequestCookies(proxyRequest);
+        }
+
+        public override async ValueTask<bool> TransformResponseAsync(
+            HttpContext httpContext,
+            HttpResponseMessage? proxyResponse,
+            CancellationToken cancellationToken)
+        {
+            var copy = await base.TransformResponseAsync(httpContext, proxyResponse, cancellationToken);
+            if (copy)
+            {
+                // Production uses a separate registrable domain (ADR-012); this is the dev-origin safeguard
+                // because browsers scope cookies by host rather than port.
+                StripGatewayResponseCookies(httpContext.Response);
+            }
+
+            return copy;
         }
     }
 
-    private static void StripGatewaySessionCookie(HttpRequestMessage proxyRequest)
+    private static void StripGatewayRequestCookies(HttpRequestMessage proxyRequest)
     {
         if (!proxyRequest.Headers.TryGetValues("Cookie", out var cookieHeaders))
         {
@@ -310,8 +359,8 @@ internal static class WebsiteProxy
                 }
 
                 var separator = trimmed.IndexOf('=');
-                var name = separator >= 0 ? trimmed[..separator].Trim() : trimmed;
-                if (IsGatewaySessionCookie(name))
+                var name = separator >= 0 ? trimmed.AsSpan(0, separator).Trim() : trimmed.AsSpan();
+                if (IsGatewayCookie(name))
                 {
                     stripped = true;
                     continue;
@@ -331,9 +380,64 @@ internal static class WebsiteProxy
         }
     }
 
-    private static bool IsGatewaySessionCookie(string name) =>
+    private static void StripGatewayResponseCookies(HttpResponse response)
+    {
+        var setCookies = response.Headers.SetCookie;
+        if (setCookies.Count == 0)
+        {
+            return;
+        }
+
+        List<string>? kept = null;
+        var stripped = false;
+        for (var i = 0; i < setCookies.Count; i++)
+        {
+            var header = setCookies[i];
+            if (string.IsNullOrEmpty(header))
+            {
+                continue;
+            }
+
+            if (IsGatewayCookie(ExtractSetCookieName(header)))
+            {
+                stripped = true;
+                continue;
+            }
+
+            (kept ??= []).Add(header);
+        }
+
+        if (stripped)
+        {
+            if (kept is { Count: > 0 })
+            {
+                response.Headers.SetCookie = new StringValues([.. kept]);
+            }
+            else
+            {
+                response.Headers.Remove(HeaderNames.SetCookie);
+            }
+        }
+    }
+
+    private static ReadOnlySpan<char> ExtractSetCookieName(string setCookieHeader)
+    {
+        var semicolon = setCookieHeader.IndexOf(';');
+        var nameValue = semicolon >= 0 ? setCookieHeader.AsSpan(0, semicolon) : setCookieHeader.AsSpan();
+        var equals = nameValue.IndexOf('=');
+        var name = equals >= 0 ? nameValue[..equals] : nameValue;
+        return name.Trim();
+    }
+
+    private static bool IsGatewayCookie(ReadOnlySpan<char> name) =>
+        IsGatewaySessionCookie(name)
+        || name.StartsWith(CorrelationCookiePrefix, StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith(OpenIdConnectDefaults.CookieNoncePrefix, StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith(AntiforgeryCookiePrefix, StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsGatewaySessionCookie(ReadOnlySpan<char> name) =>
         name.Equals(BffAuthentication.SessionCookieName, StringComparison.OrdinalIgnoreCase)
         || (name.StartsWith($"{BffAuthentication.SessionCookieName}C", StringComparison.OrdinalIgnoreCase)
             && name.Length > BffAuthentication.SessionCookieName.Length + 1
-            && name.AsSpan(BffAuthentication.SessionCookieName.Length + 1).IndexOfAnyExceptInRange('0', '9') < 0);
+            && name[(BffAuthentication.SessionCookieName.Length + 1)..].IndexOfAnyExceptInRange('0', '9') < 0);
 }

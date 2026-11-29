@@ -27,13 +27,25 @@ builder.Services.AddCommerceAdminProxy();
 var app = builder.Build();
 var websiteOrigin = app.Services.GetRequiredService<WebsitePublicOrigin>();
 
-// Sites origin (e.g. https://localhost:7010): isolated pipeline serving only public tenant websites.
+// Sites origin (e.g. https://localhost:7010): isolated pipeline selected by listener port, not client Host.
 // Enforced once before static files, routing, BFF CSRF/auth, tenant-plan lookup, or any app-origin endpoints.
 app.MapWhen(
-    context => websiteOrigin.IsSitesRequest(context.Request),
-    sitesApp => sitesApp.UseWebsiteSitesOrigin());
+    websiteOrigin.IsSitesListener,
+    sitesApp => sitesApp.UseWebsiteSitesOrigin(websiteOrigin));
 
-// App origin (e.g. https://localhost:7008): BFF, APIs, apps, static shell, and /sites/{slug} compatibility redirects.
+// App listener (e.g. https://localhost:7008): reject requests carrying the sites authority as Host.
+app.Use(async (context, next) =>
+{
+    if (websiteOrigin.IsSitesHost(context.Request))
+    {
+        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        return;
+    }
+
+    await next(context);
+});
+
+// App origin: BFF, APIs, apps, static shell, and /sites/{slug} compatibility redirects.
 app.UseDefaultFiles();
 app.UseStaticFiles();
 app.UseRouting();
