@@ -12,8 +12,18 @@ internal sealed partial class SiteResyncService(
     IServiceScopeFactory scopeFactory,
     IOptions<WebsiteProvisionerOptions> options,
     IHostApplicationLifetime applicationLifetime,
+    TimeProvider timeProvider,
     ILogger<SiteResyncService> logger) : BackgroundService
 {
+    internal static readonly TimeSpan[] DefaultRetryDelays =
+    [
+        TimeSpan.FromSeconds(5),
+        TimeSpan.FromSeconds(15),
+        TimeSpan.FromSeconds(60),
+    ];
+
+    internal IReadOnlyList<TimeSpan> RetryDelays { get; set; } = DefaultRetryDelays;
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!options.Value.ResyncOnStartup)
@@ -26,7 +36,38 @@ internal sealed partial class SiteResyncService(
             return;
         }
 
-        await ResyncAllAsync(stoppingToken);
+        var delays = RetryDelays;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await ResyncAllAsync(stoppingToken);
+                return;
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                if (attempt > delays.Count)
+                {
+                    LogStartupResyncGaveUp(logger, exception, attempt);
+                    return;
+                }
+
+                var delay = delays[attempt - 1];
+                LogStartupResyncRetrying(logger, exception, attempt, delay);
+                try
+                {
+                    await Task.Delay(delay, timeProvider, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+            }
+        }
     }
 
     internal async Task ResyncAllAsync(CancellationToken cancellationToken)
@@ -86,4 +127,10 @@ internal sealed partial class SiteResyncService(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Startup website resync failed for tenant {TenantId}; continuing with remaining tenants.")]
     private static partial void LogTenantResyncFailed(ILogger logger, Exception exception, Guid tenantId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Startup website resync attempt {Attempt} failed; retrying in {Delay}.")]
+    private static partial void LogStartupResyncRetrying(ILogger logger, Exception exception, int attempt, TimeSpan delay);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Startup website resync failed after {Attempts} attempts; giving up until events or the next startup reconcile.")]
+    private static partial void LogStartupResyncGaveUp(ILogger logger, Exception exception, int attempts);
 }

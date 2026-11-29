@@ -21,6 +21,7 @@ internal static class WebsiteProvisioningServices
         // from ServiceDefaults is safe here (unlike non-idempotent organization creation POST in ProvisioningServices).
         services.AddHttpClient<IWebsiteSites, WebsiteSitesClient>();
 
+        services.AddSingleton<SiteReconciliationLock>();
         services.AddSingleton<SiteStateReader>();
         services.AddScoped<ISiteReconciler, SiteReconciler>();
         services.AddSingleton<SiteResyncService>();

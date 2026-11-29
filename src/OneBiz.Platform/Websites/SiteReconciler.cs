@@ -6,12 +6,15 @@ public interface ISiteReconciler
 }
 
 internal sealed partial class SiteReconciler(
+    SiteReconciliationLock reconciliationLock,
     SiteStateReader stateReader,
     IWebsiteSites sites,
     ILogger<SiteReconciler> logger) : ISiteReconciler
 {
     public async Task ReconcileAsync(Guid tenantId, CancellationToken cancellationToken)
     {
+        await using var _ = await reconciliationLock.AcquireAsync(tenantId, cancellationToken);
+
         var desired = await stateReader.ReadAsync(tenantId, cancellationToken);
         if (desired is null)
         {

@@ -11,20 +11,26 @@ internal sealed class FakeWebsiteSites : IWebsiteSites
 
     public Func<SiteDesiredState, Exception?>? FailureFor { get; set; }
 
-    public Task PutAsync(SiteDesiredState state, CancellationToken cancellationToken)
+    public Func<SiteDesiredState, CancellationToken, Task>? OnPutAsync { get; set; }
+
+    public async Task PutAsync(SiteDesiredState state, CancellationToken cancellationToken)
     {
+        if (OnPutAsync is { } hook)
+        {
+            await hook(state, cancellationToken);
+        }
+
         _puts.Enqueue(state);
         if (FailureFor?.Invoke(state) is { } exception)
         {
-            return Task.FromException(exception);
+            throw exception;
         }
-
-        return Task.CompletedTask;
     }
 
     public void Reset()
     {
         FailureFor = null;
+        OnPutAsync = null;
         while (_puts.TryDequeue(out _))
         {
         }

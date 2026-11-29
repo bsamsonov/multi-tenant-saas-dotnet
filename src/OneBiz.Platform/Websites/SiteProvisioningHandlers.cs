@@ -1,4 +1,5 @@
 using OneBiz.Contracts;
+using Polly.CircuitBreaker;
 using Polly.Timeout;
 using Wolverine.Attributes;
 using Wolverine.ErrorHandling;
@@ -20,8 +21,8 @@ public static class SiteProvisioningHandlers
         reconciler.ReconcileAsync(message.TenantId, cancellationToken);
 
     /// <summary>
-    /// Handler-scoped retry policy (not global): transient 5xx / network / timeout failures retry with cooldown
-    /// before moving to the error queue; 4xx rejections move straight to the error queue.
+    /// Handler-scoped retry policy (not global): transient 5xx / network / timeout / open-circuit failures retry
+    /// with cooldown before moving to the error queue; 4xx rejections move straight to the error queue.
     /// </summary>
     public static void Configure(HandlerChain chain)
     {
@@ -32,6 +33,7 @@ public static class SiteProvisioningHandlers
             .Or<HttpRequestException>()
             .Or<TimeoutException>()
             .Or<TimeoutRejectedException>()
+            .Or<BrokenCircuitException>()
             .Or<TaskCanceledException>(ex => ex.InnerException is TimeoutException)
             .RetryWithCooldown(
                 TimeSpan.FromSeconds(2),

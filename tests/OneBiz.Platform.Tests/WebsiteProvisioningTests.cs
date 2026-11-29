@@ -1,15 +1,24 @@
+using System.Data.Common;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OneBiz.Contracts;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Entities;
 using OneBiz.Platform.Provisioning;
 using OneBiz.Platform.Websites;
+using Polly.CircuitBreaker;
+using Polly.Timeout;
+using Wolverine;
+using Wolverine.ErrorHandling;
 using Wolverine.Runtime;
+using Wolverine.Runtime.Handlers;
 using Wolverine.Tracking;
 
 namespace OneBiz.Platform.Tests;
@@ -268,6 +277,271 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
 
         var bakeryB = Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == "bakery-b");
         Assert.True(bakeryB.Enabled);
+    }
+
+    [Fact]
+    public async Task ConcurrentReconciliationsForSameTenantSerializeAndApplyLatestStateLast()
+    {
+        var tenant = await CreateTenantAsync(PlanCatalog.Free, withStore: false);
+
+        var firstPutEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstPut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inFlight = 0;
+        var maxInFlight = 0;
+
+        _factory.WebsiteSites.OnPutAsync = async (state, ct) =>
+        {
+            if (state.Slug != tenant.Slug)
+            {
+                return;
+            }
+
+            var current = Interlocked.Increment(ref inFlight);
+            InterlockedMax(ref maxInFlight, current);
+            try
+            {
+                if (!state.Enabled)
+                {
+                    firstPutEntered.TrySetResult();
+                    await releaseFirstPut.Task.WaitAsync(ct);
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref inFlight);
+            }
+        };
+
+        var reconcileFirst = ReconcileInScopeAsync(tenant.Id, Ct);
+        await firstPutEntered.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        // Commit an upgrade to Growth while the first reconciliation is holding the lock during its PUT.
+        await using (var owner = _factory.CreateOwnerContext())
+        {
+            var activeSub = await owner.Subscriptions.IgnoreQueryFilters()
+                .SingleAsync(s => s.TenantId == tenant.Id && s.Status == SubscriptionStatus.Active, Ct);
+            activeSub.Status = SubscriptionStatus.Ended;
+            activeSub.EndedAt = PlatformApiFactory.Now.AddMinutes(1);
+            owner.Subscriptions.Add(new Subscription
+            {
+                TenantId = tenant.Id,
+                PlanCode = PlanCatalog.Growth,
+                Status = SubscriptionStatus.Active,
+                StartedAt = PlatformApiFactory.Now.AddMinutes(1),
+            });
+            await owner.SaveChangesAsync(Ct);
+        }
+
+        // Start a second reconciliation concurrently; it must wait for the first to release the advisory lock.
+        var reconcileSecond = ReconcileInScopeAsync(tenant.Id, Ct);
+        await Task.Delay(TimeSpan.FromMilliseconds(150), Ct);
+        Assert.False(reconcileSecond.IsCompleted);
+        Assert.Equal(1, Volatile.Read(ref inFlight));
+
+        releaseFirstPut.SetResult();
+        await Task.WhenAll(reconcileFirst, reconcileSecond);
+
+        Assert.Equal(1, maxInFlight);
+        var puts = _factory.WebsiteSites.Puts.Where(p => p.Slug == tenant.Slug).ToList();
+        Assert.Equal(2, puts.Count);
+        Assert.False(puts[0].Enabled);
+        Assert.True(puts[1].Enabled);
+
+        // Verify the lock is released on failure so a subsequent reconciliation succeeds without blocking.
+        _factory.WebsiteSites.Reset();
+        _factory.WebsiteSites.FailureFor = _ => new WebsiteProvisioningException(HttpStatusCode.ServiceUnavailable, "Transient");
+        await Assert.ThrowsAsync<WebsiteProvisioningException>(() => ReconcileInScopeAsync(tenant.Id, Ct));
+
+        _factory.WebsiteSites.Reset();
+        await ReconcileInScopeAsync(tenant.Id, Ct);
+        var recovered = Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == tenant.Slug);
+        Assert.True(recovered.Enabled);
+    }
+
+    [Fact]
+    public async Task SiteResyncServiceRetriesAfterDatabaseFailureAndKeepsHostRunning()
+    {
+        // Ensure the test host is started so IHostApplicationLifetime.ApplicationStarted is signaled.
+        using var client = _factory.CreateClient();
+        var interceptor = new FailFirstTenantListInterceptor(failuresToInject: 1);
+        _factory.CommandInterceptor = interceptor;
+
+        using var resync = new SiteResyncService(
+            _factory.Services.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new WebsiteProvisionerOptions
+            {
+                ResyncOnStartup = true,
+                ClientSecret = "site-provisioner-test-secret",
+            }),
+            _factory.Services.GetRequiredService<IHostApplicationLifetime>(),
+            TimeProvider.System,
+            NullLogger<SiteResyncService>.Instance)
+        {
+            RetryDelays =
+            [
+                TimeSpan.FromMilliseconds(10),
+                TimeSpan.FromMilliseconds(10),
+                TimeSpan.FromMilliseconds(10),
+            ],
+        };
+
+        try
+        {
+            await resync.StartAsync(Ct);
+            Assert.NotNull(resync.ExecuteTask);
+            await resync.ExecuteTask.WaitAsync(TimeSpan.FromSeconds(15), Ct);
+            Assert.True(resync.ExecuteTask.IsCompletedSuccessfully);
+        }
+        finally
+        {
+            _factory.CommandInterceptor = null;
+            await resync.StopAsync(Ct);
+        }
+
+        Assert.Equal(1, interceptor.FailureCount);
+        var bakeryA = Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == "bakery-a");
+        Assert.False(bakeryA.Enabled);
+        var bakeryB = Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == "bakery-b");
+        Assert.True(bakeryB.Enabled);
+
+        using var alive = await client.GetAsync("/alive", Ct);
+        Assert.Equal(HttpStatusCode.OK, alive.StatusCode);
+
+        // Exhausting all retry attempts must also complete cleanly without throwing out of ExecuteAsync.
+        _factory.WebsiteSites.Reset();
+        var alwaysFail = new FailFirstTenantListInterceptor(failuresToInject: 10);
+        _factory.CommandInterceptor = alwaysFail;
+        using var exhaustedResync = new SiteResyncService(
+            _factory.Services.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new WebsiteProvisionerOptions
+            {
+                ResyncOnStartup = true,
+                ClientSecret = "site-provisioner-test-secret",
+            }),
+            _factory.Services.GetRequiredService<IHostApplicationLifetime>(),
+            TimeProvider.System,
+            NullLogger<SiteResyncService>.Instance)
+        {
+            RetryDelays = [TimeSpan.FromMilliseconds(5), TimeSpan.FromMilliseconds(5)],
+        };
+
+        try
+        {
+            await exhaustedResync.StartAsync(Ct);
+            Assert.NotNull(exhaustedResync.ExecuteTask);
+            await exhaustedResync.ExecuteTask.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            Assert.True(exhaustedResync.ExecuteTask.IsCompletedSuccessfully);
+        }
+        finally
+        {
+            _factory.CommandInterceptor = null;
+            await exhaustedResync.StopAsync(Ct);
+        }
+
+        Assert.Equal(3, alwaysFail.FailureCount);
+        using var aliveAfterExhausted = await client.GetAsync("/alive", Ct);
+        Assert.Equal(HttpStatusCode.OK, aliveAfterExhausted.StatusCode);
+    }
+
+    [Fact]
+    public void HandlerRetryPolicyClassifiesBrokenCircuitAndTimeoutRejectedAsTransient()
+    {
+        using var warmup = _factory.CreateClient();
+        var handlers = _factory.Services.GetRequiredService<HandlerGraph>();
+
+        var chains = new[]
+        {
+            handlers.ChainFor<SubscriptionChanged>(),
+            handlers.ChainFor<TenantCreated>(),
+        };
+
+        foreach (var chain in chains)
+        {
+            Assert.NotNull(chain);
+
+            var brokenCircuit = new BrokenCircuitException("Circuit is open");
+            var brokenCircuitRetry = FindContinuation(chain, brokenCircuit, new Envelope { Attempts = 1 });
+            Assert.NotNull(brokenCircuitRetry);
+            Assert.Equal("RetryInlineContinuation", brokenCircuitRetry.GetType().Name);
+            var brokenCircuitExhausted = FindContinuation(chain, brokenCircuit, new Envelope { Attempts = 4 });
+            Assert.NotNull(brokenCircuitExhausted);
+            Assert.Equal("MoveToErrorQueue", brokenCircuitExhausted.GetType().Name);
+
+            var timeoutRejected = new TimeoutRejectedException("Request timed out");
+            var timeoutRetry = FindContinuation(chain, timeoutRejected, new Envelope { Attempts = 1 });
+            Assert.NotNull(timeoutRetry);
+            Assert.Equal("RetryInlineContinuation", timeoutRetry.GetType().Name);
+            var timeoutExhausted = FindContinuation(chain, timeoutRejected, new Envelope { Attempts = 4 });
+            Assert.NotNull(timeoutExhausted);
+            Assert.Equal("MoveToErrorQueue", timeoutExhausted.GetType().Name);
+
+            // Contrast with 4xx, which moves straight to the error queue without retrying.
+            var clientErrorContinuation = FindContinuation(
+                chain,
+                new WebsiteProvisioningException(HttpStatusCode.BadRequest, "Invalid request"),
+                new Envelope { Attempts = 1 });
+            Assert.NotNull(clientErrorContinuation);
+            Assert.Equal("MoveToErrorQueue", clientErrorContinuation.GetType().Name);
+        }
+    }
+
+    private static IContinuation? FindContinuation(HandlerChain chain, Exception exception, Envelope envelope)
+    {
+        foreach (var rule in chain.Failures)
+        {
+            if (rule.TryCreateContinuation(exception, envelope, out var continuation))
+            {
+                return continuation;
+            }
+        }
+
+        return null;
+    }
+
+    private async Task ReconcileInScopeAsync(Guid tenantId, CancellationToken cancellationToken)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var reconciler = scope.ServiceProvider.GetRequiredService<ISiteReconciler>();
+        await reconciler.ReconcileAsync(tenantId, cancellationToken);
+    }
+
+    private static void InterlockedMax(ref int location, int value)
+    {
+        int current;
+        while (value > (current = Volatile.Read(ref location)))
+        {
+            if (Interlocked.CompareExchange(ref location, value, current) == current)
+            {
+                return;
+            }
+        }
+    }
+
+    private sealed class FailFirstTenantListInterceptor(int failuresToInject) : DbCommandInterceptor
+    {
+        private int _attempts;
+        private int _failures;
+
+        public int FailureCount => Volatile.Read(ref _failures);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("FROM tenants", StringComparison.OrdinalIgnoreCase)
+                && !command.CommandText.Contains("WHERE", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Interlocked.Increment(ref _attempts) <= failuresToInject)
+                {
+                    Interlocked.Increment(ref _failures);
+                    throw new InvalidOperationException("Simulated tenant list query failure.");
+                }
+            }
+
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
     }
 
     private async Task<Tenant> CreateTenantAsync(string? planCode, bool withStore)
