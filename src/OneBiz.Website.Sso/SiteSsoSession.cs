@@ -39,6 +39,18 @@ internal static class SiteSsoSession
         return false;
     }
 
+    /// <summary>
+    /// Ticket expiry for a sign-in stamp. Authentication ticket properties serialize ExpiresUtc with
+    /// whole-second precision (truncating), so the deadline is rounded up to the next whole second:
+    /// the cookie never ends before stamp + lifetime. The precise deadline is enforced from the stamp.
+    /// </summary>
+    public static DateTimeOffset ComputeExpiry(DateTimeOffset utcStamp, TimeSpan lifetime)
+    {
+        var deadline = utcStamp.ToUniversalTime() + lifetime;
+        var remainder = deadline.Ticks % TimeSpan.TicksPerSecond;
+        return remainder == 0 ? deadline : deadline.AddTicks(TimeSpan.TicksPerSecond - remainder);
+    }
+
     public static void RemoveTimestamp(AuthenticationProperties properties) =>
         properties.Items.Remove(TimestampPropertyKey);
 }

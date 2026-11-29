@@ -52,7 +52,7 @@ internal sealed class SiteCookieAuthenticationPostConfigure(
                 && pendingStamp is DateTimeOffset freshSsoAt)
             {
                 SiteSsoSession.WriteTimestamp(context.Properties, freshSsoAt);
-                context.Properties.ExpiresUtc = freshSsoAt + currentLifetime;
+                context.Properties.ExpiresUtc = SiteSsoSession.ComputeExpiry(freshSsoAt, currentLifetime);
                 return;
             }
 
@@ -63,7 +63,7 @@ internal sealed class SiteCookieAuthenticationPostConfigure(
                 && now - existingSsoAt < currentLifetime)
             {
                 SiteSsoSession.WriteTimestamp(context.Properties, existingSsoAt);
-                context.Properties.ExpiresUtc = existingSsoAt + currentLifetime;
+                context.Properties.ExpiresUtc = SiteSsoSession.ComputeExpiry(existingSsoAt, currentLifetime);
                 return;
             }
 
@@ -96,7 +96,7 @@ internal sealed class SiteCookieAuthenticationPostConfigure(
             {
                 // Keep any security-stamp refresh anchored to the original Keycloak sign-in deadline.
                 context.Properties.IssuedUtc = now;
-                context.Properties.ExpiresUtc = ssoAt + currentLifetime;
+                context.Properties.ExpiresUtc = SiteSsoSession.ComputeExpiry(ssoAt, currentLifetime);
                 SiteSsoSession.WriteTimestamp(context.Properties, ssoAt);
             }
         };

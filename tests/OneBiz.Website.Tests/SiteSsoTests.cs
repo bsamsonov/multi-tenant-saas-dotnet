@@ -909,9 +909,10 @@ public sealed class ControllableClockSiteSsoFixture : SiteSsoFixture
 {
     public static readonly TimeSpan ConfiguredSessionLifetime = TimeSpan.FromMinutes(10);
 
-    // Whole-second UTC aligns with ASP.NET Core's RFC1123 ExpiresUtc ticket serialization.
+    // A sub-second start keeps the deadline off a whole second, so the tests cover the whole-second
+    // precision of ExpiresUtc in the serialized ticket (RFC1123).
     internal ControllableTimeProvider Clock { get; } =
-        new(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+        new(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds()).AddMilliseconds(250));
 
     protected override TimeSpan? SessionLifetime => ConfiguredSessionLifetime;
 
@@ -1081,7 +1082,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
             Assert.True(SiteSsoSession.TryReadTimestamp(reissuedTicket.Properties, out var carriedStamp));
             Assert.Equal(originalSignInTime, carriedStamp);
             Assert.Equal(
-                originalSignInTime + ControllableClockSiteSsoFixture.ConfiguredSessionLifetime,
+                SiteSsoSession.ComputeExpiry(originalSignInTime, ControllableClockSiteSsoFixture.ConfiguredSessionLifetime),
                 reissuedTicket.Properties.ExpiresUtc);
 
             reissuedCookieHeader = string.Join("; ", reissuedHeaders.Select(ExtractCookiePair));
@@ -1108,6 +1109,124 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
             Assert.NotNull(afterDeadlineResponse.Headers.Location);
             Assert.Contains($"/{slug}/Login", afterDeadlineResponse.Headers.Location.ToString(), StringComparison.OrdinalIgnoreCase);
         }
+    }
+
+    [Fact]
+    public async Task CookieExpiryIsNotBeforeSignInPlusLifetimeAndSessionLastsUntilThePreciseDeadline()
+    {
+        const string slug = "precise-deadline-bakery";
+        await fixture.ProvisionSiteAsync(slug, "Precise Deadline Bakery", Ct);
+
+        var alice = new StubOidcUser(
+            Subject: "99999999-9999-4999-8999-999999999991",
+            PreferredUsername: "alice-precise",
+            Email: "alice-precise@onebiz.test",
+            EmailVerified: true,
+            Organizations: [slug],
+            RealmRoles: ["tenant-admin"]);
+
+        var signInTime = fixture.Clock.GetUtcNow();
+        Assert.NotEqual(0, signInTime.Ticks % TimeSpan.TicksPerSecond);
+        var deadline = signInTime + ControllableClockSiteSsoFixture.ConfiguredSessionLifetime;
+
+        using var client = fixture.CreateSitesClient(handleCookies: true);
+        var setCookies = await SiteSsoTests.CompleteOidcAdminSignInAsync(client, fixture.Idp, slug, alice);
+
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+        var shellScope = await shellHost.GetScopeAsync("precise_deadline_bakery");
+        await shellScope.UsingAsync(scope =>
+        {
+            var cookieOptions = scope.ServiceProvider
+                .GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(IdentityConstants.ApplicationScheme);
+            // The last Set-Cookie for the application cookie is the issued ticket (an earlier one may clear a stale cookie).
+            var primary = setCookies.Last(header =>
+                string.Equals(SiteSsoTests.ExtractCookieName(header), cookieOptions.Cookie.Name, StringComparison.Ordinal));
+            var ticket = cookieOptions.TicketDataFormat.Unprotect(ExtractCookieValue(primary));
+            Assert.NotNull(ticket);
+            Assert.True(SiteSsoSession.TryReadTimestamp(ticket.Properties, out var stamp));
+            Assert.Equal(signInTime, stamp);
+            var expiresUtc = Assert.NotNull(ticket.Properties.ExpiresUtc);
+            Assert.True(expiresUtc >= deadline, $"Cookie expiry {expiresUtc:O} is before the deadline {deadline:O}.");
+            Assert.True(expiresUtc - deadline < TimeSpan.FromSeconds(1));
+            return Task.CompletedTask;
+        });
+
+        // 100 ms before the precise deadline the session must still be valid (a truncated expiry would end it earlier).
+        fixture.Clock.Advance(ControllableClockSiteSsoFixture.ConfiguredSessionLifetime - TimeSpan.FromMilliseconds(100));
+        using var beforeDeadline = await client.GetAsync($"/{slug}/admin", Ct);
+        Assert.Equal(HttpStatusCode.OK, beforeDeadline.StatusCode);
+
+        // At the precise deadline the stamp check ends it even though the rounded cookie expiry is still ahead.
+        fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
+        Assert.Equal(deadline, fixture.Clock.GetUtcNow());
+        using var atDeadline = await client.GetAsync($"/{slug}/admin", Ct);
+        Assert.Equal(HttpStatusCode.Found, atDeadline.StatusCode);
+        Assert.Contains($"/{slug}/Login", atDeadline.Headers.Location!.ToString(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SessionDeadlineIsAnchoredAtKeycloakSignInNotAtCookieIssuance()
+    {
+        const string slug = "delayed-callback-bakery";
+        await fixture.ProvisionSiteAsync(slug, "Delayed Callback Bakery", Ct);
+
+        var alice = new StubOidcUser(
+            Subject: "99999999-9999-4999-8999-999999999992",
+            PreferredUsername: "alice-delayed",
+            Email: "alice-delayed@onebiz.test",
+            EmailVerified: true,
+            Organizations: [slug],
+            RealmRoles: ["tenant-admin"]);
+
+        using var client = fixture.CreateSitesClient(handleCookies: true);
+        var (authUri, _) = await SiteSsoTests.StartAdminChallengeAsync(client, slug);
+        var (code, state) = fixture.Idp.IssueAuthorizationCode(authUri, alice);
+
+        var keycloakSignInTime = fixture.Clock.GetUtcNow();
+        using var oidcCallback = await SiteSsoTests.PostOidcCallbackAsync(client, slug, code, state);
+        Assert.Equal(HttpStatusCode.Found, oidcCallback.StatusCode);
+        Assert.NotNull(oidcCallback.Headers.Location);
+
+        // The browser reaches the application sign-in step 3 minutes after the OIDC callback.
+        fixture.Clock.Advance(TimeSpan.FromMinutes(3));
+        var cookieIssuanceTime = fixture.Clock.GetUtcNow();
+
+        using var signInResponse = await client.GetAsync(oidcCallback.Headers.Location, Ct);
+        Assert.Equal(HttpStatusCode.Found, signInResponse.StatusCode);
+        var setCookies = signInResponse.Headers.TryGetValues("Set-Cookie", out var raw) ? raw.ToArray() : [];
+
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+        var shellScope = await shellHost.GetScopeAsync("delayed_callback_bakery");
+        await shellScope.UsingAsync(scope =>
+        {
+            var cookieOptions = scope.ServiceProvider
+                .GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(IdentityConstants.ApplicationScheme);
+            // The last Set-Cookie for the application cookie is the issued ticket (an earlier one may clear a stale cookie).
+            var primary = setCookies.Last(header =>
+                string.Equals(SiteSsoTests.ExtractCookieName(header), cookieOptions.Cookie.Name, StringComparison.Ordinal));
+            var ticket = cookieOptions.TicketDataFormat.Unprotect(ExtractCookieValue(primary));
+            Assert.NotNull(ticket);
+            Assert.True(SiteSsoSession.TryReadTimestamp(ticket.Properties, out var stamp));
+            Assert.Equal(keycloakSignInTime, stamp);
+            Assert.NotEqual(cookieIssuanceTime, stamp);
+            Assert.Equal(
+                SiteSsoSession.ComputeExpiry(keycloakSignInTime, ControllableClockSiteSsoFixture.ConfiguredSessionLifetime),
+                ticket.Properties.ExpiresUtc);
+            return Task.CompletedTask;
+        });
+
+        // Valid 1 minute before the Keycloak-anchored deadline, rejected at it (cookie issuance + 10m would still be valid).
+        fixture.Clock.Advance(TimeSpan.FromMinutes(6));
+        using var beforeDeadline = await client.GetAsync($"/{slug}/admin", Ct);
+        Assert.Equal(HttpStatusCode.OK, beforeDeadline.StatusCode);
+
+        fixture.Clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(keycloakSignInTime + ControllableClockSiteSsoFixture.ConfiguredSessionLifetime, fixture.Clock.GetUtcNow());
+        using var atDeadline = await client.GetAsync($"/{slug}/admin", Ct);
+        Assert.Equal(HttpStatusCode.Found, atDeadline.StatusCode);
+        Assert.Contains($"/{slug}/Login", atDeadline.Headers.Location!.ToString(), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
