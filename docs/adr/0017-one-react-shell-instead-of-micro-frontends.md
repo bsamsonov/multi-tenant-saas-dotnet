@@ -8,8 +8,8 @@
 Phase 6 gives OneBiz a user interface. It has to cover two kinds of modules:
 
 - **Core modules** served by our own APIs: Dashboard, Customers (the CRM 360 profile), Reports and Billing, all reading
-  `/api/platform/**` through the gateway's BFF with the plan checks of
-  [ADR-004](0004-entitlements-and-rate-limits-at-the-gateway.md).
+  `/api/platform/**` through the gateway's BFF; Customers and Reports are behind the plan checks of
+  [ADR-004](0004-entitlements-and-rate-limits-at-the-gateway.md), Dashboard and Billing are open on every plan.
 - **Two OSS apps that ship their own admin frontends:** the Medusa admin, a React SPA served by the Medusa container
   behind `/apps/commerce/app/**` on the app origin ([ADR-009](0009-single-sign-on-into-the-commerce-admin.md)), and the
   Orchard Core admin, server-rendered on the tenant site origin `https://{slug}.dev.localhost:7010/admin`
@@ -73,8 +73,8 @@ launch link and checked by the gateway.
   `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self';
   object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`, plus
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and `X-Frame-Options: DENY`.
-- The shell therefore has no inline scripts or styles; `web/shell/vite.config.ts` keeps the build from inlining them
-  into `index.html`. Proxied responses and BFF endpoints do not get these headers.
+- The shell therefore has no inline scripts or styles; Vite's default build emits them as files under
+  `/assets/`, and `web/shell/vite.config.ts` documents the requirement. Proxied responses and BFF endpoints do not get these headers.
 
 **Session through the BFF, no tokens in the browser**
 
@@ -99,6 +99,10 @@ launch link and checked by the gateway.
   puts the stored one back on `RetrieveAsync`; a ticket without a session id is not loaded (the user logs in again).
 - `POST /bff/tenant` checks membership (`403` otherwise) and writes only the selection; the ticket and its tokens are
   not rewritten.
+- A token refresh (`TokenRefresher`) clears the selection when the refreshed access token no longer shows membership
+  in the selected tenant, and only while the store still holds that tenant (`ClearIfAsync`). This compare-and-remove
+  is not atomic; a switch made in another tab at the same moment can be lost, and the next `/api` call with the old
+  header gets `409` with `currentTenant: null`.
 - Reason: the ticket is rewritten on every renewal and token refresh with the snapshot the renewing request loaded.
   With the selection inside it, a late renewal of an older snapshot could restore the previous tenant after a switch
   (lost update).
@@ -114,8 +118,10 @@ launch link and checked by the gateway.
   before any plan lookup, rate-limit permit, entitlement call or proxying. No header means the previous behaviour
   (curl, scripts, signup). The website proxy also drops the header.
 - The shell reconciles through one serialized `/bff/user` chain in `session.ts`: any number of 409s start or join one
-  chain, it asks again only when a 409 named a tenant other than its answer, and at the end it shows "The tenant was
-  switched in another tab. You are now working in {slug}." unless the final tenant is this tab's own switch target.
+  chain. It asks again when a 409 named a tenant other than its answer, or when a reload or a switch joined while a
+  request was in flight. At the end it shows "The tenant was switched in another tab. You are now working in {slug}."
+  only if a 409 or a local switch took part, the final tenant differs from the one shown when the chain started, and
+  it is not this tab's own switch target.
 - `TenantSwitcher` in the top bar posts `POST /bff/tenant` and reloads the session; switching and plan changes exclude
   each other while pending (`web/shell/src/tenant/TenantProvider.tsx`).
 
@@ -124,7 +130,8 @@ launch link and checked by the gateway.
 - The order e-mail of [ADR-011](0011-owner-notifications.md) links to
   `{Notifications:AppBaseUrl}/open/{slug}/orders/{id}`, a shell route rendered by `OpenOrderPage`
   (`web/shell/src/pages/OpenOrderPage.tsx`).
-- In `web/shell/src/routes.ts` both segments are validated after decoding (slug as on the platform, order id
+- In `web/shell/src/routes.ts` both segments are validated after decoding (slug by the platform's character pattern: 3–40 lower-case letters, digits and inner hyphens; double hyphens and
+  reserved slugs are left to the gateway, which answers `400`; order id
   `[A-Za-z0-9_-]{1,64}`), and the target `/apps/commerce/app/orders/{id}?onebiz-tenant={slug}` is built only from them;
   the link has no open `next` or return parameter.
 - Current tenant equals the order's: the page opens the target at once with `location.replace`. Another tenant of the
@@ -166,7 +173,8 @@ launch link and checked by the gateway.
 - **Access rules in one place (positive).** The gateway decides entitlements, roles and the tenant; the shell only
   mirrors them (badges, hidden links) and recovers from `403`, `409` and `401` answers.
 - **OSS admins upgraded independently (positive).** Medusa and Orchard Core admins are used as shipped, without forks
-  or federation adapters; the gateway adds only a launch check, an injected binding script and framing headers.
+  or federation adapters; the gateway adds a launch check, an injected binding script and framing headers next to the forward-auth and
+  the blocked admin writes of [ADR-009](0009-single-sign-on-into-the-commerce-admin.md).
 - **One deployable for all core modules (negative).** A change to any core module page rebuilds and redeploys the
   whole shell.
 - **No shared navigation inside the OSS admins (negative).** The admins open in their own tabs without the shell's top
