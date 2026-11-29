@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
@@ -24,6 +25,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
+using OneBiz.Contracts;
 using OneBiz.Website.Sso;
 using OrchardCore.Entities;
 using OrchardCore.Environment.Shell;
@@ -43,6 +45,7 @@ public class SiteSsoFixture : IAsyncLifetime
     public const string ProvisioningAudience = "onebiz-website";
     public const string ProvisioningClientId = "onebiz-site-provisioner";
     public const string SitesOrigin = "https://localhost:7010";
+    public const string SitesDomain = "dev.localhost";
     public const string SsoClientId = "onebiz-sites";
     public const string SsoClientSecret = "test-sites-client-secret";
 
@@ -91,6 +94,9 @@ public class SiteSsoFixture : IAsyncLifetime
             }
             builder.ConfigureServices(services =>
             {
+                // The gateway reaches the website over loopback; TestServer has no peer address, so give every request one
+                // (X-Forwarded-* headers are only honored from a known proxy).
+                services.AddSingleton<IStartupFilter, LoopbackPeerStartupFilter>();
                 services.PostConfigure<ShellOptions>(options => options.ShellsApplicationDataPath = _appDataPath);
                 services.Configure<JwtBearerOptions>("OneBizProvisioning", options =>
                 {
@@ -167,10 +173,20 @@ public class SiteSsoFixture : IAsyncLifetime
         return client;
     }
 
+    /// <summary>A client on the bare host (the Default tenant's <c>/host</c> prefix).</summary>
     public HttpClient CreateSitesClient(bool handleCookies = true) =>
         Factory.CreateClient(new WebApplicationFactoryClientOptions
         {
             BaseAddress = new Uri(SitesOrigin),
+            AllowAutoRedirect = false,
+            HandleCookies = handleCookies,
+        });
+
+    /// <summary>A client on one site's own origin, the way the gateway forwards a site request (its host, path unchanged).</summary>
+    public HttpClient CreateSiteClient(string slug, bool handleCookies = true) =>
+        Factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri($"https://{slug}.{SitesDomain}:7010"),
             AllowAutoRedirect = false,
             HandleCookies = handleCookies,
         });
@@ -226,6 +242,20 @@ public class SiteSsoFixture : IAsyncLifetime
     }
 }
 
+internal sealed class LoopbackPeerStartupFilter : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) =>
+        app =>
+        {
+            app.Use((context, nextMiddleware) =>
+            {
+                context.Connection.RemoteIpAddress ??= System.Net.IPAddress.Loopback;
+                return nextMiddleware(context);
+            });
+            next(app);
+        };
+}
+
 public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSsoFixture>
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -238,13 +268,13 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         await fixture.ProvisionSiteAsync(slug, "SSO Bakery", Ct);
 
         // 1. Anonymous GET /{slug}/admin -> Login -> OIDC authorize redirect with PKCE, organization:*, renamed cookies.
-        using var aliceClient = fixture.CreateSitesClient(handleCookies: true);
-        var (aliceAuthUri, setCookies) = await StartAdminChallengeAsync(aliceClient, slug);
+        using var aliceClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (aliceAuthUri, setCookies) = await StartAdminChallengeAsync(aliceClient);
 
         Assert.Equal($"{StubOidcIdp.DefaultAuthority}/protocol/openid-connect/auth", aliceAuthUri.GetLeftPart(UriPartial.Path));
         var query = QueryHelpers.ParseQuery(aliceAuthUri.Query);
         Assert.Equal(SiteSsoFixture.SsoClientId, query["client_id"].ToString());
-        Assert.Equal($"{SiteSsoFixture.SitesOrigin}/{slug}/signin-oidc", query["redirect_uri"].ToString());
+        Assert.Equal($"https://{slug}.{SiteSsoFixture.SitesDomain}:7010/signin-oidc", query["redirect_uri"].ToString());
         Assert.Equal("S256", query["code_challenge_method"].ToString());
         Assert.False(string.IsNullOrWhiteSpace(query["code_challenge"].ToString()));
         Assert.Equal("code", query["response_type"].ToString());
@@ -267,6 +297,10 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Assert.Contains("secure", header, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("httponly", header, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("samesite=none", header, StringComparison.OrdinalIgnoreCase);
+            // Host-only cookies of the site's own origin: no Domain attribute, and the path is the callback path at the
+            // site root (the OpenID Connect handler scopes them to it), with no tenant prefix.
+            Assert.Equal("/signin-oidc", CookiePath(header));
+            Assert.DoesNotContain("domain=", header, StringComparison.OrdinalIgnoreCase);
         }
 
         // 2. Full login for allowed user: member of sso-bakery + tenant-admin + verified email.
@@ -279,7 +313,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             RealmRoles: ["tenant-admin"]);
 
         var (aliceCode, aliceState) = fixture.Idp.IssueAuthorizationCode(aliceAuthUri, alice);
-        using var signinResponse = await PostOidcCallbackAsync(aliceClient, slug, aliceCode, aliceState);
+        using var signinResponse = await PostOidcCallbackAsync(aliceClient, aliceCode, aliceState);
         Assert.Equal(HttpStatusCode.Found, signinResponse.StatusCode);
         Assert.NotNull(signinResponse.Headers.Location);
 
@@ -287,10 +321,22 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         using var callbackResponse = await aliceClient.GetAsync(signinResponse.Headers.Location, Ct);
         Assert.Equal(HttpStatusCode.Found, callbackResponse.StatusCode);
         Assert.NotNull(callbackResponse.Headers.Location);
-        Assert.Contains($"/{slug}/admin", callbackResponse.Headers.Location.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("/admin", callbackResponse.Headers.Location.ToString());
 
         using var adminResponse = await aliceClient.GetAsync(callbackResponse.Headers.Location, Ct);
         Assert.Equal(HttpStatusCode.OK, adminResponse.StatusCode);
+
+        // The admin session cookie belongs to the site's own origin: host-only, path "/".
+        var sessionCookies = new[] { signinResponse, callbackResponse }
+            .SelectMany(r => r.Headers.TryGetValues("Set-Cookie", out var values) ? values : [])
+            .Where(h => ExtractCookieName(h).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        Assert.NotEmpty(sessionCookies);
+        Assert.All(sessionCookies, header =>
+        {
+            Assert.Equal("/", CookiePath(header));
+            Assert.DoesNotContain("domain=", header, StringComparison.OrdinalIgnoreCase);
+        });
 
         // Verify JIT Orchard user created with Administrator role, email, and external login link.
         var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
@@ -307,10 +353,10 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         });
 
         // Repeat login with a fresh browser session reuses the linked Orchard user and still lands on /admin 200.
-        using var aliceSecondClient = fixture.CreateSitesClient(handleCookies: true);
-        var (aliceSecondAuthUri, _) = await StartAdminChallengeAsync(aliceSecondClient, slug);
+        using var aliceSecondClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (aliceSecondAuthUri, _) = await StartAdminChallengeAsync(aliceSecondClient);
         var (aliceSecondCode, aliceSecondState) = fixture.Idp.IssueAuthorizationCode(aliceSecondAuthUri, alice);
-        using var secondSignin = await PostOidcCallbackAsync(aliceSecondClient, slug, aliceSecondCode, aliceSecondState);
+        using var secondSignin = await PostOidcCallbackAsync(aliceSecondClient, aliceSecondCode, aliceSecondState);
         Assert.Equal(HttpStatusCode.Found, secondSignin.StatusCode);
         using var secondCallback = await aliceSecondClient.GetAsync(secondSignin.Headers.Location!, Ct);
         Assert.Equal(HttpStatusCode.Found, secondCallback.StatusCode);
@@ -326,10 +372,10 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Organizations: [slug],
             RealmRoles: []);
 
-        using var bobClient = fixture.CreateSitesClient(handleCookies: true);
-        var (bobAuthUri, _) = await StartAdminChallengeAsync(bobClient, slug);
+        using var bobClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (bobAuthUri, _) = await StartAdminChallengeAsync(bobClient);
         var (bobCode, bobState) = fixture.Idp.IssueAuthorizationCode(bobAuthUri, bob);
-        using var bobSignin = await PostOidcCallbackAsync(bobClient, slug, bobCode, bobState);
+        using var bobSignin = await PostOidcCallbackAsync(bobClient, bobCode, bobState);
         Assert.Equal(HttpStatusCode.Forbidden, bobSignin.StatusCode);
         var bobHtml = await bobSignin.Content.ReadAsStringAsync(Ct);
         Assert.Contains("You do not have access to the admin of this site.", bobHtml, StringComparison.Ordinal);
@@ -343,10 +389,10 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Organizations: ["other-bakery"],
             RealmRoles: ["tenant-admin"]);
 
-        using var carolClient = fixture.CreateSitesClient(handleCookies: true);
-        var (carolAuthUri, _) = await StartAdminChallengeAsync(carolClient, slug);
+        using var carolClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (carolAuthUri, _) = await StartAdminChallengeAsync(carolClient);
         var (carolCode, carolState) = fixture.Idp.IssueAuthorizationCode(carolAuthUri, otherOrgAdmin);
-        using var carolSignin = await PostOidcCallbackAsync(carolClient, slug, carolCode, carolState);
+        using var carolSignin = await PostOidcCallbackAsync(carolClient, carolCode, carolState);
         Assert.Equal(HttpStatusCode.Forbidden, carolSignin.StatusCode);
 
         var verifyScope = await shellHost.GetScopeAsync(shellName);
@@ -371,8 +417,8 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         await fixture.ProvisionSiteAsync(slug, "Local Disabled Bakery", Ct);
 
         // Bypass the single-provider redirect with externalLoginError=1 to inspect the rendered login page.
-        using var client = fixture.CreateSitesClient(handleCookies: true);
-        using var loginPage = await client.GetAsync($"/{slug}/Login?externalLoginError=1", Ct);
+        using var client = fixture.CreateSiteClient(slug, handleCookies: true);
+        using var loginPage = await client.GetAsync("/Login?externalLoginError=1", Ct);
         Assert.Equal(HttpStatusCode.OK, loginPage.StatusCode);
         var loginHtml = await loginPage.Content.ReadAsStringAsync(Ct);
         Assert.DoesNotContain("type=\"password\"", loginHtml, StringComparison.OrdinalIgnoreCase);
@@ -397,8 +443,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
                 RequestServices = tenantScope.ServiceProvider,
             };
             httpContext.Request.Scheme = "https";
-            httpContext.Request.Host = new HostString("localhost", 7010);
-            httpContext.Request.PathBase = $"/{slug}";
+            httpContext.Request.Host = new HostString($"{slug}.{SiteSsoFixture.SitesDomain}", 7010);
             var tokens = antiforgery.GetAndStoreTokens(httpContext);
             antiforgeryToken = tokens.RequestToken;
             antiforgeryCookieHeader = httpContext.Response.Headers.SetCookie.FirstOrDefault();
@@ -407,8 +452,8 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         Assert.False(string.IsNullOrWhiteSpace(antiforgeryToken));
         Assert.False(string.IsNullOrWhiteSpace(antiforgeryCookieHeader));
 
-        using var postClient = fixture.CreateSitesClient(handleCookies: true);
-        using var postRequest = new HttpRequestMessage(HttpMethod.Post, $"/{slug}/Login")
+        using var postClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        using var postRequest = new HttpRequestMessage(HttpMethod.Post, "/Login")
         {
             Content = new FormUrlEncodedContent(new Dictionary<string, string>
             {
@@ -425,8 +470,99 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             : [];
         Assert.DoesNotContain(postSetCookies, c => ExtractCookieName(c).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase));
 
-        using var adminAttempt = await postClient.GetAsync($"/{slug}/admin", Ct);
+        using var adminAttempt = await postClient.GetAsync("/admin", Ct);
         Assert.Equal(HttpStatusCode.Found, adminAttempt.StatusCode);
+    }
+
+    [Fact]
+    public async Task RedirectUriIsBuiltFromTheForwardedSiteHostAndCallbackPathsSitAtTheSiteRoot()
+    {
+        const string slug = "sso-forwarded";
+        await fixture.ProvisionSiteAsync(slug, "SSO Forwarded", Ct);
+
+        // The way the gateway calls the website: its own address as Host, the public site host in X-Forwarded-Host.
+        using var client = fixture.Factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("http://website.internal"),
+            AllowAutoRedirect = false,
+            HandleCookies = true,
+        });
+        client.DefaultRequestHeaders.Add("X-Forwarded-Host", $"{slug}.dev.localhost:7010");
+        client.DefaultRequestHeaders.Add("X-Forwarded-Proto", "https");
+
+        var (authorizeUri, setCookies) = await StartAdminChallengeAsync(client);
+
+        var query = QueryHelpers.ParseQuery(authorizeUri.Query);
+        Assert.Equal($"https://{slug}.dev.localhost:7010/signin-oidc", query["redirect_uri"].ToString());
+        Assert.All(
+            setCookies.Where(h => ExtractCookieName(h).StartsWith("onebiz-site-", StringComparison.Ordinal)),
+            header => Assert.Equal("/signin-oidc", CookiePath(header)));
+
+        // The callback and sign-out callback paths are routed at the root of the site's host; a prefixed path is no site.
+        using var prefixed = await client.PostAsync(
+            $"/{slug}/signin-oidc", new FormUrlEncodedContent(new Dictionary<string, string> { ["code"] = "x", ["state"] = "y" }), Ct);
+        Assert.Equal(HttpStatusCode.NotFound, prefixed.StatusCode);
+    }
+
+    [Fact]
+    public async Task ShellStillOnAUrlPrefixResolvesItsSlugFromThePrefixForTheAccessRuleUntilItIsMoved()
+    {
+        const string slug = "sso-prefix-fallback";
+        const string shellName = "sso_prefix_fallback";
+        await fixture.ProvisionSiteAsync(slug, "SSO Prefix Fallback", Ct);
+
+        // A shell created before sites had their own host: slug as URL prefix, nothing stored.
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+        Assert.True(shellHost.TryGetSettings(shellName, out var settings));
+        Assert.Equal(slug, settings[SiteHosts.SlugSettingKey]);
+        settings.RequestUrlHost = string.Empty;
+        settings.RequestUrlPrefix = slug;
+        settings[SiteHosts.SlugSettingKey] = null;
+        await shellHost.UpdateShellSettingsAsync(settings);
+
+        using var client = fixture.CreateSitesClient(handleCookies: true);
+        var (authorizeUri, _) = await StartAdminChallengeAsync(client, pathBase: $"/{slug}");
+        Assert.Equal(
+            $"{SiteSsoFixture.SitesOrigin}/{slug}/signin-oidc",
+            QueryHelpers.ParseQuery(authorizeUri.Query)["redirect_uri"].ToString());
+
+        var member = new StubOidcUser(
+            Subject: "77777777-7777-4777-8777-777777777777",
+            PreferredUsername: "pam",
+            Email: "pam@onebiz.test",
+            EmailVerified: true,
+            Organizations: [slug],
+            RealmRoles: ["tenant-admin"]);
+        var (code, state) = fixture.Idp.IssueAuthorizationCode(authorizeUri, member);
+        using var signin = await PostOidcCallbackAsync(client, code, state, pathBase: $"/{slug}");
+        Assert.Equal(HttpStatusCode.Found, signin.StatusCode);
+        using var callback = await client.GetAsync(signin.Headers.Location!, Ct);
+        Assert.Equal(HttpStatusCode.Found, callback.StatusCode);
+        Assert.Equal($"/{slug}/admin", callback.Headers.Location!.ToString());
+
+        // The next PUT moves the shell to its host; from then on the stored slug applies and the prefix is gone.
+        await fixture.ProvisionSiteAsync(slug, "SSO Prefix Fallback", Ct);
+        Assert.True(shellHost.TryGetSettings(shellName, out var moved));
+        Assert.Equal(slug, moved[SiteHosts.SlugSettingKey]);
+        using var movedClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (movedUri, _) = await StartAdminChallengeAsync(movedClient);
+        Assert.Equal(
+            $"https://{slug}.{SiteSsoFixture.SitesDomain}:7010/signin-oidc",
+            QueryHelpers.ParseQuery(movedUri.Query)["redirect_uri"].ToString());
+        var (movedCode, movedState) = fixture.Idp.IssueAuthorizationCode(movedUri, member);
+        using var movedSignin = await PostOidcCallbackAsync(movedClient, movedCode, movedState);
+        using var movedCallback = await movedClient.GetAsync(movedSignin.Headers.Location!, Ct);
+        Assert.Equal("/admin", movedCallback.Headers.Location!.ToString());
+        using var movedAdmin = await movedClient.GetAsync(movedCallback.Headers.Location, Ct);
+        Assert.Equal(HttpStatusCode.OK, movedAdmin.StatusCode);
+
+        // The access rule keeps using the slug: a member of another organization is still denied on the moved site.
+        using var outsiderClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (outsiderUri, _) = await StartAdminChallengeAsync(outsiderClient);
+        var outsider = member with { Subject = "88888888-8888-4888-8888-888888888888", PreferredUsername = "otto", Email = "otto@onebiz.test", Organizations = ["bakery-other"] };
+        var (outsiderCode, outsiderState) = fixture.Idp.IssueAuthorizationCode(outsiderUri, outsider);
+        using var denied = await PostOidcCallbackAsync(outsiderClient, outsiderCode, outsiderState);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
     }
 
     [Fact]
@@ -530,8 +666,8 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         });
 
         // Verify the migrated site immediately redirects /admin to the IdP.
-        using var verifyClient = fixture.CreateSitesClient(handleCookies: true);
-        var (migratedAuthUri, _) = await StartAdminChallengeAsync(verifyClient, slug);
+        using var verifyClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (migratedAuthUri, _) = await StartAdminChallengeAsync(verifyClient);
         Assert.Equal($"{StubOidcIdp.DefaultAuthority}/protocol/openid-connect/auth", migratedAuthUri.GetLeftPart(UriPartial.Path));
 
         Assert.True(shellHost.TryGetSettings(shellName, out var shellSettings));
@@ -602,8 +738,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
                 RequestServices = tenantScope.ServiceProvider,
             };
             httpContext.Request.Scheme = "https";
-            httpContext.Request.Host = new HostString("localhost", 7010);
-            httpContext.Request.PathBase = $"/{slug}";
+            httpContext.Request.Host = new HostString($"{slug}.{SiteSsoFixture.SitesDomain}", 7010);
             var tokens = antiforgery.GetAndStoreTokens(httpContext);
             antiforgeryToken = tokens.RequestToken;
             antiforgeryCookieHeader = httpContext.Response.Headers.SetCookie.FirstOrDefault();
@@ -613,15 +748,15 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         Assert.False(string.IsNullOrWhiteSpace(antiforgeryCookieHeader));
 
         // Confirm DisableLocalLogin = false took effect in Orchard's rendered login form.
-        using var inspectClient = fixture.CreateSitesClient(handleCookies: true);
-        using var loginPage = await inspectClient.GetAsync($"/{slug}/Login?externalLoginError=1", Ct);
+        using var inspectClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        using var loginPage = await inspectClient.GetAsync("/Login?externalLoginError=1", Ct);
         Assert.Equal(HttpStatusCode.OK, loginPage.StatusCode);
         var loginHtml = await loginPage.Content.ReadAsStringAsync(Ct);
         Assert.Contains("type=\"password\"", loginHtml, StringComparison.OrdinalIgnoreCase);
 
         // Posting valid local credentials must still fail to sign in and issue no auth cookie.
-        using var postClient = fixture.CreateSitesClient(handleCookies: true);
-        using var postRequest = new HttpRequestMessage(HttpMethod.Post, $"/{slug}/Login")
+        using var postClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        using var postRequest = new HttpRequestMessage(HttpMethod.Post, "/Login")
         {
             Content = new FormUrlEncodedContent(new Dictionary<string, string>
             {
@@ -638,7 +773,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             : [];
         Assert.DoesNotContain(postSetCookies, c => ExtractCookieName(c).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase));
 
-        using var adminAttempt = await postClient.GetAsync($"/{slug}/admin", Ct);
+        using var adminAttempt = await postClient.GetAsync("/admin", Ct);
         Assert.Equal(HttpStatusCode.Found, adminAttempt.StatusCode);
 
         // External OIDC sign-in (first login and repeat login) must still work on the same site.
@@ -650,11 +785,11 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Organizations: [slug],
             RealmRoles: ["tenant-admin"]);
 
-        using var firstSsoClient = fixture.CreateSitesClient(handleCookies: true);
+        using var firstSsoClient = fixture.CreateSiteClient(slug, handleCookies: true);
         var firstCallbackCookies = await CompleteOidcAdminSignInAsync(firstSsoClient, fixture.Idp, slug, alice);
         Assert.Contains(firstCallbackCookies, c => ExtractCookieName(c).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase));
 
-        using var repeatSsoClient = fixture.CreateSitesClient(handleCookies: true);
+        using var repeatSsoClient = fixture.CreateSiteClient(slug, handleCookies: true);
         var repeatCallbackCookies = await CompleteOidcAdminSignInAsync(repeatSsoClient, fixture.Idp, slug, alice);
         Assert.Contains(repeatCallbackCookies, c => ExtractCookieName(c).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase));
     }
@@ -701,7 +836,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Organizations: [slug],
             RealmRoles: ["tenant-admin"]);
 
-        using var client = fixture.CreateSitesClient(handleCookies: true);
+        using var client = fixture.CreateSiteClient(slug, handleCookies: true);
         var callbackSetCookies = await CompleteOidcAdminSignInAsync(client, fixture.Idp, slug, alice);
         var authCookieHeaders = callbackSetCookies
             .Where(header => ExtractCookieName(header).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase))
@@ -730,21 +865,21 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             RealmRoles: ["tenant-admin"]);
 
         // 1. Missing correlation cookie on callback -> 400 with retry link (not 403).
-        using var challengeClient = fixture.CreateSitesClient(handleCookies: true);
-        var (missingCookieAuthUri, _) = await StartAdminChallengeAsync(challengeClient, slug);
+        using var challengeClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (missingCookieAuthUri, _) = await StartAdminChallengeAsync(challengeClient);
         var (missingCookieCode, missingCookieState) = fixture.Idp.IssueAuthorizationCode(missingCookieAuthUri, alice);
 
-        using var noCookieClient = fixture.CreateSitesClient(handleCookies: false);
-        using var missingCookieResponse = await PostOidcCallbackAsync(noCookieClient, slug, missingCookieCode, missingCookieState);
+        using var noCookieClient = fixture.CreateSiteClient(slug, handleCookies: false);
+        using var missingCookieResponse = await PostOidcCallbackAsync(noCookieClient, missingCookieCode, missingCookieState);
         Assert.Equal(HttpStatusCode.BadRequest, missingCookieResponse.StatusCode);
         var missingCookieHtml = await missingCookieResponse.Content.ReadAsStringAsync(Ct);
         Assert.Contains("Sign-in failed. Please try again.", missingCookieHtml, StringComparison.Ordinal);
-        Assert.Contains($"href=\"/{slug}/admin\"", missingCookieHtml, StringComparison.Ordinal);
+        Assert.Contains($"href=\"/admin\"", missingCookieHtml, StringComparison.Ordinal);
         Assert.DoesNotContain("You do not have access to the admin of this site.", missingCookieHtml, StringComparison.Ordinal);
 
         // 2. Tampered correlation cookie on callback -> 400 with retry link.
-        using var manualClient = fixture.CreateSitesClient(handleCookies: false);
-        var (tamperedAuthUri, challengeSetCookies) = await StartAdminChallengeAsync(manualClient, slug);
+        using var manualClient = fixture.CreateSiteClient(slug, handleCookies: false);
+        var (tamperedAuthUri, challengeSetCookies) = await StartAdminChallengeAsync(manualClient);
         var (tamperedCode, tamperedState) = fixture.Idp.IssueAuthorizationCode(tamperedAuthUri, alice);
 
         var tamperedCookiePairs = challengeSetCookies.Select(header =>
@@ -756,7 +891,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
                 : pair;
         });
 
-        using var tamperedRequest = new HttpRequestMessage(HttpMethod.Post, $"/{slug}/signin-oidc")
+        using var tamperedRequest = new HttpRequestMessage(HttpMethod.Post, "/signin-oidc")
         {
             Content = new FormUrlEncodedContent(new Dictionary<string, string>
             {
@@ -770,14 +905,14 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         Assert.Equal(HttpStatusCode.BadRequest, tamperedResponse.StatusCode);
         var tamperedHtml = await tamperedResponse.Content.ReadAsStringAsync(Ct);
         Assert.Contains("Sign-in failed. Please try again.", tamperedHtml, StringComparison.Ordinal);
-        Assert.Contains($"href=\"/{slug}/admin\"", tamperedHtml, StringComparison.Ordinal);
+        Assert.Contains($"href=\"/admin\"", tamperedHtml, StringComparison.Ordinal);
 
         // 3. User cancels at the IdP (error=access_denied) -> 400 with retry link (not 403).
-        using var cancelledClient = fixture.CreateSitesClient(handleCookies: true);
-        var (cancelledAuthUri, _) = await StartAdminChallengeAsync(cancelledClient, slug);
+        using var cancelledClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (cancelledAuthUri, _) = await StartAdminChallengeAsync(cancelledClient);
         var cancelledState = QueryHelpers.ParseQuery(cancelledAuthUri.Query)["state"].ToString();
         using var cancelledResponse = await cancelledClient.PostAsync(
-            $"/{slug}/signin-oidc",
+            "/signin-oidc",
             new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["error"] = "access_denied",
@@ -787,7 +922,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         Assert.Equal(HttpStatusCode.BadRequest, cancelledResponse.StatusCode);
         var cancelledHtml = await cancelledResponse.Content.ReadAsStringAsync(Ct);
         Assert.Contains("Sign-in failed. Please try again.", cancelledHtml, StringComparison.Ordinal);
-        Assert.Contains($"href=\"/{slug}/admin\"", cancelledHtml, StringComparison.Ordinal);
+        Assert.Contains($"href=\"/admin\"", cancelledHtml, StringComparison.Ordinal);
         Assert.DoesNotContain("You do not have access to the admin of this site.", cancelledHtml, StringComparison.Ordinal);
     }
 
@@ -807,25 +942,25 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             RealmRoles: ["tenant-admin"]);
 
         // 1. Token endpoint omits access_token -> 400 sign-in failure with retry link (not 403).
-        using var missingClient = fixture.CreateSitesClient(handleCookies: true);
-        var (missingAuthUri, _) = await StartAdminChallengeAsync(missingClient, slug);
+        using var missingClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (missingAuthUri, _) = await StartAdminChallengeAsync(missingClient);
         var (missingCode, missingState) = fixture.Idp.IssueAuthorizationCode(missingAuthUri, alice, omitAccessToken: true);
-        using var missingResponse = await PostOidcCallbackAsync(missingClient, slug, missingCode, missingState);
+        using var missingResponse = await PostOidcCallbackAsync(missingClient, missingCode, missingState);
         Assert.Equal(HttpStatusCode.BadRequest, missingResponse.StatusCode);
         var missingHtml = await missingResponse.Content.ReadAsStringAsync(Ct);
         Assert.Contains("Sign-in failed. Please try again.", missingHtml, StringComparison.Ordinal);
-        Assert.Contains($"href=\"/{slug}/admin\"", missingHtml, StringComparison.Ordinal);
+        Assert.Contains($"href=\"/admin\"", missingHtml, StringComparison.Ordinal);
         Assert.DoesNotContain("You do not have access to the admin of this site.", missingHtml, StringComparison.Ordinal);
 
         // 2. Token endpoint returns an unreadable access_token -> 400 sign-in failure with retry link (not 403).
-        using var malformedClient = fixture.CreateSitesClient(handleCookies: true);
-        var (malformedAuthUri, _) = await StartAdminChallengeAsync(malformedClient, slug);
+        using var malformedClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (malformedAuthUri, _) = await StartAdminChallengeAsync(malformedClient);
         var (malformedCode, malformedState) = fixture.Idp.IssueAuthorizationCode(malformedAuthUri, alice, rawAccessToken: "not-a-jwt");
-        using var malformedResponse = await PostOidcCallbackAsync(malformedClient, slug, malformedCode, malformedState);
+        using var malformedResponse = await PostOidcCallbackAsync(malformedClient, malformedCode, malformedState);
         Assert.Equal(HttpStatusCode.BadRequest, malformedResponse.StatusCode);
         var malformedHtml = await malformedResponse.Content.ReadAsStringAsync(Ct);
         Assert.Contains("Sign-in failed. Please try again.", malformedHtml, StringComparison.Ordinal);
-        Assert.Contains($"href=\"/{slug}/admin\"", malformedHtml, StringComparison.Ordinal);
+        Assert.Contains($"href=\"/admin\"", malformedHtml, StringComparison.Ordinal);
         Assert.DoesNotContain("You do not have access to the admin of this site.", malformedHtml, StringComparison.Ordinal);
 
         // Neither protocol failure creates an Orchard user.
@@ -845,17 +980,17 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         string slug,
         StubOidcUser user)
     {
-        var (authUri, _) = await StartAdminChallengeAsync(client, slug);
+        var (authUri, _) = await StartAdminChallengeAsync(client);
         var (code, state) = idp.IssueAuthorizationCode(authUri, user);
 
-        using var signinResponse = await PostOidcCallbackAsync(client, slug, code, state);
+        using var signinResponse = await PostOidcCallbackAsync(client, code, state);
         Assert.Equal(HttpStatusCode.Found, signinResponse.StatusCode);
         Assert.NotNull(signinResponse.Headers.Location);
 
         using var callbackResponse = await client.GetAsync(signinResponse.Headers.Location, Ct);
         Assert.Equal(HttpStatusCode.Found, callbackResponse.StatusCode);
         Assert.NotNull(callbackResponse.Headers.Location);
-        Assert.Contains($"/{slug}/admin", callbackResponse.Headers.Location.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("/admin", callbackResponse.Headers.Location.ToString());
 
         var callbackSetCookies = callbackResponse.Headers.TryGetValues("Set-Cookie", out var headers)
             ? headers.ToArray()
@@ -866,9 +1001,9 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         return callbackSetCookies;
     }
 
-    internal static async Task<(Uri AuthorizeUri, string[] SetCookies)> StartAdminChallengeAsync(HttpClient client, string slug)
+    internal static async Task<(Uri AuthorizeUri, string[] SetCookies)> StartAdminChallengeAsync(HttpClient client, string pathBase = "")
     {
-        using var adminResponse = await client.GetAsync($"/{slug}/admin", Ct);
+        using var adminResponse = await client.GetAsync($"{pathBase}/admin", Ct);
         Assert.Equal(HttpStatusCode.Found, adminResponse.StatusCode);
         Assert.NotNull(adminResponse.Headers.Location);
 
@@ -884,17 +1019,26 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
 
     internal static Task<HttpResponseMessage> PostOidcCallbackAsync(
         HttpClient client,
-        string slug,
         string code,
-        string state) =>
+        string state,
+        string pathBase = "") =>
         client.PostAsync(
-            $"/{slug}/signin-oidc",
+            $"{pathBase}/signin-oidc",
             new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["code"] = code,
                 ["state"] = state,
             }),
             Ct);
+
+    /// <summary>The path of a redirect target, relative or absolute: a site redirects within its own host, with no tenant prefix.</summary>
+    internal static string PathOf(Uri location) => location.IsAbsoluteUri ? location.AbsolutePath : location.OriginalString.Split('?', 2)[0];
+
+    internal static string CookiePath(string setCookieHeader) =>
+        setCookieHeader.Split(';', StringSplitOptions.TrimEntries)
+            .Where(part => part.StartsWith("path=", StringComparison.OrdinalIgnoreCase))
+            .Select(part => part[5..])
+            .SingleOrDefault() ?? "(none)";
 
     internal static string ExtractCookieName(string setCookieHeader)
     {
@@ -957,7 +1101,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
             RealmRoles: ["tenant-admin"]);
 
         var signInTime = fixture.Clock.GetUtcNow();
-        using var client = fixture.CreateSitesClient(handleCookies: true);
+        using var client = fixture.CreateSiteClient(slug, handleCookies: true);
         var callbackSetCookies = await SiteSsoTests.CompleteOidcAdminSignInAsync(client, fixture.Idp, slug, aliceAllowed);
 
         var authCookieHeaders = callbackSetCookies
@@ -972,7 +1116,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
 
         // Advance just past the midpoint of the 10-minute lifetime: /admin must succeed and not extend the deadline.
         fixture.Clock.Advance(TimeSpan.FromMinutes(6));
-        using var midpointAdminResponse = await client.GetAsync($"/{slug}/admin", Ct);
+        using var midpointAdminResponse = await client.GetAsync("/admin", Ct);
         Assert.Equal(HttpStatusCode.OK, midpointAdminResponse.StatusCode);
         var midpointSetCookies = midpointAdminResponse.Headers.TryGetValues("Set-Cookie", out var rawMidpointCookies)
             ? rawMidpointCookies.ToArray()
@@ -987,10 +1131,10 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
         Assert.Equal(signInTime + ControllableClockSiteSsoFixture.ConfiguredSessionLifetime, fixture.Clock.GetUtcNow());
 
         // Expired ticket must redirect back through login instead of serving /admin.
-        using var expiredAdminResponse = await client.GetAsync($"/{slug}/admin", Ct);
+        using var expiredAdminResponse = await client.GetAsync("/admin", Ct);
         Assert.Equal(HttpStatusCode.Found, expiredAdminResponse.StatusCode);
         Assert.NotNull(expiredAdminResponse.Headers.Location);
-        Assert.Contains($"/{slug}/Login", expiredAdminResponse.Headers.Location.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("/Login", SiteSsoTests.PathOf(expiredAdminResponse.Headers.Location));
 
         // Follow the re-authentication challenge with tenant-admin revoked at the IdP -> 403 Forbidden.
         using var loginRedirect = await client.GetAsync(expiredAdminResponse.Headers.Location, Ct);
@@ -999,13 +1143,13 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
 
         var aliceRevoked = aliceAllowed with { RealmRoles = [] };
         var (revokedCode, revokedState) = fixture.Idp.IssueAuthorizationCode(loginRedirect.Headers.Location, aliceRevoked);
-        using var revokedSignin = await SiteSsoTests.PostOidcCallbackAsync(client, slug, revokedCode, revokedState);
+        using var revokedSignin = await SiteSsoTests.PostOidcCallbackAsync(client, revokedCode, revokedState);
         Assert.Equal(HttpStatusCode.Forbidden, revokedSignin.StatusCode);
         var revokedHtml = await revokedSignin.Content.ReadAsStringAsync(Ct);
         Assert.Contains("You do not have access to the admin of this site.", revokedHtml, StringComparison.Ordinal);
 
         // Confirm the user still cannot enter /admin after the denied re-login.
-        using var adminAfterRevocation = await client.GetAsync($"/{slug}/admin", Ct);
+        using var adminAfterRevocation = await client.GetAsync("/admin", Ct);
         Assert.Equal(HttpStatusCode.Found, adminAfterRevocation.StatusCode);
     }
 
@@ -1025,7 +1169,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
             RealmRoles: ["tenant-admin"]);
 
         var originalSignInTime = fixture.Clock.GetUtcNow();
-        using var client = fixture.CreateSitesClient(handleCookies: true);
+        using var client = fixture.CreateSiteClient(slug, handleCookies: true);
         var callbackSetCookies = await SiteSsoTests.CompleteOidcAdminSignInAsync(client, fixture.Idp, slug, alice);
 
         var originalAuthHeaders = callbackSetCookies
@@ -1056,8 +1200,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
 
             var httpContext = new DefaultHttpContext { RequestServices = tenantScope.ServiceProvider };
             httpContext.Request.Scheme = "https";
-            httpContext.Request.Host = new HostString("localhost", 7010);
-            httpContext.Request.PathBase = $"/{slug}";
+            httpContext.Request.Host = new HostString($"{slug}.{SiteSsoFixture.SitesDomain}", 7010);
             httpContext.Request.Headers.Cookie = originalCookieHeader;
             httpContextAccessor.HttpContext = httpContext;
 
@@ -1091,8 +1234,8 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
         Assert.False(string.IsNullOrWhiteSpace(reissuedCookieHeader));
 
         // The re-issued cookie is still valid before the original deadline (T0 + 6m).
-        using var manualClient = fixture.CreateSitesClient(handleCookies: false);
-        using (var beforeDeadlineRequest = new HttpRequestMessage(HttpMethod.Get, $"/{slug}/admin"))
+        using var manualClient = fixture.CreateSiteClient(slug, handleCookies: false);
+        using (var beforeDeadlineRequest = new HttpRequestMessage(HttpMethod.Get, "/admin"))
         {
             beforeDeadlineRequest.Headers.Add("Cookie", reissuedCookieHeader);
             using var beforeDeadlineResponse = await manualClient.SendAsync(beforeDeadlineRequest, Ct);
@@ -1101,13 +1244,13 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
 
         // Advance past the original deadline (T0 + 11m, only 5m after local re-issue).
         fixture.Clock.Advance(TimeSpan.FromMinutes(5));
-        using (var afterDeadlineRequest = new HttpRequestMessage(HttpMethod.Get, $"/{slug}/admin"))
+        using (var afterDeadlineRequest = new HttpRequestMessage(HttpMethod.Get, "/admin"))
         {
             afterDeadlineRequest.Headers.Add("Cookie", reissuedCookieHeader);
             using var afterDeadlineResponse = await manualClient.SendAsync(afterDeadlineRequest, Ct);
             Assert.Equal(HttpStatusCode.Found, afterDeadlineResponse.StatusCode);
             Assert.NotNull(afterDeadlineResponse.Headers.Location);
-            Assert.Contains($"/{slug}/Login", afterDeadlineResponse.Headers.Location.ToString(), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("/Login", SiteSsoTests.PathOf(afterDeadlineResponse.Headers.Location));
         }
     }
 
@@ -1129,7 +1272,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
         Assert.NotEqual(0, signInTime.Ticks % TimeSpan.TicksPerSecond);
         var deadline = signInTime + ControllableClockSiteSsoFixture.ConfiguredSessionLifetime;
 
-        using var client = fixture.CreateSitesClient(handleCookies: true);
+        using var client = fixture.CreateSiteClient(slug, handleCookies: true);
         var setCookies = await SiteSsoTests.CompleteOidcAdminSignInAsync(client, fixture.Idp, slug, alice);
 
         var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
@@ -1154,15 +1297,15 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
 
         // 100 ms before the precise deadline the session must still be valid (a truncated expiry would end it earlier).
         fixture.Clock.Advance(ControllableClockSiteSsoFixture.ConfiguredSessionLifetime - TimeSpan.FromMilliseconds(100));
-        using var beforeDeadline = await client.GetAsync($"/{slug}/admin", Ct);
+        using var beforeDeadline = await client.GetAsync("/admin", Ct);
         Assert.Equal(HttpStatusCode.OK, beforeDeadline.StatusCode);
 
         // At the precise deadline the stamp check ends it even though the rounded cookie expiry is still ahead.
         fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
         Assert.Equal(deadline, fixture.Clock.GetUtcNow());
-        using var atDeadline = await client.GetAsync($"/{slug}/admin", Ct);
+        using var atDeadline = await client.GetAsync("/admin", Ct);
         Assert.Equal(HttpStatusCode.Found, atDeadline.StatusCode);
-        Assert.Contains($"/{slug}/Login", atDeadline.Headers.Location!.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("/Login", SiteSsoTests.PathOf(atDeadline.Headers.Location!));
     }
 
     [Fact]
@@ -1179,12 +1322,12 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
             Organizations: [slug],
             RealmRoles: ["tenant-admin"]);
 
-        using var client = fixture.CreateSitesClient(handleCookies: true);
-        var (authUri, _) = await SiteSsoTests.StartAdminChallengeAsync(client, slug);
+        using var client = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (authUri, _) = await SiteSsoTests.StartAdminChallengeAsync(client);
         var (code, state) = fixture.Idp.IssueAuthorizationCode(authUri, alice);
 
         var keycloakSignInTime = fixture.Clock.GetUtcNow();
-        using var oidcCallback = await SiteSsoTests.PostOidcCallbackAsync(client, slug, code, state);
+        using var oidcCallback = await SiteSsoTests.PostOidcCallbackAsync(client, code, state);
         Assert.Equal(HttpStatusCode.Found, oidcCallback.StatusCode);
         Assert.NotNull(oidcCallback.Headers.Location);
 
@@ -1219,14 +1362,14 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
 
         // Valid 1 minute before the Keycloak-anchored deadline, rejected at it (cookie issuance + 10m would still be valid).
         fixture.Clock.Advance(TimeSpan.FromMinutes(6));
-        using var beforeDeadline = await client.GetAsync($"/{slug}/admin", Ct);
+        using var beforeDeadline = await client.GetAsync("/admin", Ct);
         Assert.Equal(HttpStatusCode.OK, beforeDeadline.StatusCode);
 
         fixture.Clock.Advance(TimeSpan.FromMinutes(1));
         Assert.Equal(keycloakSignInTime + ControllableClockSiteSsoFixture.ConfiguredSessionLifetime, fixture.Clock.GetUtcNow());
-        using var atDeadline = await client.GetAsync($"/{slug}/admin", Ct);
+        using var atDeadline = await client.GetAsync("/admin", Ct);
         Assert.Equal(HttpStatusCode.Found, atDeadline.StatusCode);
-        Assert.Contains($"/{slug}/Login", atDeadline.Headers.Location!.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("/Login", SiteSsoTests.PathOf(atDeadline.Headers.Location!));
     }
 
     [Fact]
@@ -1255,8 +1398,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
             // 1. Direct SignInAsync without our external OIDC flow produces a cookie with no onebiz_sso_at stamp.
             var httpContext = new DefaultHttpContext { RequestServices = tenantScope.ServiceProvider };
             httpContext.Request.Scheme = "https";
-            httpContext.Request.Host = new HostString("localhost", 7010);
-            httpContext.Request.PathBase = $"/{slug}";
+            httpContext.Request.Host = new HostString($"{slug}.{SiteSsoFixture.SitesDomain}", 7010);
             httpContextAccessor.HttpContext = httpContext;
 
             await signInManager.SignInAsync(adminUser, isPersistent: false);
@@ -1287,17 +1429,17 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
             legacyCookieHeader = $"{cookieOptions.Cookie.Name}={protectedLegacy}";
         });
 
-        using var client = fixture.CreateSitesClient(handleCookies: false);
+        using var client = fixture.CreateSiteClient(slug, handleCookies: false);
 
         foreach (var cookieHeader in new[] { directSignInCookieHeader!, legacyCookieHeader! })
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"/{slug}/admin");
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/admin");
             request.Headers.Add("Cookie", cookieHeader);
             using var response = await client.SendAsync(request, Ct);
 
             Assert.Equal(HttpStatusCode.Found, response.StatusCode);
             Assert.NotNull(response.Headers.Location);
-            Assert.Contains($"/{slug}/Login", response.Headers.Location.ToString(), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("/Login", SiteSsoTests.PathOf(response.Headers.Location));
 
             var setCookies = response.Headers.TryGetValues("Set-Cookie", out var rawCookies)
                 ? rawCookies.ToArray()
@@ -1431,7 +1573,7 @@ public sealed class MissingSiteSsoConfigurationTests : IAsyncLifetime
 
         // Public pages still return 200 OK.
         using var anonymous = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
-        using var home = await anonymous.GetAsync($"/{slug}/", Ct);
+        using var home = await anonymous.GetAsync($"https://{slug}.dev.localhost:7010/", Ct);
         Assert.Equal(HttpStatusCode.OK, home.StatusCode);
         var homeHtml = await home.Content.ReadAsStringAsync(Ct);
         Assert.Contains("Unconfigured SSO Bakery", homeHtml, StringComparison.Ordinal);
@@ -1446,7 +1588,7 @@ public sealed class MissingSiteSsoConfigurationTests : IAsyncLifetime
         });
 
         // Login page fails closed: no password form and no external redirect.
-        using var loginPage = await anonymous.GetAsync($"/{slug}/Login", Ct);
+        using var loginPage = await anonymous.GetAsync($"https://{slug}.dev.localhost:7010/Login", Ct);
         Assert.Equal(HttpStatusCode.OK, loginPage.StatusCode);
         var loginHtml = await loginPage.Content.ReadAsStringAsync(Ct);
         Assert.DoesNotContain("type=\"password\"", loginHtml, StringComparison.OrdinalIgnoreCase);

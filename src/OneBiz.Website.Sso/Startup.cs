@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using OneBiz.Contracts;
 using OrchardCore.Environment.Shell;
 using OrchardCore.Modules;
 using OrchardCore.Users;
@@ -77,7 +78,8 @@ public sealed class Startup(
             return;
         }
 
-        var siteSlug = shellSettings.RequestUrlPrefix ?? string.Empty;
+        // The slug is persisted in the shell settings; shells not yet migrated to host-based sites still carry it as their prefix.
+        var siteSlug = SiteHosts.ResolveSlug(shellSettings[SiteHosts.SlugSettingKey], shellSettings.RequestUrlPrefix);
 
         services.AddScoped<IExternalLoginEventHandler, SiteExternalLoginEventHandler>();
 
@@ -94,6 +96,7 @@ public sealed class Startup(
                 options.SignInScheme = IdentityConstants.ExternalScheme;
                 options.ResponseType = OpenIdConnectResponseType.Code;
                 options.UsePkce = true;
+                // Each site is served at the root of its own host ({slug}.{domain}), so these paths carry no tenant prefix.
                 options.CallbackPath = "/signin-oidc";
                 options.SignedOutCallbackPath = "/signout-callback-oidc";
                 options.MapInboundClaims = false;
@@ -190,7 +193,7 @@ public sealed class Startup(
                     }
 
                     context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                    await context.Response.WriteAsync(BuildSignInFailedHtml(siteSlug), context.HttpContext.RequestAborted);
+                    await context.Response.WriteAsync(BuildSignInFailedHtml(context.Request.PathBase), context.HttpContext.RequestAborted);
                 };
             });
     }
@@ -199,11 +202,10 @@ public sealed class Startup(
         failure is SiteAdminAccessDeniedException
         || failure?.InnerException is SiteAdminAccessDeniedException;
 
-    private static string BuildSignInFailedHtml(string siteSlug)
+    /// <summary>Sites live at the root of their host, so the PathBase is empty except for a shell not yet migrated from a URL prefix.</summary>
+    private static string BuildSignInFailedHtml(PathString pathBase)
     {
-        var adminPath = string.IsNullOrEmpty(siteSlug)
-            ? "/admin"
-            : $"/{Uri.EscapeDataString(siteSlug)}/admin";
+        var adminPath = System.Net.WebUtility.HtmlEncode($"{pathBase.Value}/admin");
 
         return $$"""
             <!DOCTYPE html>

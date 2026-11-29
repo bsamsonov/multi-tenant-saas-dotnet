@@ -1,9 +1,8 @@
-using System.Text.RegularExpressions;
 using OneBiz.Contracts;
 
 namespace OneBiz.Website.Provisioning;
 
-internal static partial class SiteValidation
+internal static class SiteValidation
 {
     private const int MaxNameLength = 100;
     private const int MaxPublishableKeyLength = 200;
@@ -63,11 +62,7 @@ internal static partial class SiteValidation
         return errors;
     }
 
-    public static bool IsValidSlug(string? slug) =>
-        !string.IsNullOrEmpty(slug)
-        && SlugPattern().IsMatch(slug)
-        && !slug.Contains("--", StringComparison.Ordinal)
-        && !ReservedTenantSlugs.Contains(slug);
+    public static bool IsValidSlug(string? slug) => SiteHosts.IsValidSlug(slug);
 
     /// <summary>
     /// Orchard Core's tenant name validators (<c>TenantValidator</c> and <c>TenantSetupOptions</c>) enforce
@@ -75,10 +70,6 @@ internal static partial class SiteValidation
     /// is one-to-one.
     /// </summary>
     public static string ShellNameForSlug(string slug) => slug.Replace('-', '_');
-
-    /// <summary>\z (not $): .NET's $ also matches before a trailing newline.</summary>
-    [GeneratedRegex(@"^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])\z", RegexOptions.CultureInvariant)]
-    private static partial Regex SlugPattern();
 }
 
 internal sealed record ValidatedCommerce(string StoreUrl, string PublishableKey);

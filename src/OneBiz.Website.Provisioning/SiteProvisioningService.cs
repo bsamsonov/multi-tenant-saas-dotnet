@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using OneBiz.Contracts;
 using OrchardCore.Abstractions.Setup;
 using OrchardCore.Data;
 using OrchardCore.Entities;
@@ -41,12 +42,16 @@ internal sealed partial class SiteProvisioningService(
     public const string SsoFeatureId = "OneBiz.Website.Sso";
     public const string StorefrontFeatureId = "OneBiz.Website.Storefront";
     public const string ExternalAuthenticationFeatureId = "OrchardCore.Users.ExternalAuthentication";
+    public const string SitesDomainConfigKey = "OneBiz:Sites:Domain";
     private const string SiteNameSettingKey = "OneBizSiteName";
     private const string AdminUsername = "site-admin";
     private const string SiteTimeZone = "UTC";
     private const int MaxPrefixAllocationAttempts = 3;
     private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan LockExpiration = TimeSpan.FromMinutes(5);
+
+    private readonly string _sitesDomain = SiteHosts.NormalizeDomain(
+        configuration[SitesDomainConfigKey], SitesDomainConfigKey);
 
     public async Task<SitePutOutcome> ApplyAsync(
         string slug,
@@ -93,6 +98,8 @@ internal sealed partial class SiteProvisioningService(
             LogSiteCreated(logger, slug, shellName);
             return SitePutOutcome.Ok(new SiteProvisioningResponse(slug, name, "running", Created: true));
         }
+
+        await EnsureHostBasedAsync(slug, shellSettings);
 
         if (shellSettings.IsUninitialized())
         {
@@ -177,6 +184,37 @@ internal sealed partial class SiteProvisioningService(
         return new SiteStatusResponse(slug, ReadFallbackName(shellSettings, slug), state, Commerce: null);
     }
 
+    /// <summary>
+    /// A site is served at the root of its own host <c>{slug}.{domain}</c> (its own browser origin), not under a URL prefix.
+    /// The slug is stored explicitly because it can no longer be read back from the prefix.
+    /// </summary>
+    private void ApplySiteHost(ShellSettings settings, string slug)
+    {
+        settings.RequestUrlHost = SiteHosts.HostFor(slug, _sitesDomain);
+        settings.RequestUrlPrefix = string.Empty;
+        settings[SiteHosts.SlugSettingKey] = slug;
+    }
+
+    /// <summary>
+    /// Moves a shell created with the slug as URL prefix to its own host and reloads it. Only the shell settings change;
+    /// the site's database, content and tenant admin are untouched.
+    /// </summary>
+    private async Task EnsureHostBasedAsync(string slug, ShellSettings settings)
+    {
+        var host = SiteHosts.HostFor(slug, _sitesDomain);
+        if (string.Equals(settings.RequestUrlHost, host, StringComparison.Ordinal)
+            && string.IsNullOrEmpty(settings.RequestUrlPrefix)
+            && string.Equals(settings[SiteHosts.SlugSettingKey], slug, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var previousPrefix = settings.RequestUrlPrefix;
+        ApplySiteHost(settings, slug);
+        await shellHost.UpdateShellSettingsAsync(settings);
+        LogSiteMovedToHost(logger, slug, settings.Name, host, previousPrefix ?? string.Empty);
+    }
+
     private async Task<(ShellSettings? Settings, SitePutOutcome? Failure)> CreateShellSettingsAsync(
         string slug,
         string shellName,
@@ -192,7 +230,7 @@ internal sealed partial class SiteProvisioningService(
 
         var settings = shellSettingsManager.CreateDefaultSettings();
         settings.Name = shellName;
-        settings.RequestUrlPrefix = slug;
+        ApplySiteHost(settings, slug);
         settings.AsUninitialized();
         settings["Secret"] = GenerateShellSecret();
         settings["DatabaseProvider"] = databaseProvider;
@@ -597,6 +635,9 @@ internal sealed partial class SiteProvisioningService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Re-enabled website tenant {Slug} (shell {ShellName}).")]
     private static partial void LogSiteEnabled(ILogger logger, string slug, string shellName);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Moved website tenant {Slug} (shell {ShellName}) to host {Host} (previous URL prefix '{PreviousPrefix}').")]
+    private static partial void LogSiteMovedToHost(ILogger logger, string slug, string shellName, string host, string previousPrefix);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not acquire provisioning lock for tenant {Slug}.")]
     private static partial void LogLockNotAcquired(ILogger logger, string slug);

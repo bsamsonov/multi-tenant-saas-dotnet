@@ -256,6 +256,15 @@ public sealed class StorefrontFixture : IAsyncLifetime
         GC.SuppressFinalize(this);
     }
 
+    /// <summary>A client on one site's own origin, the way the gateway forwards a site request (its host, path unchanged).</summary>
+    public HttpClient CreateSiteClient(string slug) =>
+        Factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri($"https://{slug}.dev.localhost:7010"),
+            AllowAutoRedirect = false,
+            HandleCookies = false,
+        });
+
     public HttpClient CreateSitesClient() =>
         Factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -298,9 +307,9 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private async Task<(HttpStatusCode Status, string Body)> GetAsync(string path)
+    private async Task<(HttpStatusCode Status, string Body)> GetAsync(string slug, string path)
     {
-        using var client = fixture.CreateSitesClient();
+        using var client = fixture.CreateSiteClient(slug);
         using var response = await client.GetAsync(path, Ct);
         return (response.StatusCode, await response.Content.ReadAsStringAsync(Ct));
     }
@@ -311,8 +320,8 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
         await fixture.ProvisionSiteAsync("store-a", "Store A", fixture.StoreA.Url, StorefrontFixture.KeyA, Ct);
         await fixture.ProvisionSiteAsync("store-b", "Store B", StorefrontFixture.StoreBDiscoveryUrl, StorefrontFixture.KeyB, Ct);
 
-        var (statusA, homeA) = await GetAsync("/store-a/");
-        var (statusB, homeB) = await GetAsync("/store-b/");
+        var (statusA, homeA) = await GetAsync("store-a", "/");
+        var (statusB, homeB) = await GetAsync("store-b", "/");
 
         Assert.Equal(HttpStatusCode.OK, statusA);
         Assert.Equal(HttpStatusCode.OK, statusB);
@@ -324,13 +333,15 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
         Assert.Contains("6.00 EUR", homeA, StringComparison.Ordinal);
         Assert.Contains("2.50 EUR", homeA, StringComparison.Ordinal);
         Assert.Contains("https://cdn.test/a/sourdough.png", homeA, StringComparison.Ordinal);
-        Assert.Contains("/store-a/products/sourdough-loaf", homeA, StringComparison.Ordinal);
+        // Links are root-relative, so they stay on the site's own origin; no tenant prefix is part of the path any more.
+        Assert.Contains("href=\"/products/sourdough-loaf\"", homeA, StringComparison.Ordinal);
+        Assert.DoesNotContain("/store-a/", homeA, StringComparison.Ordinal);
         Assert.DoesNotContain("Rye bread B", homeA, StringComparison.Ordinal);
 
         Assert.Contains("Our products", homeB, StringComparison.Ordinal);
         Assert.Contains("Rye bread B", homeB, StringComparison.Ordinal);
         Assert.Contains("4.20 EUR", homeB, StringComparison.Ordinal);
-        Assert.Contains("/store-b/products/rye-bread", homeB, StringComparison.Ordinal);
+        Assert.Contains("href=\"/products/rye-bread\"", homeB, StringComparison.Ordinal);
         Assert.DoesNotContain("Sourdough loaf A", homeB, StringComparison.Ordinal);
         Assert.DoesNotContain("Butter croissant A", homeB, StringComparison.Ordinal);
     }
@@ -358,14 +369,14 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
     {
         await fixture.ProvisionSiteAsync("store-page", "Store Page", fixture.StoreA.Url, StorefrontFixture.KeyA, Ct);
 
-        var (status, html) = await GetAsync("/store-page/products/sourdough-loaf");
+        var (status, html) = await GetAsync("store-page", "/products/sourdough-loaf");
 
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Contains("Sourdough loaf A", html, StringComparison.Ordinal);
         Assert.Contains("6.00 EUR", html, StringComparison.Ordinal);
         Assert.Contains("Crusty bread from store A.", html, StringComparison.Ordinal);
         Assert.Contains("https://cdn.test/a/sourdough.png", html, StringComparison.Ordinal);
-        Assert.Contains("href=\"/store-page/\"", html, StringComparison.Ordinal);
+        Assert.Contains("href=\"/\"", html, StringComparison.Ordinal);
         // The theme layout wraps the module view.
         Assert.Contains("<html", html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("<title>", html, StringComparison.OrdinalIgnoreCase);
@@ -376,11 +387,11 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
     {
         await fixture.ProvisionSiteAsync("store-missing", "Store Missing", fixture.StoreA.Url, StorefrontFixture.KeyA, Ct);
 
-        var (unknown, _) = await GetAsync("/store-missing/products/no-such-product");
+        var (unknown, _) = await GetAsync("store-missing", "/products/no-such-product");
         Assert.Equal(HttpStatusCode.NotFound, unknown);
 
         await fixture.ProvisionSiteAsync("store-none", "Store None", null, null, Ct);
-        var (notConfigured, _) = await GetAsync("/store-none/products/sourdough-loaf");
+        var (notConfigured, _) = await GetAsync("store-none", "/products/sourdough-loaf");
         Assert.Equal(HttpStatusCode.NotFound, notConfigured);
     }
 
@@ -398,7 +409,7 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
         await fixture.ProvisionSiteAsync("store-invalid", "Store Invalid", fixture.StoreA.Url, StorefrontFixture.KeyA, Ct);
         var before = fixture.StoreA.Requests.Count;
 
-        var (status, _) = await GetAsync($"/store-invalid/products/{handle}");
+        var (status, _) = await GetAsync("store-invalid", $"/products/{handle}");
 
         Assert.Equal(HttpStatusCode.NotFound, status);
         Assert.Equal(before, fixture.StoreA.Requests.Count);
@@ -410,7 +421,7 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
         await fixture.ProvisionSiteAsync("store-long", "Store Long", fixture.StoreA.Url, StorefrontFixture.KeyA, Ct);
         var before = fixture.StoreA.Requests.Count;
 
-        var (status, _) = await GetAsync($"/store-long/products/{new string('a', 101)}");
+        var (status, _) = await GetAsync("store-long", $"/products/{new string('a', 101)}");
 
         Assert.Equal(HttpStatusCode.NotFound, status);
         Assert.Equal(before, fixture.StoreA.Requests.Count);
@@ -421,8 +432,8 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
     {
         await fixture.ProvisionSiteAsync("store-broken", "Store Broken", fixture.StoreBroken.Url, StorefrontFixture.KeyBroken, Ct);
 
-        var (homeStatus, home) = await GetAsync("/store-broken/");
-        var (productStatus, product) = await GetAsync("/store-broken/products/never-served");
+        var (homeStatus, home) = await GetAsync("store-broken", "/");
+        var (productStatus, product) = await GetAsync("store-broken", "/products/never-served");
 
         Assert.Equal(HttpStatusCode.OK, homeStatus);
         Assert.Contains("Products are temporarily unavailable.", home, StringComparison.Ordinal);
@@ -439,12 +450,12 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
     {
         await fixture.ProvisionSiteAsync("store-html", "Store Html", fixture.StoreHtml.Url, StorefrontFixture.KeyHtml, Ct);
 
-        var (_, home) = await GetAsync("/store-html/");
-        var (status, _) = await GetAsync("/store-html/products/caf%C3%A9-noir");
+        var (_, home) = await GetAsync("store-html", "/");
+        var (status, _) = await GetAsync("store-html", "/products/caf%C3%A9-noir");
 
         Assert.Contains("""<span class="onebiz-product-title">Cafe Noir</span>""", home, StringComparison.Ordinal);
         Assert.DoesNotContain("caf%C3%A9", home, StringComparison.Ordinal);
-        Assert.Contains("""<a class="onebiz-product-title" href="/store-html/products/html-product">""", home, StringComparison.Ordinal);
+        Assert.Contains("""<a class="onebiz-product-title" href="/products/html-product">""", home, StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.NotFound, status);
     }
 
@@ -453,7 +464,7 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
     {
         await fixture.ProvisionSiteAsync("store-unconnected", "Store Unconnected", null, null, Ct);
 
-        var (status, home) = await GetAsync("/store-unconnected/");
+        var (status, home) = await GetAsync("store-unconnected", "/");
 
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Contains("Our products", home, StringComparison.Ordinal);
@@ -465,8 +476,8 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
     {
         await fixture.ProvisionSiteAsync("store-html", "Store Html", fixture.StoreHtml.Url, StorefrontFixture.KeyHtml, Ct);
 
-        var (_, home) = await GetAsync("/store-html/");
-        var (status, page) = await GetAsync("/store-html/products/html-product");
+        var (_, home) = await GetAsync("store-html", "/");
+        var (status, page) = await GetAsync("store-html", "/products/html-product");
 
         Assert.Equal(HttpStatusCode.OK, status);
         foreach (var html in new[] { home, page })
@@ -513,7 +524,7 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
             await contentManager.CreateAsync(page, VersionOptions.Published);
         });
 
-        var (status, html) = await GetAsync("/store-widget/shop");
+        var (status, html) = await GetAsync("store-widget", "/shop");
 
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Contains("Fresh today", html, StringComparison.Ordinal);

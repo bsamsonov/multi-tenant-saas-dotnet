@@ -1,10 +1,14 @@
 using Microsoft.AspNetCore.HttpOverrides;
+using OneBiz.Contracts;
 using OneBiz.Website;
 using OrchardCore.Environment.Shell;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.AddServiceDefaults();
+
+// Fail fast on a malformed sites domain: every site shell is bound to {slug}.{domain}.
+SiteHosts.NormalizeDomain(builder.Configuration["OneBiz:Sites:Domain"], "OneBiz:Sites:Domain");
 builder.Services.AddHealthChecks()
     .AddCheck<DefaultTenantHealthCheck>("default-tenant");
 

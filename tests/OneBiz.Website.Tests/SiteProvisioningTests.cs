@@ -136,6 +136,9 @@ public sealed class SiteProvisioningFixture : IAsyncLifetime
         return client;
     }
 
+    /// <summary>The absolute URL of a path on one site's own origin ({slug}.dev.localhost:7010).</summary>
+    public static string SiteUrl(string slug, string path) => $"https://{slug}.dev.localhost:7010{path}";
+
     public HttpClient CreateAnonymousClient() =>
         Factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
@@ -194,7 +197,9 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
         // Verify shell name mapping, random table prefix, shell setup secret, and vetted-only features.
         var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
         Assert.True(shellHost.TryGetSettings(expectedShellName, out var tenantSettings));
-        Assert.Equal(slug, tenantSettings.RequestUrlPrefix);
+        Assert.Equal($"{slug}.dev.localhost", tenantSettings.RequestUrlHost);
+        Assert.True(string.IsNullOrEmpty(tenantSettings.RequestUrlPrefix));
+        Assert.Equal(slug, tenantSettings["OneBizSlug"]);
         Assert.Matches("^t_[0-9a-f]{10}$", tenantSettings["TablePrefix"] ?? string.Empty);
         Assert.False(string.IsNullOrWhiteSpace(tenantSettings["Secret"]));
 
@@ -220,7 +225,7 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
         Assert.DoesNotContain("OrchardCore.Queries.Sql", enabledFeatures);
 
         // Public home page renders 200 with site name and recipe Welcome page.
-        using var homeResponse = await anonymous.GetAsync($"/{slug}/", Ct);
+        using var homeResponse = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(slug, "/"), Ct);
         Assert.Equal(HttpStatusCode.OK, homeResponse.StatusCode);
         var homeHtml = await homeResponse.Content.ReadAsStringAsync(Ct);
         Assert.Contains("Bakery Beta", homeHtml, StringComparison.Ordinal);
@@ -237,9 +242,9 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
         Assert.Equal("pk_beta_123", status.GetProperty("commerce").GetProperty("publishable_key").GetString());
 
         // Provisioning endpoints are NOT available on site tenants.
-        using var siteTenantApiPut = await authed.PutAsJsonAsync($"/{slug}/api/onebiz/sites/other", initialPayload, Ct);
+        using var siteTenantApiPut = await authed.PutAsJsonAsync(SiteProvisioningFixture.SiteUrl(slug, "/api/onebiz/sites/other"), initialPayload, Ct);
         Assert.Equal(HttpStatusCode.NotFound, siteTenantApiPut.StatusCode);
-        using var siteTenantApiGet = await authed.GetAsync($"/{slug}/api/onebiz/sites/other", Ct);
+        using var siteTenantApiGet = await authed.GetAsync(SiteProvisioningFixture.SiteUrl(slug, "/api/onebiz/sites/other"), Ct);
         Assert.Equal(HttpStatusCode.NotFound, siteTenantApiGet.StatusCode);
 
         // 2. Identical PUT is idempotent and reports created: false.
@@ -269,7 +274,7 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
         Assert.Equal("Bakery Beta Renamed", updatedStatus.GetProperty("name").GetString());
         Assert.Equal(JsonValueKind.Null, updatedStatus.GetProperty("commerce").ValueKind);
 
-        using var renamedHome = await anonymous.GetAsync($"/{slug}/", Ct);
+        using var renamedHome = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(slug, "/"), Ct);
         Assert.Equal(HttpStatusCode.OK, renamedHome.StatusCode);
         var renamedHtml = await renamedHome.Content.ReadAsStringAsync(Ct);
         Assert.Contains("Bakery Beta Renamed", renamedHtml, StringComparison.Ordinal);
@@ -287,7 +292,7 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
         Assert.Equal("disabled", disabled.GetProperty("state").GetString());
         Assert.False(disabled.GetProperty("created").GetBoolean());
 
-        using var disabledPage = await anonymous.GetAsync($"/{slug}/", Ct);
+        using var disabledPage = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(slug, "/"), Ct);
         Assert.Equal(HttpStatusCode.NotFound, disabledPage.StatusCode);
 
         using var getDisabled = await authed.GetAsync($"/host/api/onebiz/sites/{slug}", Ct);
@@ -303,7 +308,7 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
         Assert.Equal("running", reenabled.GetProperty("state").GetString());
         Assert.False(reenabled.GetProperty("created").GetBoolean());
 
-        using var restoredHome = await anonymous.GetAsync($"/{slug}/", Ct);
+        using var restoredHome = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(slug, "/"), Ct);
         Assert.Equal(HttpStatusCode.OK, restoredHome.StatusCode);
         var restoredHtml = await restoredHome.Content.ReadAsStringAsync(Ct);
         Assert.Contains("Bakery Beta Renamed", restoredHtml, StringComparison.Ordinal);
@@ -493,7 +498,7 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
         }, Ct);
         Assert.Equal(HttpStatusCode.OK, createResponse.StatusCode);
 
-        using var initialPage = await anonymous.GetAsync($"/{slug}/", Ct);
+        using var initialPage = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(slug, "/"), Ct);
         Assert.Equal(HttpStatusCode.OK, initialPage.StatusCode);
 
         // PUT omitting "enabled" must fail validation and never disable the running site.
@@ -507,7 +512,7 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
         var problem = await missingEnabledResponse.Content.ReadFromJsonAsync<JsonElement>(Ct);
         Assert.True(problem.GetProperty("errors").TryGetProperty("enabled", out _));
 
-        using var pageAfterInvalidPut = await anonymous.GetAsync($"/{slug}/", Ct);
+        using var pageAfterInvalidPut = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(slug, "/"), Ct);
         Assert.Equal(HttpStatusCode.OK, pageAfterInvalidPut.StatusCode);
 
         using var statusResponse = await authed.GetAsync($"/host/api/onebiz/sites/{slug}", Ct);
@@ -541,12 +546,12 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
             Assert.False(string.IsNullOrWhiteSpace(shellSettings["Secret"]));
 
             // Uninitialized shell must never expose Orchard's interactive setup wizard.
-            using var rootGet = await anonymous.GetAsync($"/{slug}/", Ct);
+            using var rootGet = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(slug, "/"), Ct);
             Assert.Equal(HttpStatusCode.NotFound, rootGet.StatusCode);
             var rootBody = await rootGet.Content.ReadAsStringAsync(Ct);
             Assert.DoesNotContain("setup", rootBody, StringComparison.OrdinalIgnoreCase);
 
-            using var queryGet = await anonymous.GetAsync($"/{slug}/?token=anything", Ct);
+            using var queryGet = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(slug, "/?token=anything"), Ct);
             Assert.Equal(HttpStatusCode.NotFound, queryGet.StatusCode);
             var queryBody = await queryGet.Content.ReadAsStringAsync(Ct);
             Assert.DoesNotContain("setup", queryBody, StringComparison.OrdinalIgnoreCase);
@@ -555,7 +560,7 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
             // OrchardCore.Tenants), the non-running-shell guard in Program.cs must still return 404.
             var validSetupToken = await CreateValidSetupTokenAsync(shellHost, shellSettings["Secret"]!);
             using var validTokenGet = await anonymous.GetAsync(
-                $"/{slug}/?token={Uri.EscapeDataString(validSetupToken)}", Ct);
+                SiteProvisioningFixture.SiteUrl(slug, $"/?token={Uri.EscapeDataString(validSetupToken)}"), Ct);
             Assert.Equal(HttpStatusCode.NotFound, validTokenGet.StatusCode);
             var validTokenBody = await validTokenGet.Content.ReadAsStringAsync(Ct);
             Assert.DoesNotContain("setup", validTokenBody, StringComparison.OrdinalIgnoreCase);
@@ -571,12 +576,12 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
             var disabledBody = await disablePut.Content.ReadFromJsonAsync<JsonElement>(Ct);
             Assert.Equal("disabled", disabledBody.GetProperty("state").GetString());
 
-            using var afterDisableGet = await anonymous.GetAsync($"/{slug}/", Ct);
+            using var afterDisableGet = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(slug, "/"), Ct);
             Assert.Equal(HttpStatusCode.NotFound, afterDisableGet.StatusCode);
-            using var afterDisableQuery = await anonymous.GetAsync($"/{slug}/?anything", Ct);
+            using var afterDisableQuery = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(slug, "/?anything"), Ct);
             Assert.Equal(HttpStatusCode.NotFound, afterDisableQuery.StatusCode);
             using var afterDisableValidToken = await anonymous.GetAsync(
-                $"/{slug}/?token={Uri.EscapeDataString(validSetupToken)}", Ct);
+                SiteProvisioningFixture.SiteUrl(slug, $"/?token={Uri.EscapeDataString(validSetupToken)}"), Ct);
             Assert.Equal(HttpStatusCode.NotFound, afterDisableValidToken.StatusCode);
         }
         finally
@@ -655,7 +660,7 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
             Assert.Matches("^t_[0-9a-f]{10}$", secondPrefix);
             Assert.NotEqual(firstPrefix, secondPrefix);
 
-            using var page = await anonymous.GetAsync($"/{retrySlug}/", Ct);
+            using var page = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(retrySlug, "/"), Ct);
             Assert.Equal(HttpStatusCode.OK, page.StatusCode);
             var html = await page.Content.ReadAsStringAsync(Ct);
             Assert.Contains("Retry Prefix Shop", html, StringComparison.Ordinal);
@@ -690,7 +695,7 @@ public sealed class SiteProvisioningTests(SiteProvisioningFixture fixture) : ICl
             Assert.Matches("^t_[0-9a-f]{10}$", regeneratedPrefix);
             Assert.NotEqual(collidingPrefix, regeneratedPrefix);
 
-            using var collisionPage = await anonymous.GetAsync($"/{collisionSlug}/", Ct);
+            using var collisionPage = await anonymous.GetAsync(SiteProvisioningFixture.SiteUrl(collisionSlug, "/"), Ct);
             Assert.Equal(HttpStatusCode.OK, collisionPage.StatusCode);
         }
         finally
@@ -776,7 +781,7 @@ internal sealed class TestSetupFaultInjector : ISetupEventHandler
 
     public Task SetupAsync(SetupContext context)
     {
-        var slug = context.ShellSettings?.RequestUrlPrefix;
+        var slug = context.ShellSettings?["OneBizSlug"];
         if (!string.IsNullOrEmpty(slug)
             && _faults.TryGetValue(slug, out var queue)
             && queue.TryDequeue(out var fault))
