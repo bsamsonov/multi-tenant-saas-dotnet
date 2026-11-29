@@ -310,7 +310,8 @@ internal static class WebsiteProxy
 
     /// <summary>
     /// The paths whose responses must never be framed: the site admin and the pages of its sign-in and sign-out (the Orchard
-    /// login page and its external-login actions, and the callbacks of the site's OpenID Connect handler). The first
+    /// login page and its external-login actions, the callbacks of the site's OpenID Connect handler, Orchard's account
+    /// pages under <c>Users/*</c> such as <c>Users/LogOff</c>, and the error pages such as <c>Error/403</c>). The first
     /// segment decides, case-insensitively like Orchard's routing. Storefront pages are not listed on purpose: they are
     /// public content that a tenant may embed.
     /// </summary>
@@ -336,7 +337,8 @@ internal static class WebsiteProxy
     }
 
     // "admin"; the site SSO callbacks (SiteSsoOptions.SigninPath / SignoutCallbackPath of the platform, Startup of OneBiz.Website.Sso);
-    // Orchard's own sign-in routes (Login, its two-factor and recovery steps, ExternalLogin(s), LogOff, AccessDenied).
+    // Orchard's own sign-in routes (Login, its two-factor and recovery steps, ExternalLogin(s), LogOff, AccessDenied),
+    // the Orchard account pages (Users/*, including Users/LogOff) and the error pages (Error/*, including Error/403).
     private static readonly string[] FrameProtectedSegments =
     [
         "admin",
@@ -350,6 +352,8 @@ internal static class WebsiteProxy
         "ExternalLoginCallback",
         "LogOff",
         "AccessDenied",
+        "Users",
+        "Error",
     ];
 
     /// <summary>

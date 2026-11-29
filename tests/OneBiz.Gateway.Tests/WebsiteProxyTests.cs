@@ -588,6 +588,9 @@ public sealed class WebsiteProxyTests
     [InlineData("/LoginWithTwoFactorAuthentication")]
     [InlineData("/LogOff")]
     [InlineData("/AccessDenied")]
+    [InlineData("/Users/LogOff")]
+    [InlineData("/users/ChangePassword")]
+    [InlineData("/Error/403")]
     public async Task SiteAdminAndSignInResponsesCannotBeFramed(string path)
     {
         await using var gateway = GatewayHarness.Create(authenticated: false, siteSendsFrameHeaders: true);
@@ -609,6 +612,9 @@ public sealed class WebsiteProxyTests
     [InlineData("/blog/admin")]
     [InlineData("/loginfo")]
     [InlineData("/products/signin-oidc")]
+    [InlineData("/products/Users/LogOff")]
+    [InlineData("/usersguide")]
+    [InlineData("/errors")]
     public async Task StorefrontResponsesKeepWhatTheSiteSent(string path)
     {
         await using var gateway = GatewayHarness.Create(authenticated: false, siteSendsFrameHeaders: true);
@@ -655,6 +661,9 @@ public sealed class WebsiteProxyTests
     [InlineData("/signout-callback-oidc", true)]
     [InlineData("/Login", true)]
     [InlineData("/ExternalLogins/LinkLogin", true)]
+    [InlineData("/Users/LogOff", true)]
+    [InlineData("/Error/403", true)]
+    [InlineData("/shop/Error/403", false)]
     [InlineData("/", false)]
     [InlineData("", false)]
     [InlineData("/admin-guide", false)]
