@@ -8,6 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="..\OneBiz.ServiceDefaults\OneBiz.ServiceDefaults.csproj" />
     <ProjectReference Include="..\OneBiz.Website.Provisioning\OneBiz.Website.Provisioning.csproj" />
+    <ProjectReference Include="..\OneBiz.Website.Sso\OneBiz.Website.Sso.csproj" />
   </ItemGroup>
 
   <ItemGroup>
