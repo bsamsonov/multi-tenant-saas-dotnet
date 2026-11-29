@@ -538,6 +538,15 @@ The scan includes npm devDependencies, because they build the shell bundle. The 
 NuGet lock files carry no license data, so .NET licenses are tracked in [docs/oss-license-register.md](docs/oss-license-register.md). To run the scan locally:
 `docker run --rm -v "$PWD:/src:ro" -v "$HOME/.cache/trivy:/root/.cache/trivy" -w /src <TRIVY_IMAGE from ci.yml> fs --config trivy.yaml /src`.
 
+## Security and licenses
+
+- [docs/threat-model.md](docs/threat-model.md): what the platform protects, where the trust boundaries are, which
+  control (and which test) covers each threat, and the known gaps of this demo, for example services that trust the
+  internal network and the realm-wide `tenant-admin` role.
+- [docs/oss-license-register.md](docs/oss-license-register.md): license and risk of every open-source component for a
+  hosted SaaS; notable items are Redis 8 (RSALv2 / SSPL / AGPL, Valkey as the drop-in), the Medusa Enterprise packages
+  that `@medusajs/medusa` installs (proprietary, not enabled) and the ImageSharp Split License conditions.
+
 ## Roadmap
 
 - [x] **0. Skeleton:** Aspire AppHost with Postgres, Redis, RabbitMQ, Keycloak, MailPit. [ADR-001](docs/adr/0001-module-boundaries-and-data-ownership.md) boundaries, [ADR-002](docs/adr/0002-tenant-isolation-models.md) isolation.
@@ -570,8 +579,10 @@ NuGet lock files carry no license data, so .NET licenses are tracked in [docs/os
   - [x] **6.4 Module pages:** Dashboard, Customers with profiles, Reports, Billing.
   - [x] **6.5 Tenant switcher:** session tenant outside the ticket, tenant precondition (409), order deep link from the owner e-mail.
   - [x] **6.6 Admin launch:** Medusa and Orchard admins in a new tab with the tenant in the launch link, no framing.
-- [ ] **7. CI, supply chain:** build/test, Trivy, SBOM, license report, threat model.
+- [x] **7. CI, supply chain:** build/test, Trivy, SBOM, license report, threat model.
   - [x] **7.1 CI:** GitHub Actions for build, tests and the shell; Trivy scan with gates, CycloneDX SBOM and license report; NuGet lock files; actions pinned by SHA, Trivy by digest.
+  - [x] **7.2 License register:** every OSS application, image and key library with its license, use and risk ([docs/oss-license-register.md](docs/oss-license-register.md)).
+  - [x] **7.3 Threat model:** assets, trust boundaries, controls with their tests, known gaps and what changes for production ([docs/threat-model.md](docs/threat-model.md)).
 
 ## What is real, what is mocked
 
