@@ -47,6 +47,13 @@ var siteProvisionerClientSecret = builder.AddParameter(
     secret: true,
     persist: true);
 
+// Shared by Keycloak (realm import) and the website host for tenant admin single sign-on.
+var sitesClientSecret = builder.AddParameter(
+    "sites-client-secret",
+    new GenerateParameterDefault { MinLength = 32, Special = false },
+    secret: true,
+    persist: true);
+
 // The realm JSON is the source of truth for identity config, so Keycloak has no data volume:
 // every start re-imports infra/keycloak/onebiz-realm.json.
 var keycloak = builder.AddKeycloak("keycloak", port: 8080)
@@ -154,7 +161,10 @@ var website = builder.AddDotnetProject("website", "../OneBiz.Website/OneBiz.Webs
     .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__DatabaseTablePrefix", "oc_host")
     .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__RecipeName", "SaaS")
     .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__RequestUrlPrefix", "host")
-    .WithEnvironment("OneBiz__Provisioning__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"));
+    .WithEnvironment("OneBiz__Provisioning__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
+    .WithEnvironment("OneBiz__SiteSso__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
+    .WithEnvironment("OneBiz__SiteSso__ClientId", "onebiz-sites")
+    .WithEnvironment("OneBiz__SiteSso__ClientSecret", sitesClientSecret);
 
 platform
     .WithReference(website).WaitFor(website)
@@ -192,8 +202,10 @@ keycloak
     .WithEnvironment("ONEBIZ_GATEWAY_CLIENT_SECRET", gatewayClientSecret)
     .WithEnvironment("ONEBIZ_PROVISIONER_CLIENT_SECRET", provisionerClientSecret)
     .WithEnvironment("ONEBIZ_SITE_PROVISIONER_CLIENT_SECRET", siteProvisionerClientSecret)
+    .WithEnvironment("ONEBIZ_SITES_CLIENT_SECRET", sitesClientSecret)
     .WithEnvironment("ONEBIZ_GATEWAY_URL", gateway.GetEndpoint("https", KnownNetworkIdentifiers.LocalhostNetwork))
-    .WithEnvironment("ONEBIZ_GATEWAY_BACKCHANNEL_URL", gateway.GetEndpoint("http"));
+    .WithEnvironment("ONEBIZ_GATEWAY_BACKCHANNEL_URL", gateway.GetEndpoint("http"))
+    .WithEnvironment("ONEBIZ_SITES_ORIGIN", gateway.GetEndpoint("sites", KnownNetworkIdentifiers.LocalhostNetwork));
 
 builder.Build().Run();
 
