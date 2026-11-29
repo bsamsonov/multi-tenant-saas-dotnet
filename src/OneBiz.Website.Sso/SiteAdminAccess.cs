@@ -5,6 +5,9 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace OneBiz.Website.Sso;
 
+internal sealed class SiteAdminAccessDeniedException(string reason)
+    : Exception($"Access denied: {reason}");
+
 internal readonly record struct SiteAdminAccessDecision(
     bool Allowed,
     string? FailureReason,

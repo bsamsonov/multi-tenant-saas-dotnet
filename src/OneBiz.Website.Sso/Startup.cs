@@ -1,13 +1,17 @@
 using System.Runtime.CompilerServices;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using OrchardCore.Environment.Shell;
 using OrchardCore.Modules;
+using OrchardCore.Users;
 using OrchardCore.Users.Handlers;
 
 namespace OneBiz.Website.Sso;
@@ -42,8 +46,21 @@ public sealed class Startup(
             return;
         }
 
+        var ssoSection = configuration.GetSection(SiteSsoOptions.SectionName);
         var ssoOptions = new SiteSsoOptions();
-        configuration.GetSection(SiteSsoOptions.SectionName).Bind(ssoOptions);
+        ssoSection.Bind(ssoOptions);
+        ssoOptions.Validate();
+
+        services.AddOptions<SiteSsoOptions>()
+            .Bind(ssoSection)
+            .Validate(
+                options => options.SessionLifetime > TimeSpan.Zero,
+                $"{SiteSsoOptions.SectionName}:SessionLifetime must be greater than zero.");
+
+        // Enforce SSO-only sign-in and bounded non-persistent admin sessions on every site tenant,
+        // independent of Orchard's LoginSettings.DisableLocalLogin setting or OIDC configuration state.
+        services.Replace(ServiceDescriptor.Scoped<SignInManager<IUser>, SiteSignInManager>());
+        services.AddSingleton<IPostConfigureOptions<CookieAuthenticationOptions>, SiteCookieAuthenticationPostConfigure>();
 
         if (!ssoOptions.IsConfigured)
         {
@@ -117,14 +134,15 @@ public sealed class Startup(
 
                     if (!decision.Allowed)
                     {
+                        var reason = decision.FailureReason ?? "denied";
                         var eventLogger = context.HttpContext.RequestServices
                             .GetRequiredService<ILogger<Startup>>();
                         SiteSsoLog.AccessDenied(
                             eventLogger,
                             siteSlug,
                             decision.Subject ?? "(missing)",
-                            decision.FailureReason ?? "denied");
-                        context.Fail($"Access denied: {decision.FailureReason}");
+                            reason);
+                        context.Fail(new SiteAdminAccessDeniedException(reason));
                     }
                 };
 
@@ -147,11 +165,45 @@ public sealed class Startup(
                         context.Failure?.Message ?? "Remote authentication failed.");
 
                     context.HandleResponse();
-                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     context.Response.ContentType = "text/html; charset=utf-8";
-                    await context.Response.WriteAsync(AccessDeniedHtml, context.HttpContext.RequestAborted);
+
+                    if (IsAccessDeniedFailure(context.Failure))
+                    {
+                        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        await context.Response.WriteAsync(AccessDeniedHtml, context.HttpContext.RequestAborted);
+                        return;
+                    }
+
+                    context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                    await context.Response.WriteAsync(BuildSignInFailedHtml(siteSlug), context.HttpContext.RequestAborted);
                 };
             });
+    }
+
+    private static bool IsAccessDeniedFailure(Exception? failure) =>
+        failure is SiteAdminAccessDeniedException
+        || failure?.InnerException is SiteAdminAccessDeniedException;
+
+    private static string BuildSignInFailedHtml(string siteSlug)
+    {
+        var adminPath = string.IsNullOrEmpty(siteSlug)
+            ? "/admin"
+            : $"/{Uri.EscapeDataString(siteSlug)}/admin";
+
+        return $$"""
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+                <meta charset="utf-8" />
+                <title>Sign-in failed</title>
+            </head>
+            <body>
+                <h1>Sign-in failed</h1>
+                <p>Sign-in failed. Please try again.</p>
+                <p><a href="{{adminPath}}">Return to admin sign-in</a></p>
+            </body>
+            </html>
+            """;
     }
 }
 
