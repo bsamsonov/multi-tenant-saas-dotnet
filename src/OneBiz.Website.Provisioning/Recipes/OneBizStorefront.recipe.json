@@ -24,6 +24,8 @@
         "OrchardCore.Widgets",
         "OrchardCore.Liquid",
         "OrchardCore.Users",
+        "OrchardCore.Users.ExternalAuthentication",
+        "OneBiz.Website.Sso",
         "OrchardCore.Roles",
         "OrchardCore.HomeRoute",
         "OrchardCore.Navigation",

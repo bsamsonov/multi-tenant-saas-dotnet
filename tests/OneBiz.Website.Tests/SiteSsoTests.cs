@@ -1,0 +1,942 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.IdentityModel.Tokens;
+using OneBiz.Website.Sso;
+using OrchardCore.Entities;
+using OrchardCore.Environment.Shell;
+using OrchardCore.Environment.Shell.Descriptor;
+using OrchardCore.Settings;
+using OrchardCore.Users;
+using OrchardCore.Users.Models;
+using Testcontainers.PostgreSql;
+
+namespace OneBiz.Website.Tests;
+
+public sealed class SiteSsoFixture : IAsyncLifetime
+{
+    private const string PostgresImage = "postgres:18.6";
+    public const string ProvisioningIssuer = "https://keycloak.test/realms/onebiz";
+    public const string ProvisioningAudience = "onebiz-website";
+    public const string ProvisioningClientId = "onebiz-site-provisioner";
+    public const string SitesOrigin = "https://localhost:7010";
+    public const string SsoClientId = "onebiz-sites";
+    public const string SsoClientSecret = "test-sites-client-secret";
+
+    private static readonly SymmetricSecurityKey ProvisioningSigningKey =
+        new(Encoding.UTF8.GetBytes("website-sso-provisioning-test-signing-key"));
+
+    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder(PostgresImage)
+        .WithDatabase("website")
+        .Build();
+
+    private readonly string _appDataPath = Path.Combine(
+        Path.GetTempPath(), $"onebiz-website-sso-tests-{Guid.NewGuid():N}");
+
+    private WebApplicationFactory<Program>? _root;
+    private WebApplicationFactory<Program>? _factory;
+
+    public WebApplicationFactory<Program> Factory =>
+        _factory ?? throw new InvalidOperationException("Fixture not initialized.");
+
+    internal StubOidcIdp Idp { get; } = new(SsoClientId, SsoClientSecret);
+
+    public async ValueTask InitializeAsync()
+    {
+        await _postgres.StartAsync();
+
+        var root = new WebApplicationFactory<Program>();
+        var factory = root.WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("hostBuilder:reloadConfigOnChange", "false");
+            builder.UseSetting("ConnectionStrings:websitedb", _postgres.GetConnectionString());
+            builder.UseSetting("OrchardCore:OrchardCore_AutoSetup:Tenants:0:AdminPassword", "OneBizHostAdminPass!1234567890ab");
+            builder.UseSetting("OneBiz:Provisioning:Authority", ProvisioningIssuer);
+            builder.UseSetting("OneBiz:SiteSso:Authority", StubOidcIdp.DefaultAuthority);
+            builder.UseSetting("OneBiz:SiteSso:ClientId", SsoClientId);
+            builder.UseSetting("OneBiz:SiteSso:ClientSecret", SsoClientSecret);
+            builder.ConfigureServices(services =>
+            {
+                services.PostConfigure<ShellOptions>(options => options.ShellsApplicationDataPath = _appDataPath);
+                services.Configure<JwtBearerOptions>("OneBizProvisioning", options =>
+                {
+                    var config = new OpenIdConnectConfiguration { Issuer = ProvisioningIssuer };
+                    config.SigningKeys.Add(ProvisioningSigningKey);
+                    options.Configuration = config;
+                });
+                services.AddOrchardCore().ConfigureServices(tenantServices =>
+                {
+                    tenantServices.PostConfigure<OpenIdConnectOptions>(SiteSsoOptions.Scheme, options =>
+                    {
+                        options.BackchannelHttpHandler = Idp.CreateBackchannelHandler();
+                    });
+                });
+            });
+        });
+
+        _root = root;
+        _factory = factory;
+
+        using var warmup = CreateSitesClient();
+        var shellHost = _factory.Services.GetRequiredService<IShellHost>();
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < TimeSpan.FromSeconds(60))
+        {
+            if (shellHost.TryGetSettings(ShellSettings.DefaultShellName, out var defaultSettings)
+                && defaultSettings.IsRunning())
+            {
+                break;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(200));
+        }
+
+        Assert.True(
+            shellHost.TryGetSettings(ShellSettings.DefaultShellName, out var ready) && ready.IsRunning(),
+            "Default tenant did not reach Running state within 60 seconds.");
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Idp.Dispose();
+
+        if (_factory is not null)
+        {
+            await _factory.DisposeAsync();
+        }
+
+        if (_root is not null)
+        {
+            await _root.DisposeAsync();
+        }
+
+        await _postgres.DisposeAsync();
+
+        if (Directory.Exists(_appDataPath))
+        {
+            Directory.Delete(_appDataPath, recursive: true);
+        }
+    }
+
+    public HttpClient CreateProvisioningClient()
+    {
+        var client = Factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri(SitesOrigin),
+            AllowAutoRedirect = false,
+            HandleCookies = false,
+        });
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateProvisioningToken());
+        return client;
+    }
+
+    public HttpClient CreateSitesClient(bool handleCookies = true) =>
+        Factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri(SitesOrigin),
+            AllowAutoRedirect = false,
+            HandleCookies = handleCookies,
+        });
+
+    public async Task<long> ReadSiteSettingsDocumentVersionAsync(string tablePrefix, CancellationToken ct)
+    {
+        var result = await _postgres.ExecScriptAsync(
+            $"""SELECT "Version" FROM "{tablePrefix}_Document" WHERE "Type" LIKE '%SiteSettings%' ORDER BY "Id" LIMIT 1;""",
+            ct);
+        Assert.True(result.ExitCode == 0, $"Failed to read SiteSettings version: {result.Stderr}");
+        var lines = result.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var line in lines)
+        {
+            if (long.TryParse(line, out var version))
+            {
+                return version;
+            }
+        }
+
+        throw new InvalidOperationException($"Could not parse SiteSettings version from psql output: {result.Stdout}");
+    }
+
+    public async Task ProvisionSiteAsync(string slug, string name, CancellationToken ct)
+    {
+        using var authed = CreateProvisioningClient();
+        using var response = await authed.PutAsJsonAsync($"/host/api/onebiz/sites/{slug}", new
+        {
+            name,
+            enabled = true,
+            commerce = (object?)null,
+        }, ct);
+        var body = await response.Content.ReadAsStringAsync(ct);
+        Assert.True(response.StatusCode == HttpStatusCode.OK,
+            $"Expected 200 OK provisioning '{slug}', got {(int)response.StatusCode}: {body}");
+    }
+
+    private static string CreateProvisioningToken()
+    {
+        var claims = new Dictionary<string, object>
+        {
+            ["azp"] = ProvisioningClientId,
+            ["sub"] = "service-account-onebiz-site-provisioner",
+        };
+
+        return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = ProvisioningIssuer,
+            Audience = ProvisioningAudience,
+            Expires = DateTime.UtcNow.AddMinutes(5),
+            Claims = claims,
+            SigningCredentials = new SigningCredentials(ProvisioningSigningKey, SecurityAlgorithms.HmacSha256),
+        });
+    }
+}
+
+public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSsoFixture>
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task AdminSsoRedirectsWithPkceOrgScopeRenamedCookiesAllowsAdminAndDeniesUnauthorized()
+    {
+        const string slug = "sso-bakery";
+        const string shellName = "sso_bakery";
+        await fixture.ProvisionSiteAsync(slug, "SSO Bakery", Ct);
+
+        // 1. Anonymous GET /{slug}/admin -> Login -> OIDC authorize redirect with PKCE, organization:*, renamed cookies.
+        using var aliceClient = fixture.CreateSitesClient(handleCookies: true);
+        var (aliceAuthUri, setCookies) = await StartAdminChallengeAsync(aliceClient, slug);
+
+        Assert.Equal($"{StubOidcIdp.DefaultAuthority}/protocol/openid-connect/auth", aliceAuthUri.GetLeftPart(UriPartial.Path));
+        var query = QueryHelpers.ParseQuery(aliceAuthUri.Query);
+        Assert.Equal(SiteSsoFixture.SsoClientId, query["client_id"].ToString());
+        Assert.Equal($"{SiteSsoFixture.SitesOrigin}/{slug}/signin-oidc", query["redirect_uri"].ToString());
+        Assert.Equal("S256", query["code_challenge_method"].ToString());
+        Assert.False(string.IsNullOrWhiteSpace(query["code_challenge"].ToString()));
+        Assert.Equal("code", query["response_type"].ToString());
+
+        var scopes = query["scope"].ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Contains("openid", scopes);
+        Assert.Contains("profile", scopes);
+        Assert.Contains("email", scopes);
+        Assert.Contains("organization:*", scopes);
+
+        var cookieNames = setCookies.Select(ExtractCookieName).ToArray();
+        Assert.Contains(cookieNames, name => name.StartsWith(SiteSsoOptions.CorrelationCookieName, StringComparison.Ordinal));
+        Assert.Contains(cookieNames, name => name.StartsWith(SiteSsoOptions.NonceCookieName, StringComparison.Ordinal));
+        Assert.DoesNotContain(cookieNames, name => name.StartsWith(".AspNetCore.", StringComparison.OrdinalIgnoreCase));
+
+        foreach (var header in setCookies.Where(h =>
+            ExtractCookieName(h).StartsWith(SiteSsoOptions.CorrelationCookieName, StringComparison.Ordinal)
+            || ExtractCookieName(h).StartsWith(SiteSsoOptions.NonceCookieName, StringComparison.Ordinal)))
+        {
+            Assert.Contains("secure", header, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("httponly", header, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("samesite=none", header, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 2. Full login for allowed user: member of sso-bakery + tenant-admin + verified email.
+        var alice = new StubOidcUser(
+            Subject: "11111111-1111-4111-8111-111111111111",
+            PreferredUsername: "alice",
+            Email: "alice@onebiz.test",
+            EmailVerified: true,
+            Organizations: [slug, "bakery-other"],
+            RealmRoles: ["tenant-admin"]);
+
+        var (aliceCode, aliceState) = fixture.Idp.IssueAuthorizationCode(aliceAuthUri, alice);
+        using var signinResponse = await PostOidcCallbackAsync(aliceClient, slug, aliceCode, aliceState);
+        Assert.Equal(HttpStatusCode.Found, signinResponse.StatusCode);
+        Assert.NotNull(signinResponse.Headers.Location);
+
+        // Follow ExternalLoginCallback -> admin.
+        using var callbackResponse = await aliceClient.GetAsync(signinResponse.Headers.Location, Ct);
+        Assert.Equal(HttpStatusCode.Found, callbackResponse.StatusCode);
+        Assert.NotNull(callbackResponse.Headers.Location);
+        Assert.Contains($"/{slug}/admin", callbackResponse.Headers.Location.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        using var adminResponse = await aliceClient.GetAsync(callbackResponse.Headers.Location, Ct);
+        Assert.Equal(HttpStatusCode.OK, adminResponse.StatusCode);
+
+        // Verify JIT Orchard user created with Administrator role, email, and external login link.
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+        var scope = await shellHost.GetScopeAsync(shellName);
+        await scope.UsingAsync(async tenantScope =>
+        {
+            var userManager = tenantScope.ServiceProvider.GetRequiredService<UserManager<IUser>>();
+            var foundByLogin = await userManager.FindByLoginAsync(SiteSsoOptions.Scheme, alice.Subject);
+            Assert.NotNull(foundByLogin);
+            var orchardUser = Assert.IsType<User>(foundByLogin);
+            Assert.Equal("alice", orchardUser.UserName);
+            Assert.Equal("alice@onebiz.test", orchardUser.Email);
+            Assert.True(await userManager.IsInRoleAsync(foundByLogin, "Administrator"));
+        });
+
+        // Repeat login with a fresh browser session reuses the linked Orchard user and still lands on /admin 200.
+        using var aliceSecondClient = fixture.CreateSitesClient(handleCookies: true);
+        var (aliceSecondAuthUri, _) = await StartAdminChallengeAsync(aliceSecondClient, slug);
+        var (aliceSecondCode, aliceSecondState) = fixture.Idp.IssueAuthorizationCode(aliceSecondAuthUri, alice);
+        using var secondSignin = await PostOidcCallbackAsync(aliceSecondClient, slug, aliceSecondCode, aliceSecondState);
+        Assert.Equal(HttpStatusCode.Found, secondSignin.StatusCode);
+        using var secondCallback = await aliceSecondClient.GetAsync(secondSignin.Headers.Location!, Ct);
+        Assert.Equal(HttpStatusCode.Found, secondCallback.StatusCode);
+        using var secondAdmin = await aliceSecondClient.GetAsync(secondCallback.Headers.Location!, Ct);
+        Assert.Equal(HttpStatusCode.OK, secondAdmin.StatusCode);
+
+        // 3. Denied user (member without tenant-admin): 403 HTML and no Orchard user created.
+        var bob = new StubOidcUser(
+            Subject: "22222222-2222-4222-8222-222222222222",
+            PreferredUsername: "bob",
+            Email: "bob@onebiz.test",
+            EmailVerified: true,
+            Organizations: [slug],
+            RealmRoles: []);
+
+        using var bobClient = fixture.CreateSitesClient(handleCookies: true);
+        var (bobAuthUri, _) = await StartAdminChallengeAsync(bobClient, slug);
+        var (bobCode, bobState) = fixture.Idp.IssueAuthorizationCode(bobAuthUri, bob);
+        using var bobSignin = await PostOidcCallbackAsync(bobClient, slug, bobCode, bobState);
+        Assert.Equal(HttpStatusCode.Forbidden, bobSignin.StatusCode);
+        var bobHtml = await bobSignin.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("You do not have access to the admin of this site.", bobHtml, StringComparison.Ordinal);
+
+        // 4. Denied user (tenant-admin of a different organization only): 403 and no Orchard user created.
+        var otherOrgAdmin = new StubOidcUser(
+            Subject: "33333333-3333-4333-8333-333333333333",
+            PreferredUsername: "carol",
+            Email: "carol@onebiz.test",
+            EmailVerified: true,
+            Organizations: ["other-bakery"],
+            RealmRoles: ["tenant-admin"]);
+
+        using var carolClient = fixture.CreateSitesClient(handleCookies: true);
+        var (carolAuthUri, _) = await StartAdminChallengeAsync(carolClient, slug);
+        var (carolCode, carolState) = fixture.Idp.IssueAuthorizationCode(carolAuthUri, otherOrgAdmin);
+        using var carolSignin = await PostOidcCallbackAsync(carolClient, slug, carolCode, carolState);
+        Assert.Equal(HttpStatusCode.Forbidden, carolSignin.StatusCode);
+
+        var verifyScope = await shellHost.GetScopeAsync(shellName);
+        await verifyScope.UsingAsync(async tenantScope =>
+        {
+            var userManager = tenantScope.ServiceProvider.GetRequiredService<UserManager<IUser>>();
+            Assert.Null(await userManager.FindByLoginAsync(SiteSsoOptions.Scheme, bob.Subject));
+            Assert.Null(await userManager.FindByNameAsync("bob"));
+            Assert.Null(await userManager.FindByEmailAsync("bob@onebiz.test"));
+            Assert.Null(await userManager.FindByLoginAsync(SiteSsoOptions.Scheme, otherOrgAdmin.Subject));
+            Assert.Null(await userManager.FindByNameAsync("carol"));
+            Assert.Null(await userManager.FindByEmailAsync("carol@onebiz.test"));
+        });
+    }
+
+    [Fact]
+    public async Task LocalLoginIsDisabledOnSiteAndSiteAdminPostDoesNotSignIn()
+    {
+        const string slug = "local-disabled-bakery";
+        const string shellName = "local_disabled_bakery";
+        const string knownPassword = "BreakGlass!Password123456";
+        await fixture.ProvisionSiteAsync(slug, "Local Disabled Bakery", Ct);
+
+        // Bypass the single-provider redirect with externalLoginError=1 to inspect the rendered login page.
+        using var client = fixture.CreateSitesClient(handleCookies: true);
+        using var loginPage = await client.GetAsync($"/{slug}/Login?externalLoginError=1", Ct);
+        Assert.Equal(HttpStatusCode.OK, loginPage.StatusCode);
+        var loginHtml = await loginPage.Content.ReadAsStringAsync(Ct);
+        Assert.DoesNotContain("type=\"password\"", loginHtml, StringComparison.OrdinalIgnoreCase);
+
+        // Give site-admin a known password and mint a valid antiforgery pair for POST /{slug}/Login.
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+        string? antiforgeryToken = null;
+        string? antiforgeryCookieHeader = null;
+        var scope = await shellHost.GetScopeAsync(shellName);
+        await scope.UsingAsync(async tenantScope =>
+        {
+            var userManager = tenantScope.ServiceProvider.GetRequiredService<UserManager<IUser>>();
+            var siteAdmin = await userManager.FindByNameAsync("site-admin");
+            Assert.NotNull(siteAdmin);
+            var resetToken = await userManager.GeneratePasswordResetTokenAsync(siteAdmin);
+            var resetResult = await userManager.ResetPasswordAsync(siteAdmin, resetToken, knownPassword);
+            Assert.True(resetResult.Succeeded, string.Join("; ", resetResult.Errors.Select(e => e.Description)));
+
+            var antiforgery = tenantScope.ServiceProvider.GetRequiredService<IAntiforgery>();
+            var httpContext = new DefaultHttpContext
+            {
+                RequestServices = tenantScope.ServiceProvider,
+            };
+            httpContext.Request.Scheme = "https";
+            httpContext.Request.Host = new HostString("localhost", 7010);
+            httpContext.Request.PathBase = $"/{slug}";
+            var tokens = antiforgery.GetAndStoreTokens(httpContext);
+            antiforgeryToken = tokens.RequestToken;
+            antiforgeryCookieHeader = httpContext.Response.Headers.SetCookie.FirstOrDefault();
+        });
+
+        Assert.False(string.IsNullOrWhiteSpace(antiforgeryToken));
+        Assert.False(string.IsNullOrWhiteSpace(antiforgeryCookieHeader));
+
+        using var postClient = fixture.CreateSitesClient(handleCookies: true);
+        using var postRequest = new HttpRequestMessage(HttpMethod.Post, $"/{slug}/Login")
+        {
+            Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["LoginForm.UserName"] = "site-admin",
+                ["LoginForm.Password"] = knownPassword,
+                ["__RequestVerificationToken"] = antiforgeryToken!,
+            }),
+        };
+        postRequest.Headers.Add("Cookie", antiforgeryCookieHeader!.Split(';', 2)[0]);
+
+        using var postResponse = await postClient.SendAsync(postRequest, Ct);
+        var postSetCookies = postResponse.Headers.TryGetValues("Set-Cookie", out var rawCookies)
+            ? rawCookies.ToArray()
+            : [];
+        Assert.DoesNotContain(postSetCookies, c => ExtractCookieName(c).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase));
+
+        using var adminAttempt = await postClient.GetAsync($"/{slug}/admin", Ct);
+        Assert.Equal(HttpStatusCode.Found, adminAttempt.StatusCode);
+    }
+
+    [Fact]
+    public async Task DefaultTenantHasNoOneBizSchemeAndSsoFeatureIsNotEnabled()
+    {
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+        var defaultScope = await shellHost.GetScopeAsync(ShellSettings.DefaultShellName);
+        await defaultScope.UsingAsync(async scope =>
+        {
+            var descriptorManager = scope.ServiceProvider.GetRequiredService<IShellDescriptorManager>();
+            var descriptor = await descriptorManager.GetShellDescriptorAsync();
+            Assert.DoesNotContain(descriptor.Features, f => string.Equals(f.Id, "OneBiz.Website.Sso", StringComparison.Ordinal));
+
+            var schemeProvider = scope.ServiceProvider.GetRequiredService<IAuthenticationSchemeProvider>();
+            var scheme = await schemeProvider.GetSchemeAsync(SiteSsoOptions.Scheme);
+            Assert.Null(scheme);
+        });
+
+        using var client = fixture.CreateSitesClient(handleCookies: false);
+        using var adminResponse = await client.GetAsync("/host/admin", Ct);
+        Assert.Equal(HttpStatusCode.Found, adminResponse.StatusCode);
+        Assert.NotNull(adminResponse.Headers.Location);
+        Assert.Contains("/host/Login", adminResponse.Headers.Location.ToString(), StringComparison.OrdinalIgnoreCase);
+
+        using var loginResponse = await client.GetAsync(adminResponse.Headers.Location, Ct);
+        Assert.Equal(HttpStatusCode.OK, loginResponse.StatusCode);
+        var loginHtml = await loginResponse.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("type=\"password\"", loginHtml, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ProvisioningAppliesSsoToSiteWithoutFeatureAndSecondPutChangesNothing()
+    {
+        const string slug = "legacy-recipe-bakery";
+        const string shellName = "legacy_recipe_bakery";
+        await fixture.ProvisionSiteAsync(slug, "Legacy Recipe Bakery", Ct);
+
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+
+        // Simulate a site created by the pre-SSO recipe: disable the SSO features and reset site login settings.
+        var disableScope = await shellHost.GetScopeAsync(shellName);
+        await disableScope.UsingAsync(async scope =>
+        {
+            var featuresManager = scope.ServiceProvider.GetRequiredService<IShellFeaturesManager>();
+            var enabled = await featuresManager.GetEnabledFeaturesAsync();
+            var toDisable = enabled
+                .Where(f => f.Id is "OneBiz.Website.Sso" or "OrchardCore.Users.ExternalAuthentication")
+                .ToArray();
+            await featuresManager.DisableFeaturesAsync(toDisable, force: true);
+        });
+
+        var resetSettingsScope = await shellHost.GetScopeAsync(shellName);
+        await resetSettingsScope.UsingAsync(async scope =>
+        {
+            var siteService = scope.ServiceProvider.GetRequiredService<ISiteService>();
+            var site = await siteService.LoadSiteSettingsAsync();
+            site.Put(new LoginSettings { DisableLocalLogin = false });
+            site.Put(new ExternalLoginSettings { UseExternalProviderIfOnlyOneDefined = false });
+            site.Put(new ExternalRegistrationSettings
+            {
+                DisableNewRegistrations = true,
+                NoPassword = false,
+                NoUsername = false,
+                NoEmail = false,
+            });
+            await siteService.UpdateSiteSettingsAsync(site);
+            scope.ServiceProvider.GetRequiredService<IShellReleaseManager>().RequestRelease();
+        });
+
+        // Confirm the feature is off before reconciliation.
+        var beforeScope = await shellHost.GetScopeAsync(shellName);
+        await beforeScope.UsingAsync(async scope =>
+        {
+            var descriptorManager = scope.ServiceProvider.GetRequiredService<IShellDescriptorManager>();
+            var descriptor = await descriptorManager.GetShellDescriptorAsync();
+            Assert.DoesNotContain(descriptor.Features, f => f.Id == "OneBiz.Website.Sso");
+        });
+
+        // First PUT brings the running legacy site to full SSO state.
+        await fixture.ProvisionSiteAsync(slug, "Legacy Recipe Bakery", Ct);
+
+        int serialAfterFirstPut = 0;
+        var afterFirstScope = await shellHost.GetScopeAsync(shellName);
+        await afterFirstScope.UsingAsync(async scope =>
+        {
+            var descriptorManager = scope.ServiceProvider.GetRequiredService<IShellDescriptorManager>();
+            var descriptor = await descriptorManager.GetShellDescriptorAsync();
+            serialAfterFirstPut = descriptor.SerialNumber;
+            Assert.Contains(descriptor.Features, f => f.Id == "OneBiz.Website.Sso");
+            Assert.Contains(descriptor.Features, f => f.Id == "OrchardCore.Users.ExternalAuthentication");
+
+            var siteService = scope.ServiceProvider.GetRequiredService<ISiteService>();
+            var site = await siteService.GetSiteSettingsAsync();
+            Assert.True(site.TryGet<LoginSettings>(out var loginSettings) && loginSettings!.DisableLocalLogin);
+            Assert.True(site.TryGet<ExternalLoginSettings>(out var externalLogin) && externalLogin!.UseExternalProviderIfOnlyOneDefined);
+            Assert.True(site.TryGet<ExternalRegistrationSettings>(out var externalReg));
+            Assert.False(externalReg!.DisableNewRegistrations);
+            Assert.True(externalReg.NoPassword);
+            Assert.True(externalReg.NoUsername);
+            Assert.True(externalReg.NoEmail);
+        });
+
+        // Verify the migrated site immediately redirects /admin to the IdP.
+        using var verifyClient = fixture.CreateSitesClient(handleCookies: true);
+        var (migratedAuthUri, _) = await StartAdminChallengeAsync(verifyClient, slug);
+        Assert.Equal($"{StubOidcIdp.DefaultAuthority}/protocol/openid-connect/auth", migratedAuthUri.GetLeftPart(UriPartial.Path));
+
+        Assert.True(shellHost.TryGetSettings(shellName, out var shellSettings));
+        var tablePrefix = shellSettings["TablePrefix"]!;
+        var versionAfterFirstPut = await fixture.ReadSiteSettingsDocumentVersionAsync(tablePrefix, Ct);
+
+        // Second identical PUT must change neither shell descriptor nor SiteSettings document.
+        await fixture.ProvisionSiteAsync(slug, "Legacy Recipe Bakery", Ct);
+
+        var afterSecondScope = await shellHost.GetScopeAsync(shellName);
+        await afterSecondScope.UsingAsync(async scope =>
+        {
+            var descriptorManager = scope.ServiceProvider.GetRequiredService<IShellDescriptorManager>();
+            var descriptor = await descriptorManager.GetShellDescriptorAsync();
+            Assert.Equal(serialAfterFirstPut, descriptor.SerialNumber);
+        });
+
+        var versionAfterSecondPut = await fixture.ReadSiteSettingsDocumentVersionAsync(tablePrefix, Ct);
+        Assert.Equal(versionAfterFirstPut, versionAfterSecondPut);
+    }
+
+    private static async Task<(Uri AuthorizeUri, string[] SetCookies)> StartAdminChallengeAsync(HttpClient client, string slug)
+    {
+        using var adminResponse = await client.GetAsync($"/{slug}/admin", Ct);
+        Assert.Equal(HttpStatusCode.Found, adminResponse.StatusCode);
+        Assert.NotNull(adminResponse.Headers.Location);
+
+        using var loginResponse = await client.GetAsync(adminResponse.Headers.Location, Ct);
+        Assert.Equal(HttpStatusCode.Found, loginResponse.StatusCode);
+        Assert.NotNull(loginResponse.Headers.Location);
+
+        var setCookies = loginResponse.Headers.TryGetValues("Set-Cookie", out var headers)
+            ? headers.ToArray()
+            : [];
+        return (loginResponse.Headers.Location, setCookies);
+    }
+
+    private static Task<HttpResponseMessage> PostOidcCallbackAsync(
+        HttpClient client,
+        string slug,
+        string code,
+        string state) =>
+        client.PostAsync(
+            $"/{slug}/signin-oidc",
+            new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["code"] = code,
+                ["state"] = state,
+            }),
+            Ct);
+
+    private static string ExtractCookieName(string setCookieHeader)
+    {
+        var semicolon = setCookieHeader.IndexOf(';');
+        var pair = semicolon >= 0 ? setCookieHeader[..semicolon] : setCookieHeader;
+        var equals = pair.IndexOf('=');
+        return (equals >= 0 ? pair[..equals] : pair).Trim();
+    }
+}
+
+public sealed class MissingSiteSsoConfigurationTests : IAsyncLifetime
+{
+    private const string PostgresImage = "postgres:18.6";
+    private const string ProvisioningIssuer = "https://keycloak.test/realms/onebiz";
+    private const string ProvisioningAudience = "onebiz-website";
+    private const string ProvisioningClientId = "onebiz-site-provisioner";
+
+    private static readonly SymmetricSecurityKey ProvisioningSigningKey =
+        new(Encoding.UTF8.GetBytes("website-missing-sso-test-signing-key-256"));
+
+    private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder(PostgresImage)
+        .WithDatabase("website")
+        .Build();
+
+    private readonly string _appDataPath = Path.Combine(
+        Path.GetTempPath(), $"onebiz-website-nosso-tests-{Guid.NewGuid():N}");
+
+    private readonly CapturingLoggerProvider _logs = new();
+    private WebApplicationFactory<Program>? _root;
+    private WebApplicationFactory<Program>? _factory;
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync()
+    {
+        await _postgres.StartAsync();
+
+        var root = new WebApplicationFactory<Program>();
+        var factory = root.WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting("hostBuilder:reloadConfigOnChange", "false");
+            builder.UseSetting("ConnectionStrings:websitedb", _postgres.GetConnectionString());
+            builder.UseSetting("OrchardCore:OrchardCore_AutoSetup:Tenants:0:AdminPassword", "OneBizHostAdminPass!1234567890ab");
+            builder.UseSetting("OneBiz:Provisioning:Authority", ProvisioningIssuer);
+            builder.ConfigureLogging(logging => logging.AddProvider(_logs));
+            builder.ConfigureServices(services =>
+            {
+                services.PostConfigure<ShellOptions>(options => options.ShellsApplicationDataPath = _appDataPath);
+                services.Configure<JwtBearerOptions>("OneBizProvisioning", options =>
+                {
+                    var config = new OpenIdConnectConfiguration { Issuer = ProvisioningIssuer };
+                    config.SigningKeys.Add(ProvisioningSigningKey);
+                    options.Configuration = config;
+                });
+            });
+        });
+
+        _root = root;
+        _factory = factory;
+
+        using var warmup = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var shellHost = _factory.Services.GetRequiredService<IShellHost>();
+        var stopwatch = Stopwatch.StartNew();
+        while (stopwatch.Elapsed < TimeSpan.FromSeconds(60))
+        {
+            if (shellHost.TryGetSettings(ShellSettings.DefaultShellName, out var defaultSettings)
+                && defaultSettings.IsRunning())
+            {
+                break;
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(200));
+        }
+
+        Assert.True(
+            shellHost.TryGetSettings(ShellSettings.DefaultShellName, out var ready) && ready.IsRunning(),
+            "Default tenant did not reach Running state within 60 seconds.");
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_factory is not null)
+        {
+            await _factory.DisposeAsync();
+        }
+
+        if (_root is not null)
+        {
+            await _root.DisposeAsync();
+        }
+
+        await _postgres.DisposeAsync();
+        _logs.Dispose();
+
+        if (Directory.Exists(_appDataPath))
+        {
+            Directory.Delete(_appDataPath, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MissingSiteSsoConfigurationRegistersNoSchemeLogsWarningOnceAndServesPublicPages()
+    {
+        const string slug = "unconfigured-sso-bakery";
+        const string shellName = "unconfigured_sso_bakery";
+
+        using var authed = _factory!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        authed.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateProvisioningToken());
+        using var putResponse = await authed.PutAsJsonAsync($"/host/api/onebiz/sites/{slug}", new
+        {
+            name = "Unconfigured SSO Bakery",
+            enabled = true,
+            commerce = (object?)null,
+        }, Ct);
+        Assert.Equal(HttpStatusCode.OK, putResponse.StatusCode);
+
+        // Public pages still return 200 OK.
+        using var anonymous = _factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var home = await anonymous.GetAsync($"/{slug}/", Ct);
+        Assert.Equal(HttpStatusCode.OK, home.StatusCode);
+        var homeHtml = await home.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("Unconfigured SSO Bakery", homeHtml, StringComparison.Ordinal);
+
+        // No OneBiz scheme registered in the tenant shell.
+        var shellHost = _factory.Services.GetRequiredService<IShellHost>();
+        var scope = await shellHost.GetScopeAsync(shellName);
+        await scope.UsingAsync(async tenantScope =>
+        {
+            var schemeProvider = tenantScope.ServiceProvider.GetRequiredService<IAuthenticationSchemeProvider>();
+            Assert.Null(await schemeProvider.GetSchemeAsync(SiteSsoOptions.Scheme));
+        });
+
+        // Login page fails closed: no password form and no external redirect.
+        using var loginPage = await anonymous.GetAsync($"/{slug}/Login", Ct);
+        Assert.Equal(HttpStatusCode.OK, loginPage.StatusCode);
+        var loginHtml = await loginPage.Content.ReadAsStringAsync(Ct);
+        Assert.DoesNotContain("type=\"password\"", loginHtml, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("OneBiz", loginHtml, StringComparison.Ordinal);
+
+        // Warning was logged exactly once across shell activation and reload.
+        var ssoWarnings = _logs.Entries
+            .Where(e => e.Level == LogLevel.Warning && e.Message.Contains("OneBiz:SiteSso", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Single(ssoWarnings);
+    }
+
+    private static string CreateProvisioningToken()
+    {
+        var claims = new Dictionary<string, object>
+        {
+            ["azp"] = ProvisioningClientId,
+            ["sub"] = "service-account-onebiz-site-provisioner",
+        };
+
+        return new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = ProvisioningIssuer,
+            Audience = ProvisioningAudience,
+            Expires = DateTime.UtcNow.AddMinutes(5),
+            Claims = claims,
+            SigningCredentials = new SigningCredentials(ProvisioningSigningKey, SecurityAlgorithms.HmacSha256),
+        });
+    }
+}
+
+internal sealed record StubOidcUser(
+    string Subject,
+    string PreferredUsername,
+    string Email,
+    bool EmailVerified,
+    string[] Organizations,
+    string[] RealmRoles);
+
+internal sealed class StubOidcIdp : IDisposable
+{
+    public const string DefaultAuthority = "https://idp.test/realms/onebiz";
+    private const string KeyId = "stub-rsa-key-1";
+
+    private readonly RSA _rsa = RSA.Create(2048);
+    private readonly RsaSecurityKey _signingKey;
+    private readonly string _expectedClientId;
+    private readonly string _expectedClientSecret;
+    private readonly ConcurrentDictionary<string, IssuedCode> _codes = new(StringComparer.Ordinal);
+
+    public StubOidcIdp(string expectedClientId, string expectedClientSecret)
+    {
+        _expectedClientId = expectedClientId;
+        _expectedClientSecret = expectedClientSecret;
+        _signingKey = new RsaSecurityKey(_rsa) { KeyId = KeyId };
+    }
+
+    public (string Code, string State) IssueAuthorizationCode(Uri authorizeRedirectUri, StubOidcUser user)
+    {
+        var query = QueryHelpers.ParseQuery(authorizeRedirectUri.Query);
+        var state = query["state"].ToString();
+        var nonce = query["nonce"].ToString();
+        var codeChallenge = query["code_challenge"].ToString();
+        var redirectUri = query["redirect_uri"].ToString();
+
+        var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
+        _codes[code] = new IssuedCode(user, nonce, codeChallenge, redirectUri);
+        return (code, state);
+    }
+
+    public HttpMessageHandler CreateBackchannelHandler() => new StubBackchannelHandler(this);
+
+    private async Task<HttpResponseMessage> HandleBackchannelRequestAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        var url = request.RequestUri?.GetLeftPart(UriPartial.Path);
+
+        if (request.Method == HttpMethod.Get && string.Equals(url, $"{DefaultAuthority}/.well-known/openid-configuration", StringComparison.Ordinal))
+        {
+            var discovery = new
+            {
+                issuer = DefaultAuthority,
+                authorization_endpoint = $"{DefaultAuthority}/protocol/openid-connect/auth",
+                token_endpoint = $"{DefaultAuthority}/protocol/openid-connect/token",
+                jwks_uri = $"{DefaultAuthority}/protocol/openid-connect/certs",
+                response_types_supported = new[] { "code" },
+                subject_types_supported = new[] { "public" },
+                id_token_signing_alg_values_supported = new[] { "RS256" },
+            };
+            return JsonResponse(discovery);
+        }
+
+        if (request.Method == HttpMethod.Get && string.Equals(url, $"{DefaultAuthority}/protocol/openid-connect/certs", StringComparison.Ordinal))
+        {
+            var publicParams = _rsa.ExportParameters(includePrivateParameters: false);
+            var jwks = new
+            {
+                keys = new[]
+                {
+                    new
+                    {
+                        kty = "RSA",
+                        use = "sig",
+                        kid = KeyId,
+                        alg = "RS256",
+                        n = Base64UrlEncoder.Encode(publicParams.Modulus!),
+                        e = Base64UrlEncoder.Encode(publicParams.Exponent!),
+                    },
+                },
+            };
+            return JsonResponse(jwks);
+        }
+
+        if (request.Method == HttpMethod.Post && string.Equals(url, $"{DefaultAuthority}/protocol/openid-connect/token", StringComparison.Ordinal))
+        {
+            var body = await request.Content!.ReadAsStringAsync(ct);
+            var form = QueryHelpers.ParseQuery(body);
+            var code = form["code"].ToString();
+            var clientId = form["client_id"].ToString();
+            var clientSecret = form["client_secret"].ToString();
+            var redirectUri = form["redirect_uri"].ToString();
+            var codeVerifier = form["code_verifier"].ToString();
+
+            if (!string.Equals(clientId, _expectedClientId, StringComparison.Ordinal)
+                || !string.Equals(clientSecret, _expectedClientSecret, StringComparison.Ordinal)
+                || !_codes.TryRemove(code, out var issued)
+                || !string.Equals(redirectUri, issued.RedirectUri, StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("""{"error":"invalid_grant"}""", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            var computedChallenge = Base64UrlEncoder.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(codeVerifier)));
+            if (!string.Equals(computedChallenge, issued.CodeChallenge, StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("""{"error":"invalid_grant","error_description":"PKCE mismatch"}""", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            var credentials = new SigningCredentials(_signingKey, SecurityAlgorithms.RsaSha256);
+            var handler = new JsonWebTokenHandler();
+            var now = DateTime.UtcNow;
+
+            var idToken = handler.CreateToken(new SecurityTokenDescriptor
+            {
+                Issuer = DefaultAuthority,
+                Audience = _expectedClientId,
+                IssuedAt = now,
+                NotBefore = now,
+                Expires = now.AddMinutes(5),
+                SigningCredentials = credentials,
+                Claims = new Dictionary<string, object>
+                {
+                    ["sub"] = issued.User.Subject,
+                    ["preferred_username"] = issued.User.PreferredUsername,
+                    ["email"] = issued.User.Email,
+                    ["email_verified"] = issued.User.EmailVerified,
+                    ["nonce"] = issued.Nonce,
+                },
+            });
+
+            var accessToken = handler.CreateToken(new SecurityTokenDescriptor
+            {
+                Issuer = DefaultAuthority,
+                Audience = _expectedClientId,
+                IssuedAt = now,
+                NotBefore = now,
+                Expires = now.AddMinutes(5),
+                SigningCredentials = credentials,
+                Claims = new Dictionary<string, object>
+                {
+                    ["sub"] = issued.User.Subject,
+                    ["organization"] = issued.User.Organizations,
+                    ["realm_access"] = new Dictionary<string, object>
+                    {
+                        ["roles"] = issued.User.RealmRoles,
+                    },
+                },
+            });
+
+            return JsonResponse(new
+            {
+                token_type = "Bearer",
+                expires_in = 300,
+                id_token = idToken,
+                access_token = accessToken,
+            });
+        }
+
+        return new HttpResponseMessage(HttpStatusCode.NotFound);
+    }
+
+    private static HttpResponseMessage JsonResponse(object payload) =>
+        new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+        };
+
+    public void Dispose() => _rsa.Dispose();
+
+    private sealed record IssuedCode(StubOidcUser User, string Nonce, string CodeChallenge, string RedirectUri);
+
+    private sealed class StubBackchannelHandler(StubOidcIdp idp) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            idp.HandleBackchannelRequestAsync(request, cancellationToken);
+    }
+}
+
+internal sealed class CapturingLoggerProvider : ILoggerProvider
+{
+    private readonly ConcurrentQueue<CapturedLogEntry> _entries = new();
+
+    public IReadOnlyCollection<CapturedLogEntry> Entries => _entries.ToArray();
+
+    public ILogger CreateLogger(string categoryName) => new CapturingLogger(_entries);
+
+    public void Dispose()
+    {
+    }
+
+    private sealed class CapturingLogger(ConcurrentQueue<CapturedLogEntry> entries) : ILogger
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            entries.Enqueue(new CapturedLogEntry(logLevel, formatter(state, exception)));
+    }
+}
+
+internal sealed record CapturedLogEntry(LogLevel Level, string Message);

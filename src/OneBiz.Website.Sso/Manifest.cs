@@ -6,5 +6,6 @@ using OrchardCore.Modules.Manifest;
     Author = "OneBiz",
     Version = "1.0.0",
     Description = "Keycloak single sign-on into the admin of a OneBiz tenant website.",
-    Category = "OneBiz"
+    Category = "OneBiz",
+    Dependencies = ["OrchardCore.Users.ExternalAuthentication"]
 )]

@@ -11,6 +11,7 @@ using OrchardCore.Environment.Shell.Models;
 using OrchardCore.Locking.Distributed;
 using OrchardCore.Settings;
 using OrchardCore.Setup.Services;
+using OrchardCore.Users.Models;
 
 namespace OneBiz.Website.Provisioning;
 
@@ -37,6 +38,8 @@ internal sealed partial class SiteProvisioningService(
     ILogger<SiteProvisioningService> logger)
 {
     public const string StorefrontRecipeName = "OneBizStorefront";
+    public const string SsoFeatureId = "OneBiz.Website.Sso";
+    public const string ExternalAuthenticationFeatureId = "OrchardCore.Users.ExternalAuthentication";
     private const string SiteNameSettingKey = "OneBizSiteName";
     private const string AdminUsername = "site-admin";
     private const string SiteTimeZone = "UTC";
@@ -83,6 +86,7 @@ internal sealed partial class SiteProvisioningService(
                 return failure;
             }
 
+            await EnsureSsoFeaturesEnabledAsync(shellName);
             await ApplySiteSettingsAsync(shellName, name, commerce);
             LogSiteCreated(logger, slug, shellName);
             return SitePutOutcome.Ok(new SiteProvisioningResponse(slug, name, "running", Created: true));
@@ -107,6 +111,7 @@ internal sealed partial class SiteProvisioningService(
                 return failure;
             }
 
+            await EnsureSsoFeaturesEnabledAsync(shellName);
             await ApplySiteSettingsAsync(shellName, name, commerce);
             LogSiteCreated(logger, slug, shellName);
             return SitePutOutcome.Ok(new SiteProvisioningResponse(slug, name, "running", Created: true));
@@ -134,6 +139,7 @@ internal sealed partial class SiteProvisioningService(
             LogSiteEnabled(logger, slug, shellName);
         }
 
+        await EnsureSsoFeaturesEnabledAsync(shellName);
         await ApplySiteSettingsAsync(shellName, name, commerce);
         return SitePutOutcome.Ok(new SiteProvisioningResponse(slug, name, "running", Created: false));
     }
@@ -352,6 +358,34 @@ internal sealed partial class SiteProvisioningService(
     private static string GenerateShellSecret() =>
         Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
 
+    private async Task EnsureSsoFeaturesEnabledAsync(string shellName)
+    {
+        var shellScope = await shellHost.GetScopeAsync(shellName);
+        await shellScope.UsingAsync(async scope =>
+        {
+            var featuresManager = scope.ServiceProvider.GetRequiredService<IShellFeaturesManager>();
+            var enabledFeatures = await featuresManager.GetEnabledFeaturesAsync();
+            var enabledIds = enabledFeatures.Select(f => f.Id).ToHashSet(StringComparer.Ordinal);
+            if (enabledIds.Contains(SsoFeatureId) && enabledIds.Contains(ExternalAuthenticationFeatureId))
+            {
+                return;
+            }
+
+            var availableFeatures = await featuresManager.GetAvailableFeaturesAsync();
+            var ssoFeatures = availableFeatures
+                .Where(f => string.Equals(f.Id, SsoFeatureId, StringComparison.Ordinal))
+                .ToArray();
+            if (ssoFeatures.Length == 0)
+            {
+                throw new InvalidOperationException($"Feature '{SsoFeatureId}' is not available for shell '{shellName}'.");
+            }
+
+            // Enabling with force: true pulls in OrchardCore.Users.ExternalAuthentication and reloads the shell;
+            // site settings are written in a separate scope afterwards.
+            await featuresManager.EnableFeaturesAsync(ssoFeatures, force: true);
+        });
+    }
+
     private async Task ApplySiteSettingsAsync(string shellName, string siteName, ValidatedCommerce? commerce)
     {
         var shellScope = await shellHost.GetScopeAsync(shellName);
@@ -361,6 +395,8 @@ internal sealed partial class SiteProvisioningService(
             var site = await siteService.LoadSiteSettingsAsync();
 
             var changed = false;
+            var releaseShell = false;
+
             if (!string.Equals(site.SiteName, siteName, StringComparison.Ordinal))
             {
                 site.SiteName = siteName;
@@ -390,9 +426,51 @@ internal sealed partial class SiteProvisioningService(
                 changed = true;
             }
 
+            var hasLoginSettings = site.TryGet<LoginSettings>(out var loginSettings);
+            loginSettings ??= new LoginSettings();
+            if (!hasLoginSettings || !loginSettings.DisableLocalLogin)
+            {
+                loginSettings.DisableLocalLogin = true;
+                site.Put(loginSettings);
+                changed = true;
+            }
+
+            var hasExternalLoginSettings = site.TryGet<ExternalLoginSettings>(out var externalLoginSettings);
+            externalLoginSettings ??= new ExternalLoginSettings();
+            if (!hasExternalLoginSettings || !externalLoginSettings.UseExternalProviderIfOnlyOneDefined)
+            {
+                externalLoginSettings.UseExternalProviderIfOnlyOneDefined = true;
+                site.Put(externalLoginSettings);
+                changed = true;
+                // ExternalLoginFormEvents consumes singleton IOptions<ExternalLoginOptions>, so release the shell
+                // once when this setting changes (matching Orchard's ExternalLoginSettingsDisplayDriver).
+                releaseShell = true;
+            }
+
+            var hasExternalRegistrationSettings = site.TryGet<ExternalRegistrationSettings>(out var externalRegistrationSettings);
+            externalRegistrationSettings ??= new ExternalRegistrationSettings();
+            if (!hasExternalRegistrationSettings
+                || externalRegistrationSettings.DisableNewRegistrations
+                || !externalRegistrationSettings.NoPassword
+                || !externalRegistrationSettings.NoUsername
+                || !externalRegistrationSettings.NoEmail)
+            {
+                externalRegistrationSettings.DisableNewRegistrations = false;
+                externalRegistrationSettings.NoPassword = true;
+                externalRegistrationSettings.NoUsername = true;
+                externalRegistrationSettings.NoEmail = true;
+                site.Put(externalRegistrationSettings);
+                changed = true;
+            }
+
             if (changed)
             {
                 await siteService.UpdateSiteSettingsAsync(site);
+            }
+
+            if (releaseShell)
+            {
+                scope.ServiceProvider.GetRequiredService<IShellReleaseManager>().RequestRelease();
             }
         });
     }
@@ -452,7 +530,7 @@ internal sealed partial class SiteProvisioningService(
 
     /// <summary>
     /// Random password meeting ASP.NET Identity's default complexity policy (length, upper, lower, digit, symbol).
-    /// Never stored or logged; local admin login is replaced by SSO in the next step.
+    /// The local <c>site-admin</c> account remains as a break-glass account for operators, unusable while local login is disabled.
     /// </summary>
     private static string GenerateAdminPassword()
     {
