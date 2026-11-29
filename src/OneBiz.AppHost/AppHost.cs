@@ -9,6 +9,7 @@ var postgres = builder.AddPostgres("postgres")
     .WithDataVolume()
     .WithPgAdmin();
 var platformDb = postgres.AddDatabase("platformdb");
+var websiteDb = postgres.AddDatabase("websitedb", databaseName: "website");
 
 // The platform API connects as onebiz_app: not the table owner, not a superuser, so PostgreSQL row-level
 // security applies to it. The migration service connects as the owner and gives the role this password.
@@ -113,10 +114,31 @@ var platform = builder.AddDotnetProject("platform", "../OneBiz.Platform/OneBiz.P
     .WithEnvironment("Keycloak__Provisioner__Realm", Realm)
     .WithEnvironment("Keycloak__Provisioner__ClientSecret", provisionerClientSecret);
 
+// Website: one Orchard Core host, one Orchard tenant per platform tenant (Bridge model).
+// The Default tenant is host-only (prefix "host") and stays internal; public sites are proxied at /sites/{slug}/.
+var websiteAdminPassword = Secret("website-admin-password");
+var website = builder.AddDotnetProject("website", "../OneBiz.Website/OneBiz.Website.csproj",
+        options => options.LaunchProfileName = "https")
+    .WithReference(websiteDb).WaitFor(websiteDb)
+    .WithEnvironment("OrchardCore__DatabaseProvider", "Postgres")
+    .WithEnvironment("OrchardCore__Default__RequestUrlPrefix", "host")
+    .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__AutoSetupPath", "")
+    .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__ShellName", "Default")
+    .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__SiteName", "OneBiz Website Host")
+    .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__SiteTimeZone", "UTC")
+    .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__AdminUsername", "host-admin")
+    .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__AdminEmail", "host-admin@onebiz.test")
+    .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__AdminPassword", websiteAdminPassword)
+    .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__DatabaseProvider", "Postgres")
+    .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__DatabaseTablePrefix", "oc_host")
+    .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__RecipeName", "SaaS")
+    .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__RequestUrlPrefix", "host");
+
 var gateway = builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gateway.csproj",
         options => options.LaunchProfileName = "https")
     .WithExternalHttpEndpoints()
     .WithReference(platform).WaitFor(platform)
+    .WithReference(website)
     .WithReference(redis).WaitFor(redis)
     .WithReference(rabbitmq).WaitFor(rabbitmq)
     .WithReference(keycloak).WaitFor(keycloak)
