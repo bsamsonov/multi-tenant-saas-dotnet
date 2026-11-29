@@ -285,7 +285,9 @@ API as the `onebiz-provisioner` service account (realm role `manage-clients` in 
 representation (without `secret`) only if a URI is missing. The read-modify-write runs under a PostgreSQL advisory lock
 (taken after the tenant's reconcile lock, on the same connection), so reconciles of different sites cannot overwrite each
 other. URIs are never removed, so a disabled site keeps them. Keycloak re-imports the realm on every stand start and the
-client comes back without site URIs; the startup resync reconciles every tenant and registers all running sites again. A
+client comes back without site URIs; the startup resync reconciles every tenant and registers all running sites again. The dev
+stand re-imports the realm on every Keycloak start and the platform re-registers only on its own start, so restarting
+Keycloak alone leaves the sites without redirect URIs until the platform restarts or the site is reconciled again. A
 Keycloak failure fails the reconcile before the website `PUT`: 5xx and network errors retry like the website calls, 4xx go to
 the error queue.
 
