@@ -12,17 +12,26 @@ identity, tenants, plans and module entitlements, billing, integration events, i
 
 ---
 
-## The one thing to look at (planned demo)
+## The one thing to look at (demo)
 
-1. Sign up "Bakery A" on the **Free** plan. The control plane creates an organization in Keycloak,
-   a tenant record and a dedicated commerce instance.
-2. Log in once and move between the CRM, the store admin and the website builder without logging in again.
-3. Open **Website** and get `403` with an upgrade prompt. Upgrade to **Growth** and the module opens at once,
-   with the tenant's site provisioned in Orchard Core.
-4. Buy something on the storefront. An `order.placed` event updates Customer 360, a commission entry
-   goes to the ledger at the plan's rate, and the owner gets an email.
-5. Switch to "Bakery B". None of A's data is visible. Remove the RLS policy and watch the isolation test fail.
-6. Open the Aspire dashboard to see one trace from the storefront to the ledger, tagged with `tenant_id`.
+Start the stand (see "Local development"), open `https://localhost:7008` and log in as `alice` / `demo`.
+`bakery-a` and `bakery-b` are seeded, each with its own Medusa store and database.
+
+1. Sign up a new business with Platform `POST /api/tenants` (`{ "slug": "bakery-c", "name": "Bakery C" }`).
+   The control plane creates the tenant record on the **Free** plan and an organization in Keycloak, and the new tenant
+   shows up in the tenant switcher. Commerce stores are declared in the AppHost, so a tenant created at runtime gets
+   `404` from commerce until a store is added there.
+2. Log in once and move between the CRM, the Medusa store admin and the Orchard site admin without logging in again.
+3. In `bakery-a` on Free, open **Website** and get `403` with an upgrade prompt. Upgrade to **Growth** and the module
+   opens at once; the platform provisions the tenant's site at `https://bakery-a.dev.localhost:7010/`.
+4. Buy something through the store API behind the gateway (`/apps/commerce/store`, cart and checkout; the site shows
+   products but has no cart). The `order.placed` event updates Customer 360, a captured payment adds a commission entry
+   at the plan's rate, and the owner gets an email (MailPit).
+5. Switch to `bakery-b`. None of A's data is visible. Remove the RLS policy and watch
+   `tests/OneBiz.IsolationTests` fail.
+6. Open the Aspire dashboard: one trace runs from the Medusa store through RabbitMQ to the platform handler and the
+   ledger insert, and every platform span carries `onebiz.tenant_id`
+   (`aspire otel traces platform --search <order id>`).
 
 ---
 
