@@ -29,6 +29,8 @@ public sealed class ChangePlanTests(PlatformApiFactory factory) : IClassFixture<
         Assert.Equal(tenant.Slug, body.Slug);
         Assert.Equal("growth", body.Plan.Code);
         Assert.Equal(["crm", "commerce", "inventory", "website"], body.Plan.Modules);
+        // The answer replaces the shell's tenant, so it carries the site links of the new plan as well.
+        Assert.Equal($"https://{tenant.Slug}.dev.localhost:7010/admin", body.Website?.AdminUrl);
         var current = await client.GetFromJsonAsync<TenantDto>(new Uri("/api/tenant", UriKind.Relative), Ct);
         Assert.NotNull(current?.Plan);
         Assert.Equal("growth", current.Plan.Code);
@@ -205,7 +207,9 @@ public sealed class ChangePlanTests(PlatformApiFactory factory) : IClassFixture<
         Assert.Null(subscription.EndedAt);
     }
 
-    private sealed record TenantDto(string Slug, PlanDto? Plan);
+    private sealed record TenantDto(string Slug, PlanDto? Plan, WebsiteDto? Website = null);
+
+    private sealed record WebsiteDto(string Url, string AdminUrl);
 
     private sealed record PlanDto(string Code, string[] Modules);
 

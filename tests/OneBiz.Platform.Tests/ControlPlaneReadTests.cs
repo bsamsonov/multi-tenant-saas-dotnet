@@ -37,6 +37,33 @@ public sealed class ControlPlaneReadTests(PlatformApiFactory factory) : IClassFi
     }
 
     [Fact]
+    public async Task TenantOnAPlanWithTheWebsiteModuleGetsItsSiteAndAdminUrlsOnTheSiteOrigin()
+    {
+        var client = factory.CreateClientFor(["bakery-b"]);
+        client.DefaultRequestHeaders.Add("X-Tenant-Id", "bakery-b");
+
+        var tenant = await client.GetFromJsonAsync<TenantDto>(new Uri("/api/tenant", UriKind.Relative), Ct);
+
+        Assert.NotNull(tenant?.Website);
+        Assert.Equal("https://bakery-b.dev.localhost:7010/", tenant.Website.Url);
+        Assert.Equal("https://bakery-b.dev.localhost:7010/admin", tenant.Website.AdminUrl);
+    }
+
+    [Fact]
+    public async Task TenantOnAPlanWithoutTheWebsiteModuleHasNoWebsite()
+    {
+        var client = factory.CreateClientFor(["bakery-a"]);
+        client.DefaultRequestHeaders.Add("X-Tenant-Id", "bakery-a");
+
+        using var response = await client.GetAsync(new Uri("/api/tenant", UriKind.Relative), Ct);
+        var json = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // Present and null (not absent): the shell reads "not set up" from it.
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, json.GetProperty("website").ValueKind);
+    }
+
+    [Fact]
     public async Task OrganizationWithoutTenantRowIsNotFound()
     {
         var client = factory.CreateClientFor(["bakery-z"]);
@@ -48,7 +75,9 @@ public sealed class ControlPlaneReadTests(PlatformApiFactory factory) : IClassFi
 
     private sealed record PlanDto(string Code, IReadOnlyList<string> Modules);
 
-    private sealed record TenantDto(string Slug, string ReleaseChannel, ActivePlanDto? Plan);
+    private sealed record TenantDto(string Slug, string ReleaseChannel, ActivePlanDto? Plan, WebsiteDto? Website = null);
+
+    private sealed record WebsiteDto(string Url, string AdminUrl);
 
     private sealed record ActivePlanDto(string Code, IReadOnlyList<string> Modules);
 }

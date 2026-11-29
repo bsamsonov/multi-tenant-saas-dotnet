@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Npgsql;
 using OneBiz.Contracts;
 using OneBiz.Platform.Auth;
@@ -7,6 +8,7 @@ using OneBiz.Platform.Billing;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Entities;
 using OneBiz.Platform.Tenancy;
+using OneBiz.Platform.Websites;
 using Wolverine.EntityFrameworkCore;
 using Wolverine.Runtime;
 
@@ -23,7 +25,7 @@ internal static class SubscriptionEndpoints
 
     private static async Task<Results<Ok<TenantResponse>, ValidationProblem, ProblemHttpResult>> ChangePlanAsync(
         ChangePlanRequest request, TenantContext tenant, PlatformDbContext db, TimeProvider time,
-        IWolverineRuntime messaging, CancellationToken cancellationToken)
+        IWolverineRuntime messaging, IOptions<SiteSsoOptions> sites, CancellationToken cancellationToken)
     {
         if (!await db.Plans.AnyAsync(p => p.Code == request.PlanCode, cancellationToken))
         {
@@ -83,7 +85,7 @@ internal static class SubscriptionEndpoints
                 await outbox.PublishAsync(new SubscriptionChanged(Guid.CreateVersion7(), tenant.Id, now,
                     new SubscriptionChangedPayload(tenant.Slug, subscription.PlanCode, active?.PlanCode, subscription.Id)));
                 await db.SaveChangesAsync(ct);
-                var response = await TenantEndpoints.ProjectAsync(tenant, db, ct);
+                var response = await TenantEndpoints.ProjectAsync(tenant, db, sites.Value, ct);
                 subscriptionId = subscription.Id;
                 return TypedResults.Ok(response);
             }, // If the commit acknowledgment is lost, the new subscription also proves the outbox committed.
