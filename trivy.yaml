@@ -8,3 +8,6 @@ scan:
     - "web/shell/dist"
     - "TestResults"
     - "apps/medusa/.medusa"
+pkg:
+  # npm devDependencies (Vite, TypeScript, Vitest, ...) build the shell bundle the gateway serves; scan them too.
+  include-dev-deps: true

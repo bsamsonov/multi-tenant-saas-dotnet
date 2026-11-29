@@ -168,6 +168,7 @@ jobs:
 
       # Gate 2: any secret fails the job, whatever its severity.
       - name: Gate - secrets
+        if: ${{ !cancelled() }}
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" -w /src "$TRIVY_IMAGE" \
             fs --config trivy.yaml --scanners secret --exit-code 1 /src
