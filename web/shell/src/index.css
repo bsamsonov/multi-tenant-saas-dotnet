@@ -194,3 +194,21 @@ body {
 .facts dd {
   margin: 0;
 }
+
+.tenant-switcher {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.tenant-switcher [role='alert'] {
+  color: #ffb4a8;
+}
+
+.shell-notice {
+  margin: 0 0 0 1rem;
+  padding: 0.25rem 0.5rem;
+  background: #fff8e1;
+  color: #1f2430;
+  border-radius: 0.25rem;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { matchRoute } from './routes.ts'
+import { isOpenPath, matchOpenOrder, matchRoute } from './routes.ts'
 
 describe('matchRoute', () => {
   it.each([
@@ -44,4 +44,57 @@ describe('matchRoute', () => {
       expect(matchRoute(path)).toBeNull()
     },
   )
+})
+
+describe('matchOpenOrder', () => {
+  it('validates both segments and builds the target from them', () => {
+    expect(matchOpenOrder('/open/bakery-a/orders/order_01-X')).toEqual({
+      slug: 'bakery-a',
+      orderId: 'order_01-X',
+      target: '/apps/commerce/app/orders/order_01-X',
+    })
+    expect(matchOpenOrder('/open/bakery-a/orders/order_1/')?.orderId).toBe('order_1')
+    expect(matchOpenOrder('/open/bakery%2Da/orders/o%5F1')).toMatchObject({ slug: 'bakery-a', orderId: 'o_1' })
+  })
+
+  it('accepts the shortest and the longest slug and order id', () => {
+    expect(matchOpenOrder('/open/a1b/orders/x')).not.toBeNull()
+    expect(matchOpenOrder(`/open/${'a'.repeat(40)}/orders/${'o'.repeat(64)}`)).not.toBeNull()
+  })
+
+  it.each([
+    '/open/ab/orders/x',
+    `/open/${'a'.repeat(41)}/orders/x`,
+    '/open/Bakery/orders/x',
+    '/open/-bakery/orders/x',
+    '/open/bakery-/orders/x',
+    '/open/bak_ery/orders/x',
+    '/open/bakery-a/orders/',
+    `/open/bakery-a/orders/${'o'.repeat(65)}`,
+    '/open/bakery-a/orders/a%20b',
+    '/open/bakery-a/orders/a%2Fb',
+    '/open/bakery-a/orders/%E0%A4%A',
+    '/open/bakery-a/orders/a.b',
+    '/open/bakery-a/orders/x/y',
+    '/open/bakery-a/orders',
+    '/open/bakery-a',
+    '/open',
+    '/opened/bakery-a/orders/x',
+    '/crm/bakery-a',
+  ])('rejects %s', (path) => {
+    expect(matchOpenOrder(path)).toBeNull()
+  })
+})
+
+describe('isOpenPath', () => {
+  it.each([
+    ['/open', true],
+    ['/open/', true],
+    ['/open/x/orders/y', true],
+    ['/opened', false],
+    ['/', false],
+    ['/crm/open', false],
+  ])('%s is %s', (path, expected) => {
+    expect(isOpenPath(path)).toBe(expected)
+  })
 })

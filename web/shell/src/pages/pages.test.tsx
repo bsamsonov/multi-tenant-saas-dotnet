@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { useSessionApi } from '../session/SessionProvider.tsx'
 import { useTenant } from '../tenant/TenantProvider.tsx'
 import {
   abortable,
@@ -19,6 +20,7 @@ import {
   summary,
   tenantOn,
   useFetchMock,
+  user,
   type Handler,
 } from '../test-harness.tsx'
 import { periodQuery } from './PeriodPicker.tsx'
@@ -43,6 +45,24 @@ function Refresher() {
       Refresh tenant
     </button>
   )
+}
+
+/** Asks the session who it is again: the way a tab learns that another tab switched the tenant. */
+function SessionReloader() {
+  const session = useSessionApi()
+  return (
+    <button type="button" onClick={() => void session.reload()}>
+      Reload session
+    </button>
+  )
+}
+
+const tenantHeader = (init: RequestInit | undefined) => new Headers(init?.headers).get('X-OneBiz-Tenant') ?? ''
+
+/** /bff/user for a user in two tenants: the first answer selects bakery-a, every later one bakery-b. */
+function movingSession() {
+  let calls = 0
+  return () => ok({ ...user, tenants: ['bakery-a', 'bakery-b'], tenant: ++calls === 1 ? 'bakery-a' : 'bakery-b' })
 }
 
 function Upgrader({ planCode }: { planCode: string }) {
@@ -1000,17 +1020,17 @@ describe('concurrency 4: page state belongs to one tenant', () => {
   it('drops the data of the old tenant and never stores its late answer', async () => {
     const u = userEvent.setup()
     const slow = deferred()
-    let tenantCalls = 0
     let summaryCalls = 0
     route({
-      'GET /api/platform/tenant': () => ok(tenantOn('pro', ++tenantCalls === 1 ? 'bakery-a' : 'bakery-b')),
+      'GET /bff/user': movingSession(),
+      'GET /api/platform/tenant': (init) => ok(tenantOn('pro', tenantHeader(init))),
       [SUMMARY]: () => (++summaryCalls === 1 ? slow.promise : ok(summary({ period: '2026-10' }))),
     })
     at('/reports')
-    renderApp(<Refresher />)
+    renderApp(<SessionReloader />)
     await waitFor(() => expect(summaryCalls).toBe(1))
 
-    await u.click(screen.getByRole('button', { name: 'Refresh tenant' }))
+    await u.click(screen.getByRole('button', { name: 'Reload session' }))
     expect(await screen.findByText(/Showing 2026-10/)).toBeInTheDocument()
     await act(async () => slow.resolve(ok(summary({ period: '2026-09' }))))
     await settle()
@@ -1022,19 +1042,19 @@ describe('concurrency 4: page state belongs to one tenant', () => {
 
   it('remounts the page: the picker of the old tenant starts empty again', async () => {
     const u = userEvent.setup()
-    let tenantCalls = 0
     route({
-      'GET /api/platform/tenant': () => ok(tenantOn('pro', ++tenantCalls === 1 ? 'bakery-a' : 'bakery-b')),
+      'GET /bff/user': movingSession(),
+      'GET /api/platform/tenant': (init) => ok(tenantOn('pro', tenantHeader(init))),
       [SUMMARY]: () => ok(summary()),
       [`${SUMMARY}?period=2026-10`]: () => ok(summary({ period: '2026-10' })),
     })
     at('/reports')
-    renderApp(<Refresher />)
+    renderApp(<SessionReloader />)
     await screen.findByText(/Showing 2026-11/)
     fireEvent.change(screen.getByLabelText('Period'), { target: { value: '2026-10' } })
     await screen.findByText(/Showing 2026-10/)
 
-    await u.click(screen.getByRole('button', { name: 'Refresh tenant' }))
+    await u.click(screen.getByRole('button', { name: 'Reload session' }))
 
     await waitFor(() => expect(screen.getByLabelText('Period')).toHaveValue(''))
     expect(await screen.findByText(/Showing 2026-11/)).toBeInTheDocument()

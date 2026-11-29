@@ -1,15 +1,55 @@
+import { useEffect, useRef } from 'react'
 import { AppLink } from './components/AppLink.tsx'
 import { AppSwitcher } from './components/AppSwitcher.tsx'
 import { ModulePage } from './components/ModulePage.tsx'
-import { usePath } from './router.ts'
-import { matchRoute } from './routes.ts'
+import { TenantSwitcher } from './components/TenantSwitcher.tsx'
+import { OpenOrderPage } from './pages/OpenOrderPage.tsx'
+import { currentPath, navigate, usePath } from './router.ts'
+import { isOpenPath, matchOpenOrder, matchRoute } from './routes.ts'
 import { loginUrl } from './session/session.ts'
-import { useSession } from './session/SessionProvider.tsx'
+import { useSession, useSessionApi } from './session/SessionProvider.tsx'
 import { useTenant } from './tenant/TenantProvider.tsx'
+
+function NotFound() {
+  return (
+    <section>
+      <h1>Page not found</h1>
+      <p>
+        <AppLink href="/">Back to the dashboard</AppLink>
+      </p>
+    </section>
+  )
+}
+
+/**
+ * A sub-resource route (`/crm/{id}`) means nothing in another tenant: when the session's tenant changes (this tab's
+ * switcher or another tab's switch), the shell goes to the module's root instead of asking the new tenant for the old id.
+ */
+function useLeaveSubResourceOnTenantChange(slug: string | null) {
+  const previous = useRef(slug)
+  useEffect(() => {
+    const before = previous.current
+    previous.current = slug
+    if (before !== null && slug !== null && before !== slug) {
+      const route = matchRoute(currentPath())
+      if (route?.customerId !== undefined) {
+        navigate(route.module.path)
+      }
+    }
+  }, [slug])
+}
 
 function Main() {
   const path = usePath()
+  const session = useSession()
   const { state, refresh } = useTenant()
+  useLeaveSubResourceOnTenantChange(session.status === 'signedIn' ? session.user.tenant : null)
+
+  // The owner email's deep link works in every session state, with or without a selected tenant.
+  if (isOpenPath(path)) {
+    const open = matchOpenOrder(path)
+    return open ? <OpenOrderPage match={open} /> : <NotFound />
+  }
 
   if (state.status === 'noTenant') {
     return <p>Select a tenant to continue.</p>
@@ -28,14 +68,7 @@ function Main() {
 
   const route = matchRoute(path)
   if (!route) {
-    return (
-      <section>
-        <h1>Page not found</h1>
-        <p>
-          <AppLink href="/">Back to the dashboard</AppLink>
-        </p>
-      </section>
-    )
+    return <NotFound />
   }
 
   if (state.status === 'loading') {
@@ -54,6 +87,7 @@ function Main() {
 
 export default function App() {
   const session = useSession()
+  const sessionApi = useSessionApi()
   const { state } = useTenant()
   const plan = state.status === 'ready' ? state.tenant.plan : null
   const tenantName = state.status === 'ready' ? state.tenant.name : null
@@ -65,10 +99,19 @@ export default function App() {
         {session.status === 'signedIn' && (
           <div className="shell-user">
             <span>{session.user.userName ?? session.user.email ?? session.user.userId}</span>
+            <TenantSwitcher />
             <span className="shell-tenant">{tenantName ?? session.user.tenant ?? 'No tenant selected'}</span>
             {plan && <span className="plan-badge">{plan.name}</span>}
             <a href={session.user.logoutUrl}>Sign out</a>
           </div>
+        )}
+        {session.status === 'signedIn' && session.notice && (
+          <p className="shell-notice" role="status">
+            {session.notice}{' '}
+            <button type="button" onClick={() => sessionApi.clearNotice()}>
+              Dismiss
+            </button>
+          </p>
         )}
       </header>
       <div className="shell-body">

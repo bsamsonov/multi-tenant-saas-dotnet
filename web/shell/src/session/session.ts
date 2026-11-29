@@ -1,4 +1,4 @@
-import { apiFetch, onUnauthorized, SessionExpiredError } from '../api/http.ts'
+import { apiFetch, onTenantMismatch, onUnauthorized, SessionExpiredError } from '../api/http.ts'
 
 /** What GET /bff/user returns. */
 export interface BffUser {
@@ -13,12 +13,21 @@ export interface BffUser {
 export type SessionState =
   | { readonly status: 'loading' }
   | { readonly status: 'anonymous'; readonly message?: string }
-  | { readonly status: 'signedIn'; readonly user: BffUser }
+  | {
+      readonly status: 'signedIn'
+      readonly user: BffUser
+      /** Shown in the top bar after another tab changed the tenant (see `tenantSwitchedNotice`); absent otherwise. */
+      readonly notice?: string
+    }
 
 export const RELOGIN_KEY = 'onebiz.relogin'
 export const RELOGIN_WINDOW_MS = 30_000
 export const SESSION_ENDED_MESSAGE = 'Your session has ended. Sign in again.'
 export const SESSION_FAILED_MESSAGE = 'Could not load your session. Try again.'
+
+/** The top-bar notice after a tenant-mismatch reload found that another tab switched the tenant. */
+export const tenantSwitchedNotice = (slug: string) =>
+  `The tenant was switched in another tab. You are now working in ${slug}.`
 
 export interface BrowserLocation {
   readonly pathname: string
@@ -78,7 +87,21 @@ export interface Session {
   subscribe(listener: () => void): () => void
   /** Loads GET /bff/user once; concurrent calls share the request. */
   bootstrap(): Promise<void>
-  /** Starts listening for 401s of apiFetch. Returns the stop function. */
+  /**
+   * Loads GET /bff/user again with a new request (never joined to an older one) and stores the answer. The latest
+   * reload wins: an older answer that arrives later is dropped. A failure other than 401 keeps the signed-in state
+   * and resolves to false (unlike `bootstrap`, which turns a failure into anonymous). Resolves to true when the
+   * state holds the latest user.
+   */
+  reload(): Promise<boolean>
+  /** Removes the tenant-switched notice. */
+  clearNotice(): void
+  /** Top-level navigation through the injectable `navigate` option. */
+  navigate(url: string): void
+  /**
+   * Starts listening for 401s and tenant-mismatch 409s of apiFetch. Any number of mismatches that arrive while a
+   * reload runs cause that one reload. Returns the stop function.
+   */
   start(): () => void
 }
 
@@ -91,6 +114,10 @@ export function createSession(options: SessionOptions = {}): Session {
   let state: SessionState = { status: 'loading' }
   let redirecting = false
   let pending: Promise<void> | undefined
+  // Every /bff/user request (bootstrap or reload) takes a number; only the latest one may write.
+  let userRequests = 0
+  let latestReload: Promise<boolean> | undefined
+  let mismatchReload: Promise<boolean> | undefined
   const listeners = new Set<() => void>()
 
   function setState(next: SessionState) {
@@ -144,16 +171,77 @@ export function createSession(options: SessionOptions = {}): Session {
   }
 
   async function load() {
+    const id = ++userRequests
     try {
       const user = parseBffUser(await apiFetch<unknown>('/bff/user'))
-      setState({ status: 'signedIn', user })
+      if (id === userRequests) {
+        setState({ status: 'signedIn', user })
+      }
     } catch (error) {
-      setState(
-        error instanceof SessionExpiredError
-          ? { status: 'anonymous' }
-          : { status: 'anonymous', message: SESSION_FAILED_MESSAGE },
-      )
+      if (id === userRequests) {
+        setState(
+          error instanceof SessionExpiredError
+            ? { status: 'anonymous' }
+            : { status: 'anonymous', message: SESSION_FAILED_MESSAGE },
+        )
+      }
     }
+  }
+
+  function reload(): Promise<boolean> {
+    const id = ++userRequests
+    // A superseded reload reports what the newer reload ends up with (a bootstrap that superseded it has no promise).
+    const newest = async (): Promise<boolean> =>
+      latestReload === undefined || latestReload === run ? false : latestReload
+    const run: Promise<boolean> = (async () => {
+      try {
+        const user = parseBffUser(await apiFetch<unknown>('/bff/user'))
+        if (id !== userRequests) {
+          return await newest()
+        }
+
+        setState({ status: 'signedIn', user })
+        return true
+      } catch (error) {
+        if (id !== userRequests) {
+          return await newest()
+        }
+
+        // A 401 went through handleUnauthorized already. Any other failure keeps a signed-in session as it is.
+        if (state.status !== 'signedIn') {
+          setState(
+            error instanceof SessionExpiredError
+              ? { status: 'anonymous' }
+              : { status: 'anonymous', message: SESSION_FAILED_MESSAGE },
+          )
+        }
+
+        return false
+      }
+    })()
+    latestReload = run
+    return run
+  }
+
+  function handleTenantMismatch() {
+    // One reload serves every mismatch that arrives while it runs; the notice is shown once, and only when the tenant
+    // really changed (a late answer for a request started before this tab's own switch finds no change).
+    if (state.status !== 'signedIn' || mismatchReload) {
+      return
+    }
+
+    const before = state.user.tenant
+    mismatchReload = reload()
+      .then((reloaded) => {
+        if (reloaded && state.status === 'signedIn' && state.user.tenant !== null && state.user.tenant !== before) {
+          setState({ ...state, notice: tenantSwitchedNotice(state.user.tenant) })
+        }
+
+        return reloaded
+      })
+      .finally(() => {
+        mismatchReload = undefined
+      })
   }
 
   return {
@@ -170,6 +258,20 @@ export function createSession(options: SessionOptions = {}): Session {
       })
       return pending
     },
-    start: () => onUnauthorized(handleUnauthorized),
+    reload,
+    clearNotice() {
+      if (state.status === 'signedIn' && state.notice !== undefined) {
+        setState({ status: 'signedIn', user: state.user })
+      }
+    },
+    navigate,
+    start() {
+      const stopUnauthorized = onUnauthorized(handleUnauthorized)
+      const stopMismatch = onTenantMismatch(handleTenantMismatch)
+      return () => {
+        stopUnauthorized()
+        stopMismatch()
+      }
+    },
   }
 }

@@ -4,9 +4,12 @@ import {
   apiFetch,
   ModuleNotInPlanError,
   MODULE_NOT_IN_PLAN,
+  onTenantMismatch,
   onUnauthorized,
   postJson,
   SessionExpiredError,
+  TENANT_MISMATCH,
+  TenantMismatchError,
 } from './http.ts'
 
 const fetchMock = vi.fn<typeof fetch>()
@@ -53,7 +56,7 @@ describe('apiFetch request', () => {
   it("merges the caller's headers but never lets them drop the CSRF header", async () => {
     fetchMock.mockResolvedValue(json({}))
 
-    await apiFetch('/api/x', { headers: { Accept: 'text/csv', 'X-Other': 'a', 'X-CSRF': '0' } })
+    await apiFetch('/api/x', { tenant: 'bakery-a', headers: { Accept: 'text/csv', 'X-Other': 'a', 'X-CSRF': '0' } })
 
     const { headers } = lastCall()
     expect(headers.get('Accept')).toBe('text/csv')
@@ -86,7 +89,7 @@ describe('apiFetch result', () => {
   it('parses a 2xx JSON body', async () => {
     fetchMock.mockResolvedValue(json({ id: 7 }))
 
-    await expect(apiFetch<{ id: number }>('/api/x')).resolves.toEqual({ id: 7 })
+    await expect(apiFetch<{ id: number }>('/api/x', { tenant: 'bakery-a' })).resolves.toEqual({ id: 7 })
   })
 
   it('returns undefined for 204', async () => {
@@ -100,11 +103,11 @@ describe('apiFetch result', () => {
     const listener = vi.fn()
     const stop = onUnauthorized(listener)
 
-    await expect(apiFetch('/api/x')).rejects.toBeInstanceOf(SessionExpiredError)
+    await expect(apiFetch('/api/x', { tenant: 'bakery-a' })).rejects.toBeInstanceOf(SessionExpiredError)
     expect(listener).toHaveBeenCalledTimes(1)
 
     stop()
-    await expect(apiFetch('/api/x')).rejects.toBeInstanceOf(SessionExpiredError)
+    await expect(apiFetch('/api/x', { tenant: 'bakery-a' })).rejects.toBeInstanceOf(SessionExpiredError)
     expect(listener).toHaveBeenCalledTimes(1)
   })
 
@@ -125,7 +128,7 @@ describe('apiFetch result', () => {
       ),
     )
 
-    const error = await apiFetch('/api/inventory').catch((e: unknown) => e)
+    const error = await apiFetch('/api/inventory', { tenant: 'bakery-a' }).catch((e: unknown) => e)
 
     expect(error).toBeInstanceOf(ModuleNotInPlanError)
     expect(error).toBeInstanceOf(ApiError)
@@ -147,7 +150,7 @@ describe('apiFetch result', () => {
       ),
     )
 
-    const error = (await apiFetch('/api/reports').catch((e: unknown) => e)) as ModuleNotInPlanError
+    const error = (await apiFetch('/api/reports', { tenant: 'bakery-a' }).catch((e: unknown) => e)) as ModuleNotInPlanError
 
     expect(error).toBeInstanceOf(ModuleNotInPlanError)
     expect(error.upgradeTo).toBeNull()
@@ -163,7 +166,7 @@ describe('apiFetch result', () => {
       json({ type: MODULE_NOT_IN_PLAN, title: 'Module not in plan', ...fields }, { status: 403 }, 'application/problem+json'),
     )
 
-    const error = await apiFetch('/api/x').catch((e: unknown) => e)
+    const error = await apiFetch('/api/x', { tenant: 'bakery-a' }).catch((e: unknown) => e)
 
     expect(error).toBeInstanceOf(ApiError)
     expect(error).not.toBeInstanceOf(ModuleNotInPlanError)
@@ -179,7 +182,7 @@ describe('apiFetch result', () => {
       ),
     )
 
-    const error = (await apiFetch('/api/x').catch((e: unknown) => e)) as ApiError
+    const error = (await apiFetch('/api/x', { tenant: 'bakery-a' }).catch((e: unknown) => e)) as ApiError
 
     expect(error).toBeInstanceOf(ApiError)
     expect(error).not.toBeInstanceOf(ModuleNotInPlanError)
@@ -192,7 +195,7 @@ describe('apiFetch result', () => {
   it('ignores a module-not-in-plan body that is not problem+json', async () => {
     fetchMock.mockResolvedValue(json({ type: MODULE_NOT_IN_PLAN, module: 'crm' }, { status: 403 }))
 
-    const error = await apiFetch('/api/x').catch((e: unknown) => e)
+    const error = await apiFetch('/api/x', { tenant: 'bakery-a' }).catch((e: unknown) => e)
 
     expect(error).toBeInstanceOf(ApiError)
     expect(error).not.toBeInstanceOf(ModuleNotInPlanError)
@@ -202,7 +205,7 @@ describe('apiFetch result', () => {
   it('maps 500 with a plain body to ApiError with a generic message', async () => {
     fetchMock.mockResolvedValue(new Response('boom', { status: 500, headers: { 'Content-Type': 'text/plain' } }))
 
-    const error = (await apiFetch('/api/x').catch((e: unknown) => e)) as ApiError
+    const error = (await apiFetch('/api/x', { tenant: 'bakery-a' }).catch((e: unknown) => e)) as ApiError
 
     expect(error).toBeInstanceOf(ApiError)
     expect(error.status).toBe(500)
@@ -213,9 +216,110 @@ describe('apiFetch result', () => {
   it('survives a problem+json body that is not JSON', async () => {
     fetchMock.mockResolvedValue(new Response('not json', { status: 502, headers: { 'Content-Type': 'application/problem+json' } }))
 
-    const error = (await apiFetch('/api/x').catch((e: unknown) => e)) as ApiError
+    const error = (await apiFetch('/api/x', { tenant: 'bakery-a' }).catch((e: unknown) => e)) as ApiError
 
     expect(error).toBeInstanceOf(ApiError)
     expect(error.status).toBe(502)
+  })
+})
+
+describe('apiFetch tenant option', () => {
+  it('sends X-OneBiz-Tenant for a slug', async () => {
+    fetchMock.mockResolvedValue(json({}))
+
+    await apiFetch('/api/platform/tenant', { tenant: 'bakery-a' })
+
+    expect(lastCall().headers.get('X-OneBiz-Tenant')).toBe('bakery-a')
+  })
+
+  it('sends no header for an explicit null, and never passes the option on to fetch', async () => {
+    fetchMock.mockResolvedValue(json({}))
+
+    await apiFetch('/api/platform/plans', { tenant: null })
+
+    const { headers, init } = lastCall()
+    expect(headers.has('X-OneBiz-Tenant')).toBe(false)
+    expect(init).not.toHaveProperty('tenant')
+  })
+
+  it.each(['/api/platform/tenant', '/api', '/API/x', '/api?x=1', '/api/'])(
+    'throws a programming error before fetch for %s without the option',
+    async (path) => {
+      await expect(apiFetch(path)).rejects.toThrow(/tenant option/)
+      await expect(postJson(path, {})).rejects.toThrow(/tenant option/)
+
+      expect(fetchMock).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['/bff/user', '/apiary', '/apps/commerce/app/orders/o1'])('does not ask for it on %s', async (path) => {
+    fetchMock.mockResolvedValue(json({}))
+
+    await apiFetch(path)
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('tenant-mismatch 409', () => {
+  const mismatch = (body: Record<string, unknown> = {}) =>
+    json(
+      { type: TENANT_MISMATCH, title: 'The selected tenant has changed', status: 409, expectedTenant: 'bakery-a', currentTenant: 'bakery-b', ...body },
+      { status: 409 },
+      'application/problem+json',
+    )
+
+  it('becomes a TenantMismatchError (still an ApiError) with both tenants', async () => {
+    fetchMock.mockResolvedValue(mismatch())
+
+    const error = (await apiFetch('/api/x', { tenant: 'bakery-a' }).catch((e: unknown) => e)) as TenantMismatchError
+
+    expect(error).toBeInstanceOf(TenantMismatchError)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error.status).toBe(409)
+    expect(error.expectedTenant).toBe('bakery-a')
+    expect(error.currentTenant).toBe('bakery-b')
+  })
+
+  it('reads a null current tenant (none selected)', async () => {
+    fetchMock.mockResolvedValue(mismatch({ currentTenant: null }))
+
+    const error = (await apiFetch('/api/x', { tenant: 'bakery-a' }).catch((e: unknown) => e)) as TenantMismatchError
+
+    expect(error.currentTenant).toBeNull()
+  })
+
+  it('notifies the listeners before it rejects, and stops after unsubscribing', async () => {
+    fetchMock.mockResolvedValue(mismatch())
+    const seen: string[] = []
+    const stop = onTenantMismatch((error) => seen.push(`listener:${error.currentTenant}`))
+
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => seen.push('rejected'))
+    stop()
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => seen.push('rejected again'))
+
+    expect(seen).toEqual(['listener:bakery-b', 'rejected', 'rejected again'])
+  })
+
+  it('leaves every other 409 a plain ApiError without notifying anyone', async () => {
+    const listener = vi.fn()
+    const stop = onTenantMismatch(listener)
+    fetchMock.mockResolvedValueOnce(json({ title: 'Already on this plan' }, { status: 409 }, 'application/problem+json'))
+    fetchMock.mockResolvedValueOnce(json({ title: 'x' }, { status: 409 }))
+    fetchMock.mockResolvedValueOnce(json({ type: TENANT_MISMATCH }, { status: 403 }, 'application/problem+json'))
+
+    const errors = [
+      await apiFetch('/api/x', { tenant: 'bakery-a' }).catch((e: unknown) => e),
+      await apiFetch('/api/x', { tenant: 'bakery-a' }).catch((e: unknown) => e),
+      await apiFetch('/api/x', { tenant: 'bakery-a' }).catch((e: unknown) => e),
+    ]
+    stop()
+
+    for (const error of errors) {
+      expect(error).toBeInstanceOf(ApiError)
+      expect(error).not.toBeInstanceOf(TenantMismatchError)
+    }
+
+    expect(listener).not.toHaveBeenCalled()
   })
 })

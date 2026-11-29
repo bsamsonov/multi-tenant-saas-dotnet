@@ -2,6 +2,10 @@
 // The browser holds just the session cookie; every call carries X-CSRF: 1, which a cross-site page cannot add.
 
 export const MODULE_NOT_IN_PLAN = 'https://onebiz.dev/problems/module-not-in-plan'
+export const TENANT_MISMATCH = 'https://onebiz.dev/problems/tenant-mismatch'
+
+/** The precondition header: the tenant the caller is rendering for. The gateway answers 409 when the session has moved on. */
+export const TENANT_HEADER = 'X-OneBiz-Tenant'
 
 export interface ProblemDetails {
   readonly type?: string
@@ -56,13 +60,38 @@ export class ModuleNotInPlanError extends ApiError {
   }
 }
 
+/**
+ * 409 problem+json from the tenant precondition: the session's selected tenant is no longer the one this call was made
+ * for (another tab switched). Other 409s (for example "already on this plan") stay plain `ApiError`s.
+ */
+export class TenantMismatchError extends ApiError {
+  /** The tenant the call was made for (the header it sent). */
+  readonly expectedTenant: string | null
+  /** The tenant the session has now; null when none is selected. */
+  readonly currentTenant: string | null
+
+  constructor(problem: ProblemDetails, fields: { expectedTenant: string | null; currentTenant: string | null }) {
+    super(409, problem)
+    this.name = 'TenantMismatchError'
+    this.expectedTenant = fields.expectedTenant
+    this.currentTenant = fields.currentTenant
+  }
+}
+
 export interface ApiInit extends Omit<RequestInit, 'credentials' | 'body'> {
   /** Sent as a JSON body (with Content-Type: application/json). */
   readonly json?: unknown
   readonly body?: BodyInit | null
+  /**
+   * The tenant slug the caller renders for, sent as `X-OneBiz-Tenant` so the gateway can refuse (409) a call made for a
+   * tenant the session no longer has. Required for every `/api/` path: a string sends the header, `null` says "no tenant"
+   * on purpose (tenant-independent calls such as the plan catalog). Pass the slug at the moment the call starts.
+   */
+  readonly tenant?: string | null
 }
 
 type UnauthorizedListener = () => void
+type TenantMismatchListener = (error: TenantMismatchError) => void
 
 const unauthorizedListeners = new Set<UnauthorizedListener>()
 
@@ -72,6 +101,21 @@ export function onUnauthorized(listener: UnauthorizedListener): () => void {
   return () => {
     unauthorizedListeners.delete(listener)
   }
+}
+
+const tenantMismatchListeners = new Set<TenantMismatchListener>()
+
+/** Called on every tenant-mismatch 409 before apiFetch rejects. The session module reloads the session through it. */
+export function onTenantMismatch(listener: TenantMismatchListener): () => void {
+  tenantMismatchListeners.add(listener)
+  return () => {
+    tenantMismatchListeners.delete(listener)
+  }
+}
+
+/** `/api` and below, the way the gateway matches it (case-insensitive, whole segment). */
+function isApiPath(path: string): boolean {
+  return /^\/api(?:[/?#]|$)/i.test(path)
 }
 
 function assertSameOriginPath(path: string): void {
@@ -84,12 +128,20 @@ function assertSameOriginPath(path: string): void {
 export async function apiFetch<T = unknown>(path: string, init: ApiInit = {}): Promise<T> {
   assertSameOriginPath(path)
 
-  const { json, headers: callerHeaders, ...rest } = init
+  const { json, headers: callerHeaders, tenant, ...rest } = init
+  if (isApiPath(path) && tenant === undefined) {
+    // A programming error, not a runtime condition: the caller must say which tenant it renders for.
+    throw new Error(`apiFetch needs the tenant option for ${path}: a slug, or null for a tenant-independent call.`)
+  }
+
   const headers = new Headers(callerHeaders)
   if (!headers.has('Accept')) {
     headers.set('Accept', 'application/json')
   }
   headers.set('X-CSRF', '1')
+  if (typeof tenant === 'string') {
+    headers.set(TENANT_HEADER, tenant)
+  }
 
   let body = rest.body
   if (json !== undefined) {
@@ -109,7 +161,14 @@ export async function apiFetch<T = unknown>(path: string, init: ApiInit = {}): P
   }
 
   if (!response.ok) {
-    throw await toApiError(response)
+    const error = await toApiError(response)
+    if (error instanceof TenantMismatchError) {
+      for (const listener of [...tenantMismatchListeners]) {
+        listener(error)
+      }
+    }
+
+    throw error
   }
 
   if (response.status === 204) {
@@ -141,6 +200,14 @@ async function toApiError(response: Response): Promise<ApiError> {
         upgradeUrl,
       })
     }
+  }
+
+  if (response.status === 409 && problem?.type === TENANT_MISMATCH) {
+    const { expectedTenant, currentTenant } = problem
+    return new TenantMismatchError(problem, {
+      expectedTenant: typeof expectedTenant === 'string' ? expectedTenant : null,
+      currentTenant: typeof currentTenant === 'string' ? currentTenant : null,
+    })
   }
 
   return new ApiError(response.status, problem)

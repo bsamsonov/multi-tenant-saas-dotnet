@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
 import { modules } from './modules.ts'
 import { apiFetch, ModuleNotInPlanError } from './api/http.ts'
-import { SessionProvider } from './session/SessionProvider.tsx'
+import { SessionProvider, useSessionApi } from './session/SessionProvider.tsx'
 import { TenantProvider, useTenant } from './tenant/TenantProvider.tsx'
 import { createSession, RELOGIN_KEY, SESSION_ENDED_MESSAGE, type Session } from './session/session.ts'
 
@@ -190,7 +190,7 @@ describe('App when signed in', () => {
 
     fetchMock.mockReset()
     fetchMock.mockResolvedValue(new Response(null, { status: 401 }))
-    await apiFetch('/api/platform/me').catch(() => undefined)
+    await apiFetch('/api/platform/me', { tenant: 'bakery-a' }).catch(() => undefined)
 
     expect(navigate).toHaveBeenCalledTimes(1)
     expect(navigate).toHaveBeenCalledWith('/bff/login?returnUrl=%2Fcustomers%3Ftab%3Da%23x')
@@ -209,7 +209,7 @@ describe('App when signed in', () => {
 
     fetchMock.mockReset()
     fetchMock.mockResolvedValue(new Response(null, { status: 401 }))
-    await apiFetch('/api/platform/me').catch(() => undefined)
+    await apiFetch('/api/platform/me', { tenant: 'bakery-a' }).catch(() => undefined)
 
     expect(navigate).not.toHaveBeenCalled()
     expect(await screen.findByRole('alert')).toHaveTextContent(SESSION_ENDED_MESSAGE)
@@ -355,6 +355,15 @@ function DenyCrm() {
   )
 }
 
+function ReloadSession() {
+  const session = useSessionApi()
+  return (
+    <button type="button" onClick={() => void session.reload()}>
+      Reload session
+    </button>
+  )
+}
+
 describe('module page', () => {
   it('says an open module is not built yet', async () => {
     route()
@@ -370,7 +379,13 @@ describe('module page', () => {
     route(overrides)
     window.history.replaceState(null, '', '/website')
     const u = userEvent.setup()
-    renderApp(undefined, <DenyCrm />)
+    renderApp(
+      undefined,
+      <>
+        <DenyCrm />
+        <ReloadSession />
+      </>,
+    )
     const button = await screen.findByRole('button', { name: 'Upgrade to Growth' })
     return { u, button }
   }
@@ -479,10 +494,11 @@ describe('module page', () => {
     expect(screen.getByRole('heading', { name: 'Website' })).toBeInTheDocument()
   })
 
-  it('does not store a plan change answer for another tenant: it reloads instead', async () => {
+  it('does not store a plan change answer for another tenant: it asks the session instead', async () => {
     const reload = deferred()
     let switched = false
     const { u, button } = await openWebsite({
+      'GET /bff/user': () => ok(switched ? { ...user, tenant: 'bakery-b', tenants: ['bakery-a', 'bakery-b'] } : user),
       'POST /api/platform/subscription': () => {
         switched = true
         return ok({ ...tenantOn('growth'), slug: 'bakery-b', name: 'Bakery B' })
@@ -500,35 +516,27 @@ describe('module page', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('does not take an answer for the tenant that a background refresh loaded meanwhile as a plan change', async () => {
+  it('does not store a plan change answer once the session has moved to another tenant', async () => {
     const reply = deferred()
-    const refresh = deferred()
-    let refreshing = false
+    let moved = false
     const bakeryB = (code: string) => ({ ...tenantOn(code), slug: 'bakery-b', name: 'Bakery B' })
     const { u, button } = await openWebsite({
       'POST /api/platform/subscription': () => reply.promise,
-      'GET /api/platform/tenant': () => (refreshing ? refresh.promise : ok(tenantOn('free'))),
+      'GET /bff/user': () => ok(moved ? { ...user, tenant: 'bakery-b', tenants: ['bakery-a', 'bakery-b'] } : user),
+      'GET /api/platform/tenant': (init) =>
+        ok(new Headers(init?.headers).get('X-OneBiz-Tenant') === 'bakery-b' ? bakeryB('pro') : tenantOn('free')),
     })
-    await u.click(button)
-
-    refreshing = true
-    const reload = deferred()
-    let reloads = 0
-    route({
-      'POST /api/platform/subscription': () => reply.promise,
-      'GET /api/platform/tenant': () => (++reloads === 1 ? refresh.promise : reload.promise),
-    })
-    await u.click(screen.getByRole('button', { name: 'Deny' }))
-    await act(async () => refresh.resolve(ok(bakeryB('free'))))
+    await u.click(button) // the change is made for bakery-a
+    moved = true
+    await u.click(screen.getByRole('button', { name: 'Reload session' }))
     await within(banner()).findByText('Bakery B')
 
-    await act(async () => reply.resolve(ok(bakeryB('growth'))))
+    await act(async () => reply.resolve(ok(tenantOn('growth'))))
 
-    // Not stored as a plan change: the shell went to loading and asked the session again.
-    expect(await screen.findByRole('status')).toHaveTextContent(/loading/i)
-    expect(calls('GET /api/platform/tenant')).toHaveLength(3)
-    await act(async () => reload.resolve(ok(bakeryB('pro'))))
-    expect(await within(banner()).findByText('Pro')).toBeInTheDocument()
+    // The answer belongs to bakery-a: dropped, nothing else is asked, bakery-b keeps its own plan.
+    expect(within(banner()).getByText('Bakery B')).toBeInTheDocument()
+    expect(within(banner()).getByText('Pro')).toBeInTheDocument()
+    expect(calls('GET /api/platform/tenant')).toHaveLength(2)
   })
 
   it('does not report a superseded reload after a 409 as a failure', async () => {

@@ -7,9 +7,10 @@ import {
   RELOGIN_WINDOW_MS,
   SESSION_ENDED_MESSAGE,
   SESSION_FAILED_MESSAGE,
+  tenantSwitchedNotice,
   type Session,
 } from './session.ts'
-import { apiFetch, SessionExpiredError } from '../api/http.ts'
+import { apiFetch, SessionExpiredError, TENANT_MISMATCH } from '../api/http.ts'
 
 const fetchMock = vi.fn<typeof fetch>()
 
@@ -182,7 +183,7 @@ describe('quiet re-login', () => {
     const { session, navigate, storage } = await signedIn()
     fetchMock.mockResolvedValue(unauthorized())
 
-    await expect(apiFetch('/api/platform/me')).rejects.toBeInstanceOf(SessionExpiredError)
+    await expect(apiFetch('/api/platform/me', { tenant: 'bakery-a' })).rejects.toBeInstanceOf(SessionExpiredError)
 
     expect(navigate).toHaveBeenCalledTimes(1)
     expect(navigate).toHaveBeenCalledWith(expectedUrl)
@@ -194,7 +195,7 @@ describe('quiet re-login', () => {
     const { navigate } = await signedIn()
     fetchMock.mockResolvedValue(unauthorized())
 
-    await Promise.allSettled([apiFetch('/api/a'), apiFetch('/api/b'), apiFetch('/api/c')])
+    await Promise.allSettled([apiFetch('/api/a', { tenant: 'bakery-a' }), apiFetch('/api/b', { tenant: 'bakery-a' }), apiFetch('/api/c', { tenant: 'bakery-a' })])
 
     expect(navigate).toHaveBeenCalledTimes(1)
   })
@@ -204,7 +205,7 @@ describe('quiet re-login', () => {
     const { session, navigate, storage } = await signedIn({ marker })
     fetchMock.mockResolvedValue(unauthorized())
 
-    await expect(apiFetch('/api/platform/me')).rejects.toBeInstanceOf(SessionExpiredError)
+    await expect(apiFetch('/api/platform/me', { tenant: 'bakery-a' })).rejects.toBeInstanceOf(SessionExpiredError)
 
     expect(navigate).not.toHaveBeenCalled()
     expect(session.getState()).toEqual({ status: 'anonymous', message: SESSION_ENDED_MESSAGE })
@@ -215,7 +216,7 @@ describe('quiet re-login', () => {
     const { navigate, storage } = await signedIn({ marker: 100_000 - RELOGIN_WINDOW_MS })
     fetchMock.mockResolvedValue(unauthorized())
 
-    await apiFetch('/api/platform/me').catch(() => undefined)
+    await apiFetch('/api/platform/me', { tenant: 'bakery-a' }).catch(() => undefined)
 
     expect(navigate).toHaveBeenCalledTimes(1)
     expect(storage.getItem(RELOGIN_KEY)).toBe('100000')
@@ -226,7 +227,7 @@ describe('quiet re-login', () => {
     let time = 100_000
     const first = await signedIn({ storage, now: () => time })
     fetchMock.mockResolvedValue(unauthorized())
-    await apiFetch('/api/platform/me').catch(() => undefined)
+    await apiFetch('/api/platform/me', { tenant: 'bakery-a' }).catch(() => undefined)
     expect(first.navigate).toHaveBeenCalledTimes(1)
 
     // The return from the login: a new page, the same sessionStorage, /bff/user succeeds, the API still refuses the token.
@@ -236,7 +237,7 @@ describe('quiet re-login', () => {
     // The bootstrap of the returned page must not clear the marker, or the guard has nothing to compare with.
     expect(storage.getItem(RELOGIN_KEY)).toBe('100000')
     fetchMock.mockResolvedValue(unauthorized())
-    await apiFetch('/api/platform/me').catch(() => undefined)
+    await apiFetch('/api/platform/me', { tenant: 'bakery-a' }).catch(() => undefined)
 
     expect(second.navigate).not.toHaveBeenCalled()
     expect(second.session.getState()).toEqual({ status: 'anonymous', message: SESSION_ENDED_MESSAGE })
@@ -247,7 +248,7 @@ describe('quiet re-login', () => {
     let time = 100_000
     const first = await signedIn({ storage, now: () => time })
     fetchMock.mockResolvedValue(unauthorized())
-    await apiFetch('/api/platform/me').catch(() => undefined)
+    await apiFetch('/api/platform/me', { tenant: 'bakery-a' }).catch(() => undefined)
     expect(first.navigate).toHaveBeenCalledTimes(1)
 
     first.stop()
@@ -256,7 +257,7 @@ describe('quiet re-login', () => {
     // Bootstrap left the first timestamp in place; only the age decides.
     expect(storage.getItem(RELOGIN_KEY)).toBe('100000')
     fetchMock.mockResolvedValue(unauthorized())
-    await apiFetch('/api/platform/me').catch(() => undefined)
+    await apiFetch('/api/platform/me', { tenant: 'bakery-a' }).catch(() => undefined)
 
     expect(second.navigate).toHaveBeenCalledTimes(1)
     expect(storage.getItem(RELOGIN_KEY)).toBe(String(time))
@@ -267,7 +268,7 @@ describe('quiet re-login', () => {
     let time = 100_000
     const first = await signedIn({ storage, now: () => time })
     fetchMock.mockResolvedValue(unauthorized())
-    await apiFetch('/api/platform/me').catch(() => undefined)
+    await apiFetch('/api/platform/me', { tenant: 'bakery-a' }).catch(() => undefined)
     expect(first.navigate).toHaveBeenCalledTimes(1)
 
     first.stop()
@@ -275,7 +276,7 @@ describe('quiet re-login', () => {
     const second = await signedIn({ storage, now: () => time })
     expect(storage.getItem(RELOGIN_KEY)).toBe('100000')
     fetchMock.mockResolvedValue(unauthorized())
-    await apiFetch('/api/platform/me').catch(() => undefined)
+    await apiFetch('/api/platform/me', { tenant: 'bakery-a' }).catch(() => undefined)
 
     expect(second.navigate).toHaveBeenCalledTimes(1)
     expect(storage.getItem(RELOGIN_KEY)).toBe(String(time))
@@ -296,7 +297,7 @@ describe('quiet re-login', () => {
     await session.bootstrap()
     fetchMock.mockResolvedValue(unauthorized())
 
-    await apiFetch('/api/x').catch(() => undefined)
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
 
     expect(navigate).not.toHaveBeenCalled()
     expect(session.getState()).toEqual({ status: 'anonymous', message: SESSION_ENDED_MESSAGE })
@@ -308,7 +309,7 @@ describe('quiet re-login', () => {
     startSession(session)
     fetchMock.mockResolvedValue(unauthorized())
 
-    await apiFetch('/api/x').catch(() => undefined)
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
 
     expect(navigate).not.toHaveBeenCalled()
   })
@@ -322,8 +323,192 @@ describe('quiet re-login', () => {
     stop()
     fetchMock.mockResolvedValue(unauthorized())
 
-    await apiFetch('/api/x').catch(() => undefined)
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
 
     expect(navigate).not.toHaveBeenCalled()
+  })
+})
+
+function deferredResponse() {
+  let resolve!: (response: Response) => void
+  const promise = new Promise<Response>((r) => (resolve = r))
+  return { promise, resolve }
+}
+
+describe('reload', () => {
+  const bakeryB = { ...user, tenant: 'bakery-b' }
+
+  it('asks /bff/user again and stores the answer', async () => {
+    const session = createSession({ storage: memory(), navigate: vi.fn() })
+    fetchMock.mockResolvedValueOnce(ok(user)).mockResolvedValueOnce(ok(bakeryB))
+    await session.bootstrap()
+
+    await expect(session.reload()).resolves.toBe(true)
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryB })
+  })
+
+  it('is a new request, not joined to a pending bootstrap, and the later answer wins', async () => {
+    const session = createSession({ storage: memory(), navigate: vi.fn() })
+    const bootstrap = deferredResponse()
+    const reload = deferredResponse()
+    fetchMock.mockReturnValueOnce(bootstrap.promise).mockReturnValueOnce(reload.promise)
+    const booting = session.bootstrap()
+
+    const reloading = session.reload()
+    reload.resolve(ok(bakeryB))
+    await reloading
+    bootstrap.resolve(ok(user)) // the older request arrives last: it must not win
+    await booting
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryB })
+  })
+
+  it('lets the latest reload win when the answers arrive in reverse order', async () => {
+    const session = createSession({ storage: memory(), navigate: vi.fn() })
+    fetchMock.mockResolvedValueOnce(ok(user))
+    await session.bootstrap()
+    const older = deferredResponse()
+    const newer = deferredResponse()
+    fetchMock.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+    const first = session.reload()
+    const second = session.reload()
+
+    newer.resolve(ok(bakeryB))
+    await expect(second).resolves.toBe(true)
+    older.resolve(ok(user))
+
+    await expect(first).resolves.toBe(true) // it reports what the newer reload ended with
+    expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryB })
+  })
+
+  it('keeps the signed-in state and returns false when the reload fails (not 401)', async () => {
+    const session = createSession({ storage: memory(), navigate: vi.fn() })
+    fetchMock.mockResolvedValueOnce(ok(user)).mockResolvedValueOnce(new Response(null, { status: 500 }))
+    await session.bootstrap()
+
+    await expect(session.reload()).resolves.toBe(false)
+
+    expect(session.getState()).toEqual({ status: 'signedIn', user })
+  })
+
+  it('keeps the signed-in state when the payload is not the contract', async () => {
+    const session = createSession({ storage: memory(), navigate: vi.fn() })
+    fetchMock.mockResolvedValueOnce(ok(user)).mockResolvedValueOnce(ok({ nope: true }))
+    await session.bootstrap()
+
+    await expect(session.reload()).resolves.toBe(false)
+
+    expect(session.getState().status).toBe('signedIn')
+  })
+
+  it('turns a failure into the anonymous state only when nothing was loaded yet', async () => {
+    const session = createSession({ storage: memory(), navigate: vi.fn() })
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }))
+
+    await expect(session.reload()).resolves.toBe(false)
+
+    expect(session.getState()).toEqual({ status: 'anonymous', message: SESSION_FAILED_MESSAGE })
+  })
+
+  it('leaves a 401 to the re-login guard', async () => {
+    const navigate = vi.fn()
+    const session = createSession({
+      storage: memory(),
+      navigate,
+      now: () => 100_000,
+      getLocation: () => ({ pathname: '/crm', search: '', hash: '' }),
+    })
+    startSession(session)
+    fetchMock.mockResolvedValueOnce(ok(user)).mockResolvedValueOnce(unauthorized())
+    await session.bootstrap()
+
+    await expect(session.reload()).resolves.toBe(false)
+
+    expect(navigate).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('tenant mismatch', () => {
+  const mismatch = () =>
+    new Response(
+      JSON.stringify({ type: TENANT_MISMATCH, title: 'The selected tenant has changed', status: 409, expectedTenant: 'bakery-a', currentTenant: 'bakery-b' }),
+      { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+    )
+
+  async function started() {
+    const navigate = vi.fn()
+    const session = createSession({ storage: memory(), navigate })
+    startSession(session)
+    fetchMock.mockResolvedValueOnce(ok(user))
+    await session.bootstrap()
+    return { session, navigate }
+  }
+
+  it('reloads once for many simultaneous answers and shows one notice when the tenant changed', async () => {
+    const { session } = await started()
+    const reload = deferredResponse()
+    fetchMock.mockImplementation(async (input) => (String(input) === '/bff/user' ? reload.promise : mismatch()))
+
+    await Promise.allSettled([1, 2, 3, 4].map(() => apiFetch('/api/x', { tenant: 'bakery-a' })))
+    reload.resolve(ok({ ...user, tenant: 'bakery-b' }))
+    await vi.waitFor(() => expect(session.getState()).toHaveProperty('notice'))
+
+    expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/bff/user')).toHaveLength(2) // the start and one reload
+    expect(session.getState()).toEqual({
+      status: 'signedIn',
+      user: { ...user, tenant: 'bakery-b' },
+      notice: tenantSwitchedNotice('bakery-b'),
+    })
+  })
+
+  it('shows no notice when the reload finds the same tenant, and can reload again later', async () => {
+    const { session } = await started()
+    fetchMock.mockImplementation(async (input) => (String(input) === '/bff/user' ? ok(user) : mismatch()))
+
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+    await vi.waitFor(() => expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/bff/user')).toHaveLength(2))
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+    await vi.waitFor(() => expect(fetchMock.mock.calls.filter(([input]) => String(input) === '/bff/user')).toHaveLength(3))
+
+    expect(session.getState()).toEqual({ status: 'signedIn', user })
+  })
+
+  it('removes the notice with clearNotice', async () => {
+    const { session } = await started()
+    fetchMock.mockImplementation(async (input) =>
+      String(input) === '/bff/user' ? ok({ ...user, tenant: 'bakery-b' }) : mismatch(),
+    )
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+    await vi.waitFor(() => expect(session.getState()).toHaveProperty('notice'))
+
+    session.clearNotice()
+
+    expect(session.getState()).toEqual({ status: 'signedIn', user: { ...user, tenant: 'bakery-b' } })
+  })
+
+  it('stops listening when the session stops', async () => {
+    const session = createSession({ storage: memory(), navigate: vi.fn() })
+    const stop = session.start()
+    fetchMock.mockResolvedValueOnce(ok(user))
+    await session.bootstrap()
+    stop()
+    fetchMock.mockImplementation(async () => mismatch())
+
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+
+    expect(fetchMock).toHaveBeenCalledTimes(2) // the start and the call itself, no reload
+  })
+})
+
+describe('navigate', () => {
+  it('goes through the injectable navigation', () => {
+    const navigate = vi.fn()
+
+    createSession({ storage: memory(), navigate }).navigate('/apps/commerce/app/orders/o1')
+
+    expect(navigate).toHaveBeenCalledWith('/apps/commerce/app/orders/o1')
   })
 })

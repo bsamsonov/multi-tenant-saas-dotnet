@@ -15,11 +15,17 @@ export function SessionProvider({ session, children }: { session?: Session; chil
   return <SessionContext value={owned}>{children}</SessionContext>
 }
 
-export function useSession(): SessionState {
+/** The session object itself (reload, clearNotice, navigate), for event handlers and providers. */
+export function useSessionApi(): Session {
   const session = useContext(SessionContext)
   if (!session) {
-    throw new Error('useSession must be used inside <SessionProvider>.')
+    throw new Error('useSessionApi must be used inside <SessionProvider>.')
   }
 
+  return session
+}
+
+export function useSession(): SessionState {
+  const session = useSessionApi()
   return useSyncExternalStore(session.subscribe, session.getState)
 }

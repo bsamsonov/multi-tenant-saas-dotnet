@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTenant } from '../tenant/TenantProvider.tsx'
-import { apiFetch, ApiError, ModuleNotInPlanError, SessionExpiredError, type ProblemDetails } from './http.ts'
+import {
+  apiFetch,
+  ApiError,
+  ModuleNotInPlanError,
+  SessionExpiredError,
+  TenantMismatchError,
+  type ProblemDetails,
+} from './http.ts'
 
 export type ResourceStatus =
   | 'idle'
@@ -100,7 +107,8 @@ export function useResource<T>(path: string | null, parse: (value: unknown) => T
       }
     }
 
-    apiFetch<unknown>(path, { signal: controller.signal }).then(
+    // The request is made for the slug of this effect run (its dependency), never for whatever the session shows later.
+    apiFetch<unknown>(path, { signal: controller.signal, tenant: slug }).then(
       (raw) => {
         if (id !== requestId.current) {
           return
@@ -119,6 +127,9 @@ export function useResource<T>(path: string | null, parse: (value: unknown) => T
 
         if (error instanceof SessionExpiredError) {
           settle({ status: 'idle', data: undefined, message: undefined }) // the session layer owns this
+        } else if (error instanceof TenantMismatchError) {
+          // Another tab switched the tenant: the session reload remounts the page for the new one, nothing is retried here.
+          settle({ status: 'error', data: undefined, message: undefined })
         } else if (error instanceof ModuleNotInPlanError) {
           latest.current.applyDenial(error)
           settle({ status: 'denied', data: undefined, message: undefined })
