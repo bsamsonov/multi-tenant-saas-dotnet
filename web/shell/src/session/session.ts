@@ -68,7 +68,7 @@ export function parseBffUser(value: unknown): BffUser {
 export interface SessionOptions {
   /** Top-level navigation. Default: window.location.assign. */
   readonly navigate?: (url: string) => void
-  readonly storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+  readonly storage?: Pick<Storage, 'getItem' | 'setItem'>
   readonly now?: () => number
   readonly getLocation?: () => BrowserLocation
 }
@@ -110,14 +110,6 @@ export function createSession(options: SessionOptions = {}): Session {
     }
   }
 
-  function clearMarker() {
-    try {
-      getStorage().removeItem(RELOGIN_KEY)
-    } catch {
-      // Storage unavailable: nothing to clear.
-    }
-  }
-
   function writeMarker(at: number): boolean {
     try {
       getStorage().setItem(RELOGIN_KEY, String(at))
@@ -136,6 +128,8 @@ export function createSession(options: SessionOptions = {}): Session {
 
     const at = now()
     const previous = readMarker()
+    // The guard is purely time-based: a successful bootstrap never clears the marker, otherwise a platform that accepts
+    // /bff/user but rejects API calls would send the user through the login forever.
     // Without a working marker the loop guard cannot work, so the safe choice is to stop and let the user act.
     if ((previous !== undefined && at - previous < RELOGIN_WINDOW_MS) || !writeMarker(at)) {
       setState({ status: 'anonymous', message: SESSION_ENDED_MESSAGE })
@@ -149,7 +143,6 @@ export function createSession(options: SessionOptions = {}): Session {
   async function load() {
     try {
       const user = parseBffUser(await apiFetch<unknown>('/bff/user'))
-      clearMarker()
       setState({ status: 'signedIn', user })
     } catch (error) {
       setState(

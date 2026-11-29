@@ -86,7 +86,7 @@ describe('parseBffUser', () => {
 })
 
 describe('bootstrap', () => {
-  it('becomes signedIn with the user from /bff/user and clears the re-login marker', async () => {
+  it('becomes signedIn with the user from /bff/user and leaves the re-login marker alone', async () => {
     const storage = memory()
     storage.setItem(RELOGIN_KEY, '1000')
     fetchMock.mockResolvedValue(ok(user))
@@ -97,7 +97,7 @@ describe('bootstrap', () => {
 
     expect(session.getState()).toEqual({ status: 'signedIn', user })
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/bff/user')
-    expect(storage.getItem(RELOGIN_KEY)).toBeNull()
+    expect(storage.getItem(RELOGIN_KEY)).toBe('1000')
   })
 
   it('becomes anonymous without a message on 401 and does not navigate', async () => {
@@ -149,19 +149,20 @@ describe('quiet re-login', () => {
   const location = { pathname: '/customers/42', search: '?tab=a', hash: '#x' }
   const expectedUrl = '/bff/login?returnUrl=%2Fcustomers%2F42%3Ftab%3Da%23x'
 
-  // `marker` is a re-login attempt made before this moment; it is written after the bootstrap because a successful bootstrap clears it.
+  // `marker` is the time of an earlier re-login attempt; `storage` may already hold one.
   async function signedIn(options: { now?: () => number; storage?: ReturnType<typeof memory>; marker?: number } = {}) {
     const navigate = vi.fn<(url: string) => void>()
     const storage = options.storage ?? memory()
-    fetchMock.mockResolvedValueOnce(ok(user))
-    const session: Session = createSession({ navigate, storage, now: options.now ?? (() => 100_000), getLocation: () => location })
-    session.start()
-    await session.bootstrap()
     if (options.marker !== undefined) {
       storage.setItem(RELOGIN_KEY, String(options.marker))
     }
 
-    return { session, navigate, storage }
+    fetchMock.mockResolvedValueOnce(ok(user))
+    const session: Session = createSession({ navigate, storage, now: options.now ?? (() => 100_000), getLocation: () => location })
+    const stop = session.start()
+    await session.bootstrap()
+
+    return { session, navigate, storage, stop }
   }
 
   it('navigates once to the login with the encoded return URL when a call gets 401 while signed in', async () => {
@@ -207,16 +208,41 @@ describe('quiet re-login', () => {
     expect(storage.getItem(RELOGIN_KEY)).toBe('100000')
   })
 
-  it('clears the marker after a successful bootstrap, so the next expiry may re-login', async () => {
+  it('does not loop when the platform keeps answering 401 after a successful bootstrap', async () => {
     const storage = memory()
-    storage.setItem(RELOGIN_KEY, '99999')
-    const { navigate } = await signedIn({ storage })
-    expect(storage.getItem(RELOGIN_KEY)).toBeNull()
+    let time = 100_000
+    const first = await signedIn({ storage, now: () => time })
+    fetchMock.mockResolvedValue(unauthorized())
+    await apiFetch('/api/platform/me').catch(() => undefined)
+    expect(first.navigate).toHaveBeenCalledTimes(1)
 
+    // The return from the login: a new page, the same sessionStorage, /bff/user succeeds, the API still refuses the token.
+    first.stop()
+    time += 5_000
+    const second = await signedIn({ storage, now: () => time })
+    expect(storage.getItem(RELOGIN_KEY)).toBe('100000')
     fetchMock.mockResolvedValue(unauthorized())
     await apiFetch('/api/platform/me').catch(() => undefined)
 
-    expect(navigate).toHaveBeenCalledTimes(1)
+    expect(second.navigate).not.toHaveBeenCalled()
+    expect(second.session.getState()).toEqual({ status: 'anonymous', message: SESSION_ENDED_MESSAGE })
+  })
+
+  it('navigates again after the return when the previous attempt is older than 30 seconds', async () => {
+    const storage = memory()
+    let time = 100_000
+    const first = await signedIn({ storage, now: () => time })
+    fetchMock.mockResolvedValue(unauthorized())
+    await apiFetch('/api/platform/me').catch(() => undefined)
+    expect(first.navigate).toHaveBeenCalledTimes(1)
+
+    time += RELOGIN_WINDOW_MS + 1
+    const second = await signedIn({ storage, now: () => time })
+    fetchMock.mockResolvedValue(unauthorized())
+    await apiFetch('/api/platform/me').catch(() => undefined)
+
+    expect(second.navigate).toHaveBeenCalledTimes(1)
+    expect(storage.getItem(RELOGIN_KEY)).toBe(String(time))
   })
 
   it('does not guess when the storage is unusable: no navigation, the user signs in by hand', async () => {
