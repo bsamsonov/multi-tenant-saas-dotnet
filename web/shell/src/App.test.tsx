@@ -1,9 +1,12 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App.tsx'
 import { modules } from './modules.ts'
-import { apiFetch } from './api/http.ts'
+import { apiFetch, ModuleNotInPlanError } from './api/http.ts'
 import { SessionProvider } from './session/SessionProvider.tsx'
+import { TenantProvider, useTenant } from './tenant/TenantProvider.tsx'
 import { createSession, RELOGIN_KEY, SESSION_ENDED_MESSAGE, type Session } from './session/session.ts'
 
 const fetchMock = vi.fn<typeof fetch>()
@@ -30,10 +33,73 @@ function memory() {
   }
 }
 
-function renderApp(session: Session = createSession({ storage: memory(), navigate: vi.fn() })) {
+const planItem = (code: string, name: string, sortOrder: number, mods: string[]) => ({
+  code,
+  name,
+  monthlyPrice: sortOrder,
+  transactionFeePercent: 1,
+  maxUsers: 5,
+  modules: mods,
+  sortOrder,
+})
+
+// Deliberately unsorted.
+const plans = [
+  planItem('pro', 'Pro', 30, ['crm', 'commerce', 'inventory', 'website', 'integrations', 'reports']),
+  planItem('free', 'Free', 10, ['crm', 'commerce']),
+  planItem('growth', 'Growth', 20, ['crm', 'commerce', 'inventory', 'website']),
+]
+
+const tenantOn = (code: string) => {
+  const p = plans.find((x) => x.code === code)!
+  return {
+    slug: 'bakery-a',
+    name: 'Bakery A',
+    releaseChannel: 'stable',
+    plan: { code: p.code, name: p.name, since: '2026-01-01T00:00:00Z', modules: p.modules },
+    commerce: null,
+  }
+}
+
+function problem(status: number, body: unknown = { title: 'x' }) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/problem+json' } })
+}
+
+type Handler = (init: RequestInit | undefined) => Response | Promise<Response>
+
+/** Routes fetch by "METHOD path"; /bff/user, plans and a Free tenant are the defaults. */
+function route(overrides: Record<string, Handler> = {}) {
+  const handlers: Record<string, Handler> = {
+    'GET /bff/user': () => ok(user),
+    'GET /api/platform/tenant': () => ok(tenantOn('free')),
+    'GET /api/platform/plans': () => ok(plans),
+    ...overrides,
+  }
+  fetchMock.mockImplementation(async (input, init) => {
+    const handler = handlers[`${init?.method ?? 'GET'} ${String(input)}`]
+    if (!handler) {
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${String(input)}`)
+    }
+    return handler(init)
+  })
+}
+
+const calls = (key: string) =>
+  fetchMock.mock.calls.filter(([input, init]) => `${init?.method ?? 'GET'} ${String(input)}` === key)
+
+function deferred() {
+  let resolve!: (r: Response) => void
+  const promise = new Promise<Response>((r) => (resolve = r))
+  return { promise, resolve }
+}
+
+function renderApp(session: Session = createSession({ storage: memory(), navigate: vi.fn() }), extra?: ReactNode) {
   render(
     <SessionProvider session={session}>
-      <App />
+      <TenantProvider>
+        <App />
+        {extra}
+      </TenantProvider>
     </SessionProvider>,
   )
   return session
@@ -81,29 +147,33 @@ describe('App when anonymous', () => {
 })
 
 describe('App when signed in', () => {
-  it('shows the user, the tenant and a Sign out link to the logout URL from /bff/user', async () => {
-    fetchMock.mockResolvedValue(ok(user))
+  it('shows the user, the tenant with its plan badge and a Sign out link to the logout URL from /bff/user', async () => {
+    route()
 
     renderApp()
 
     const banner = screen.getByRole('banner')
     expect(await within(banner).findByText('Alice Baker')).toBeInTheDocument()
-    expect(within(banner).getByText('bakery-a')).toBeInTheDocument()
+    expect(await within(banner).findByText('Bakery A')).toBeInTheDocument()
+    expect(within(banner).getByText('Free')).toBeInTheDocument()
     expect(within(banner).getByRole('link', { name: 'Sign out' })).toHaveAttribute('href', '/bff/logout?sid=abc%2B1')
     expect(screen.queryByRole('link', { name: 'Sign in' })).not.toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
-  it('says so when no tenant is selected', async () => {
-    fetchMock.mockResolvedValue(ok({ ...user, tenant: null }))
+  it('says so when no tenant is selected and does not load tenant data', async () => {
+    route({ 'GET /bff/user': () => ok({ ...user, tenant: null }) })
 
     renderApp()
 
     expect(await within(screen.getByRole('banner')).findByText('No tenant selected')).toBeInTheDocument()
+    expect(await screen.findByText('Select a tenant to continue.')).toBeInTheDocument()
+    expect(calls('GET /api/platform/tenant')).toHaveLength(0)
+    expect(calls('GET /api/platform/plans')).toHaveLength(0)
   })
 
   it('falls back to the email when the user has no name', async () => {
-    fetchMock.mockResolvedValue(ok({ ...user, userName: null }))
+    route({ 'GET /bff/user': () => ok({ ...user, userName: null }) })
 
     renderApp()
 
@@ -114,10 +184,11 @@ describe('App when signed in', () => {
     const storage = memory()
     const navigate = vi.fn()
     const session = createSession({ storage, navigate, now: () => 50_000 })
-    fetchMock.mockResolvedValueOnce(ok(user))
+    route()
     renderApp(session)
     await within(screen.getByRole('banner')).findByText('Alice Baker')
 
+    fetchMock.mockReset()
     fetchMock.mockResolvedValue(new Response(null, { status: 401 }))
     await apiFetch('/api/platform/me').catch(() => undefined)
 
@@ -130,12 +201,13 @@ describe('App when signed in', () => {
     const storage = memory()
     const navigate = vi.fn()
     const session = createSession({ storage, navigate, now: () => 50_000 })
-    fetchMock.mockResolvedValueOnce(ok(user))
+    route()
     renderApp(session)
     await within(screen.getByRole('banner')).findByText('Alice Baker')
     // A re-login was attempted a moment ago (the marker is only cleared by a bootstrap).
     storage.setItem(RELOGIN_KEY, '49000')
 
+    fetchMock.mockReset()
     fetchMock.mockResolvedValue(new Response(null, { status: 401 }))
     await apiFetch('/api/platform/me').catch(() => undefined)
 
@@ -143,6 +215,280 @@ describe('App when signed in', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(SESSION_ENDED_MESSAGE)
     expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/bff/login?returnUrl=%2Fcustomers%3Ftab%3Da%23x')
     expect(screen.queryByRole('link', { name: 'Sign out' })).not.toBeInTheDocument()
+  })
+})
+
+const switcher = () => screen.getByRole('navigation', { name: 'Modules' })
+
+describe('app switcher and badges', () => {
+  it('shows no badges while the tenant data loads, then the plan badges of a Free tenant', async () => {
+    const tenantReply = deferred()
+    route({ 'GET /api/platform/tenant': () => tenantReply.promise })
+    window.history.replaceState(null, '', '/crm')
+
+    renderApp()
+
+    await within(screen.getByRole('banner')).findByText('Alice Baker')
+    expect(within(switcher()).getAllByRole('link')).toHaveLength(modules.length)
+    expect(within(switcher()).queryByRole('img')).not.toBeInTheDocument()
+    expect(within(switcher()).queryByText('Growth')).not.toBeInTheDocument()
+
+    await act(async () => tenantReply.resolve(ok(tenantOn('free'))))
+
+    expect(await within(switcher()).findByLabelText('Available on Growth')).toHaveTextContent('Growth')
+    expect(within(switcher()).getByLabelText('Available on Pro')).toHaveTextContent('Pro')
+    expect(within(switcher()).getAllByRole('img')).toHaveLength(2)
+    const customers = within(switcher()).getByRole('link', { name: 'Customers' })
+    expect(customers).toHaveAttribute('aria-current', 'page')
+    expect(within(switcher()).getByRole('link', { name: /Website/ })).not.toHaveAttribute('aria-current')
+  })
+
+  it('labels a locked module without any plan to offer as not available', async () => {
+    route({
+      'GET /api/platform/plans': () => ok(plans.filter((p) => p.code === 'free')),
+    })
+
+    renderApp()
+
+    expect(await within(switcher()).findAllByLabelText('Not available on your plan')).toHaveLength(2)
+    expect(switcher().querySelectorAll('.plan-badge')).toHaveLength(0)
+  })
+
+  it('navigates inside the shell without a page load and marks the active module', async () => {
+    route()
+    const u = userEvent.setup()
+    window.history.replaceState(null, '', '/')
+    renderApp()
+    await within(switcher()).findByLabelText('Available on Growth')
+
+    await u.click(within(switcher()).getByRole('link', { name: 'Commerce' }))
+
+    expect(window.location.pathname).toBe('/commerce')
+    expect(screen.getByRole('heading', { name: 'Commerce' })).toBeInTheDocument()
+    expect(within(switcher()).getByRole('link', { name: 'Commerce' })).toHaveAttribute('aria-current', 'page')
+    expect(calls('GET /bff/user')).toHaveLength(1)
+  })
+
+  it('treats a trailing slash as the same page', async () => {
+    route()
+    window.history.replaceState(null, '', '/crm/')
+
+    renderApp()
+
+    expect(await screen.findByRole('heading', { name: 'Customers' })).toBeInTheDocument()
+    expect(within(switcher()).getByRole('link', { name: 'Customers' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('says Page not found for an unknown path', async () => {
+    route()
+    window.history.replaceState(null, '', '/nope')
+
+    renderApp()
+
+    expect(await screen.findByRole('heading', { name: 'Page not found' })).toBeInTheDocument()
+    expect(within(switcher()).queryByRole('link', { current: 'page' })).not.toBeInTheDocument()
+  })
+})
+
+describe('tenant data states', () => {
+  it('shows a retry for a failed load and loads again on Try again', async () => {
+    let fail = true
+    route({
+      'GET /api/platform/plans': () => (fail ? problem(500) : ok(plans)),
+    })
+    const u = userEvent.setup()
+
+    renderApp()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load your workspace data.')
+    expect(within(switcher()).queryByRole('img')).not.toBeInTheDocument()
+    fail = false
+    await u.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(await within(switcher()).findByLabelText('Available on Growth')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('shows a payload of the wrong shape as an error', async () => {
+    route({ 'GET /api/platform/plans': () => ok({ not: 'a list' }) })
+
+    renderApp()
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+  })
+
+  it('treats a 400 (no tenant selected) as noTenant', async () => {
+    route({ 'GET /api/platform/tenant': () => problem(400) })
+
+    renderApp()
+
+    expect(await screen.findByText('Select a tenant to continue.')).toBeInTheDocument()
+  })
+
+  it('leaves a 401 to the session layer: no error is shown', async () => {
+    const navigate = vi.fn()
+    route({ 'GET /api/platform/tenant': () => new Response(null, { status: 401 }) })
+
+    renderApp(createSession({ storage: memory(), navigate }))
+
+    await waitFor(() => expect(navigate).toHaveBeenCalled())
+    expect(screen.queryByText('Could not load your workspace data.')).not.toBeInTheDocument()
+  })
+})
+
+describe('module page', () => {
+  it('says an open module is not built yet', async () => {
+    route()
+    window.history.replaceState(null, '', '/crm')
+
+    renderApp()
+
+    expect(await screen.findByRole('heading', { name: 'Customers' })).toBeInTheDocument()
+    expect(screen.getByText("This module's page is not built yet.")).toBeInTheDocument()
+  })
+
+  async function openWebsite(overrides: Record<string, Handler> = {}) {
+    route(overrides)
+    window.history.replaceState(null, '', '/website')
+    const u = userEvent.setup()
+    renderApp()
+    const button = await screen.findByRole('button', { name: 'Upgrade to Growth' })
+    return { u, button }
+  }
+
+  it('shows the upgrade prompt for a locked module', async () => {
+    await openWebsite()
+
+    expect(screen.getByText(/Website is available on the Growth plan\. Your tenant is on Free\./)).toBeInTheDocument()
+  })
+
+  it('upgrades on 200 and opens the module at once without reloading', async () => {
+    const { u, button } = await openWebsite({ 'POST /api/platform/subscription': () => ok(tenantOn('growth')) })
+
+    await u.click(button)
+
+    expect(await screen.findByText("This module's page is not built yet.")).toBeInTheDocument()
+    expect(JSON.parse(String(calls('POST /api/platform/subscription')[0]![1]!.body))).toEqual({ planCode: 'growth' })
+    expect(within(banner()).getByText('Growth')).toBeInTheDocument()
+    expect(within(switcher()).queryByLabelText('Available on Growth')).not.toBeInTheDocument()
+    expect(within(switcher()).getByLabelText('Available on Pro')).toBeInTheDocument()
+    expect(calls('GET /api/platform/tenant')).toHaveLength(1)
+    expect(calls('GET /bff/user')).toHaveLength(1)
+  })
+
+  it('disables the button while the request runs', async () => {
+    const reply = deferred()
+    const { u, button } = await openWebsite({ 'POST /api/platform/subscription': () => reply.promise })
+
+    await u.click(button)
+
+    expect(screen.getByRole('button', { name: 'Upgrade to Growth' })).toBeDisabled()
+    await act(async () => reply.resolve(ok(tenantOn('growth'))))
+    await screen.findByText("This module's page is not built yet.")
+  })
+
+  it('re-enables the button after a failure', async () => {
+    const { u, button } = await openWebsite({ 'POST /api/platform/subscription': () => problem(403) })
+
+    await u.click(button)
+
+    expect(await screen.findByText('Only a tenant admin can change the plan.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Upgrade to Growth' })).toBeEnabled()
+  })
+
+  it.each([
+    [429, 'Too many plan changes. Try again in a minute.'],
+    [500, 'Could not change the plan. Try again.'],
+  ])('shows the message for %i', async (status, text) => {
+    const { u, button } = await openWebsite({ 'POST /api/platform/subscription': () => problem(status) })
+
+    await u.click(button)
+
+    expect(await screen.findByText(text)).toBeInTheDocument()
+  })
+
+  it('refreshes the tenant on 409', async () => {
+    let upgraded = false
+    const { u, button } = await openWebsite({
+      'POST /api/platform/subscription': () => {
+        upgraded = true
+        return problem(409)
+      },
+      'GET /api/platform/tenant': () => ok(tenantOn(upgraded ? 'growth' : 'free')),
+    })
+
+    await u.click(button)
+
+    expect(await screen.findByText("This module's page is not built yet.")).toBeInTheDocument()
+    expect(calls('GET /api/platform/tenant')).toHaveLength(2)
+  })
+
+  it('shows text only when no plan offers the module', async () => {
+    route({ 'GET /api/platform/plans': () => ok(plans.filter((p) => p.code === 'free')) })
+    window.history.replaceState(null, '', '/website')
+
+    renderApp()
+
+    expect(await screen.findByText('Website is not available on your plan.')).toBeInTheDocument()
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+  })
+})
+
+const banner = () => screen.getByRole('banner')
+
+describe('applyDenial', () => {
+  function Denier({ upgradeTo }: { upgradeTo: string | null }) {
+    const { applyDenial } = useTenant()
+    return (
+      <button
+        type="button"
+        onClick={() =>
+          applyDenial(
+            new ModuleNotInPlanError(
+              { type: 'https://onebiz.dev/problems/module-not-in-plan' },
+              { module: 'crm', currentPlan: 'free', upgradeTo, upgradeUrl: '/billing' },
+            ),
+          )
+        }
+      >
+        Deny
+      </button>
+    )
+  }
+
+  it('locks an open module with the server upgradeTo and refreshes the tenant in the background', async () => {
+    const u = userEvent.setup()
+    route()
+    renderApp(undefined, <Denier upgradeTo="pro" />)
+    await within(switcher()).findByLabelText('Available on Growth')
+    const proBefore = within(switcher()).getAllByLabelText('Available on Pro').length
+
+    const refresh = deferred()
+    route({ 'GET /api/platform/tenant': () => refresh.promise })
+    await u.click(screen.getByRole('button', { name: 'Deny' }))
+
+    // The server's value (pro) wins over the computed one (crm is open on Free).
+    expect(within(switcher()).getAllByLabelText('Available on Pro')).toHaveLength(proBefore + 1)
+    expect(within(switcher()).getByLabelText('Available on Growth')).toBeInTheDocument()
+    expect(calls('GET /api/platform/tenant')).toHaveLength(2) // the first load and the background refresh
+
+    await act(async () => refresh.resolve(ok(tenantOn('free'))))
+    // The refreshed tenant is the truth again: crm is open on Free.
+    await waitFor(() => expect(within(switcher()).getAllByLabelText('Available on Pro')).toHaveLength(proBefore))
+  })
+
+  it('labels a denial without upgradeTo as not available', async () => {
+    const u = userEvent.setup()
+    route()
+    renderApp(undefined, <Denier upgradeTo={null} />)
+    await within(switcher()).findByLabelText('Available on Growth')
+
+    const refresh = deferred()
+    route({ 'GET /api/platform/tenant': () => refresh.promise })
+    await u.click(screen.getByRole('button', { name: 'Deny' }))
+
+    expect(within(switcher()).getByLabelText('Not available on your plan')).toBeInTheDocument()
+    await act(async () => refresh.resolve(ok(tenantOn('free'))))
   })
 })
 

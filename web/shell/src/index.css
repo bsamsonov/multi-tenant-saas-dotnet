@@ -68,3 +68,43 @@ body {
   flex: 1;
   padding: 1rem;
 }
+
+.shell-nav a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.shell-nav a[aria-current='page'] {
+  font-weight: 600;
+  color: #0b57d0;
+}
+
+.plan-badge {
+  display: inline-block;
+  padding: 0 0.5rem;
+  border-radius: 0.75rem;
+  background: #dde1e8;
+  color: #1f2430;
+  font-size: 0.75rem;
+  line-height: 1.5;
+}
+
+.shell-nav .plan-badge {
+  margin-left: 0.5rem;
+}
+
+.plan-badge-locked {
+  background: #fff3cd;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
