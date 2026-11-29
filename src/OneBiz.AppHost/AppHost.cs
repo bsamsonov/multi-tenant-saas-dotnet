@@ -213,6 +213,12 @@ foreach (var s in stores)
         .WithEnvironment($"Commerce__Sso__Stores__{s.Tenant}__Secret", s.SsoSecret);
 }
 
+// React shell (web/shell). Until the gateway serves it, the Vite dev server is reached directly on a fixed public port;
+// Aspire proxies 5173 to the target port it passes to Vite as --port.
+builder.AddViteApp("shell", "../../web/shell")
+    .WithNpm(install: true)
+    .WithEndpoint("http", e => e.Port = 5173);
+
 // Placeholders in the realm JSON (${ONEBIZ_...}) are resolved by Keycloak at import time.
 // Two gateway URLs: the browser one (localhost) for redirects, and the container-network one
 // that Keycloak itself calls for back-channel logout. The latter is plain HTTP inside the dev network;
