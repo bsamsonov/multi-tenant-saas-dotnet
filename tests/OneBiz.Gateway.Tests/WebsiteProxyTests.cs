@@ -12,11 +12,13 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Entitlements;
+using OneBiz.Gateway.Proxy;
 using Wolverine;
 using Yarp.ReverseProxy.Forwarder;
 
@@ -27,11 +29,11 @@ public sealed class WebsiteProxyTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
-    public async Task SiteRouteForwardsOnSitesOriginWithoutPrefixAndStripsGatewayCredentials()
+    public async Task SiteHostForwardsPathUnchangedWithSiteHostAndStripsGatewayCredentials()
     {
         await using var gateway = GatewayHarness.Create(authenticated: true, plan: "growth");
-        using var client = gateway.CreateSitesClient();
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/bakery-a/");
+        using var client = gateway.CreateSiteClient("bakery-a");
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/menu/today?x=1");
         request.Headers.Add("Cookie", $"{BffAuthentication.SessionCookieName}=session-secret; {BffAuthentication.SessionCookieName}C1=chunk");
         request.Headers.Add("X-Tenant-Id", "forged-tenant");
         request.Headers.Add("X-CSRF", "1");
@@ -43,10 +45,10 @@ public sealed class WebsiteProxyTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var forwarded = Assert.Single(gateway.Upstream.Requests);
-        Assert.Equal("/bakery-a/", forwarded.PathAndQuery);
+        Assert.Equal("/menu/today?x=1", forwarded.PathAndQuery);
         Assert.Null(forwarded.Host);
         Assert.Null(forwarded.ForwardedPrefix);
-        Assert.Equal("localhost:7010", forwarded.ForwardedHost);
+        Assert.Equal("bakery-a.dev.localhost:7010", forwarded.ForwardedHost);
         Assert.Equal("https", forwarded.ForwardedProto);
         Assert.Null(forwarded.Cookie);
         Assert.Null(forwarded.Authorization);
@@ -54,19 +56,39 @@ public sealed class WebsiteProxyTests
         Assert.Null(forwarded.Csrf);
     }
 
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/admin")]
+    [InlineData("/signin-oidc?code=abc&state=xyz")]
+    [InlineData("/signout-callback-oidc")]
+    [InlineData("/api/content")]
+    [InlineData("/index.html")]
+    [InlineData("/default")]
+    [InlineData("/bakery-a/about")]
+    public async Task SiteHostForwardsEverySitePathIncludingAdminAndSsoCallbacks(string path)
+    {
+        await using var gateway = GatewayHarness.Create(authenticated: false);
+        using var client = gateway.CreateSiteClient("bakery-a");
+
+        using var response = await client.GetAsync(path, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(path, Assert.Single(gateway.Upstream.Requests).PathAndQuery);
+    }
+
     [Fact]
     public async Task SiteRoutePreservesWebsiteOwnCookiesWhileStrippingSessionCookie()
     {
         await using var gateway = GatewayHarness.Create(authenticated: true, plan: "growth");
-        using var client = gateway.CreateSitesClient();
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/bakery-a/about?preview=1");
+        using var client = gateway.CreateSiteClient("bakery-a");
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/about?preview=1");
         request.Headers.Add("Cookie", $"{BffAuthentication.SessionCookieName}=session-secret; .OrchardCore.Antiforgery=token-123");
 
         using var response = await client.SendAsync(request, Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var forwarded = Assert.Single(gateway.Upstream.Requests);
-        Assert.Equal("/bakery-a/about?preview=1", forwarded.PathAndQuery);
+        Assert.Equal("/about?preview=1", forwarded.PathAndQuery);
         Assert.Null(forwarded.ForwardedPrefix);
         Assert.Equal(".OrchardCore.Antiforgery=token-123", forwarded.Cookie);
     }
@@ -75,18 +97,18 @@ public sealed class WebsiteProxyTests
     public async Task SiteRouteAllowsAnonymousVisitorsAndUsesAnonymousRateLimit()
     {
         await using var gateway = GatewayHarness.Create(authenticated: false, anonymousLimit: 1);
-        using var client = gateway.CreateSitesClient();
+        using var client = gateway.CreateSiteClient("bakery-a");
 
-        using var first = await client.GetAsync("/bakery-a/", Ct);
+        using var first = await client.GetAsync("/", Ct);
         Assert.Equal(HttpStatusCode.OK, first.StatusCode);
         var forwarded = Assert.Single(gateway.Upstream.Requests);
-        Assert.Equal("/bakery-a/", forwarded.PathAndQuery);
+        Assert.Equal("/", forwarded.PathAndQuery);
         Assert.Null(forwarded.ForwardedPrefix);
         Assert.Null(forwarded.Cookie);
         Assert.Null(forwarded.Authorization);
         Assert.Null(forwarded.TenantId);
 
-        using var limited = await client.GetAsync("/bakery-a/", Ct);
+        using var limited = await client.GetAsync("/", Ct);
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
         Assert.Equal("application/problem+json", limited.Content.Headers.ContentType?.MediaType);
         using var json = await JsonDocument.ParseAsync(await limited.Content.ReadAsStreamAsync(Ct), cancellationToken: Ct);
@@ -96,15 +118,38 @@ public sealed class WebsiteProxyTests
     }
 
     [Theory]
+    [InlineData("/host")]
+    [InlineData("/host/")]
+    [InlineData("/host/admin")]
+    [InlineData("/host/api/onebiz/sites/bakery-a")]
+    [InlineData("/HOST/")]
+    [InlineData("/health")]
+    [InlineData("/HEALTH")]
+    [InlineData("/alive")]
+    [InlineData("/ALIVE")]
+    [InlineData("/bff/user")]
+    [InlineData("/bff/login")]
+    public async Task SiteHostBlocksWebsiteHostEndpointsAndBffPathsWithoutForwarding(string path)
+    {
+        await using var gateway = GatewayHarness.Create(authenticated: true, plan: "growth");
+        using var client = gateway.CreateSiteClient("bakery-a");
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Add("X-CSRF", "1");
+
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Empty(gateway.Upstream.Requests);
+    }
+
+    [Theory]
     [InlineData("/")]
     [InlineData("/host")]
     [InlineData("/host/")]
     [InlineData("/host/admin")]
     [InlineData("/HOST/")]
     [InlineData("/health")]
-    [InlineData("/HEALTH")]
     [InlineData("/alive")]
-    [InlineData("/ALIVE")]
     [InlineData("/api/me")]
     [InlineData("/api/platform/tenant")]
     [InlineData("/bff/user")]
@@ -118,7 +163,9 @@ public sealed class WebsiteProxyTests
     [InlineData("/signout-oidc")]
     [InlineData("/signout-callback-oidc")]
     [InlineData("/index.html")]
-    public async Task SitesOriginBlockedAndGatewayPathsReturn404WithoutForwarding(string path)
+    [InlineData("/Bakery-A/")]
+    [InlineData("/ab/")]
+    public async Task BareSitesHostIsA404LandingForEverythingButLegacySlugLinks(string path)
     {
         await using var gateway = GatewayHarness.Create(authenticated: true, plan: "growth");
         using var client = gateway.CreateSitesClient();
@@ -128,16 +175,37 @@ public sealed class WebsiteProxyTests
         using var response = await client.SendAsync(request, Ct);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Null(response.Headers.Location);
         Assert.Empty(gateway.Upstream.Requests);
     }
 
     [Theory]
-    [InlineData("/sites/bakery-a/about?x=1", "https://localhost:7010/bakery-a/about?x=1")]
-    [InlineData("/sites/bakery-a/", "https://localhost:7010/bakery-a/")]
-    [InlineData("/sites/bakery-a", "https://localhost:7010/bakery-a")]
-    [InlineData("/sites/bakery-a/hello%20world?x=1&y=2", "https://localhost:7010/bakery-a/hello%20world?x=1&y=2")]
-    [InlineData("/sites/@evil.com/path", "https://localhost:7010/%40evil.com/path")]
-    public async Task AppOriginSitesPathRedirectsToPublicOrigin(string path, string expectedLocation)
+    [InlineData("/bakery-a/about?x=1", "https://bakery-a.dev.localhost:7010/about?x=1")]
+    [InlineData("/bakery-a/", "https://bakery-a.dev.localhost:7010/")]
+    [InlineData("/bakery-a", "https://bakery-a.dev.localhost:7010/")]
+    [InlineData("/bakery-a/admin", "https://bakery-a.dev.localhost:7010/admin")]
+    [InlineData("/bakery-a/menu/", "https://bakery-a.dev.localhost:7010/menu/")]
+    [InlineData("/bakery-a/hello%20world?x=1&y=2", "https://bakery-a.dev.localhost:7010/hello%20world?x=1&y=2")]
+    [InlineData("/bakery-a?next=%2Fadmin", "https://bakery-a.dev.localhost:7010/?next=%2Fadmin")]
+    public async Task LegacySlugLinkOnBareSitesHostRedirectsToTheSiteOrigin(string path, string expectedLocation)
+    {
+        await using var gateway = GatewayHarness.Create(authenticated: false);
+        using var client = gateway.CreateSitesClient();
+
+        using var response = await client.GetAsync(path, Ct);
+
+        Assert.Equal(HttpStatusCode.Found, response.StatusCode);
+        Assert.Equal(expectedLocation, response.Headers.Location?.OriginalString);
+        Assert.Empty(gateway.Upstream.Requests);
+    }
+
+    [Theory]
+    [InlineData("/sites/bakery-a/about?x=1", "https://bakery-a.dev.localhost:7010/about?x=1")]
+    [InlineData("/sites/bakery-a/", "https://bakery-a.dev.localhost:7010/")]
+    [InlineData("/sites/bakery-a", "https://bakery-a.dev.localhost:7010/")]
+    [InlineData("/sites/bakery-a/admin", "https://bakery-a.dev.localhost:7010/admin")]
+    [InlineData("/sites/bakery-a/hello%20world?x=1&y=2", "https://bakery-a.dev.localhost:7010/hello%20world?x=1&y=2")]
+    public async Task AppOriginSitesPathRedirectsToTheSiteOrigin(string path, string expectedLocation)
     {
         await using var gateway = GatewayHarness.Create(authenticated: false);
         using var client = gateway.CreateAppClient();
@@ -150,6 +218,13 @@ public sealed class WebsiteProxyTests
     }
 
     [Theory]
+    [InlineData("/sites/@evil.com/path")]
+    [InlineData("/sites/evil.com/path")]
+    [InlineData("/sites/Bakery-A/")]
+    [InlineData("/sites/ab/")]
+    [InlineData("/sites/admin/")]
+    [InlineData("/sites/bakery--a/")]
+    [InlineData("/sites/%2e%2e/x")]
     [InlineData("/sites")]
     [InlineData("/sites/")]
     [InlineData("/SITES/")]
@@ -158,7 +233,7 @@ public sealed class WebsiteProxyTests
     [InlineData("/sites/host/x")]
     [InlineData("/sites/host/admin")]
     [InlineData("/SITES/Host/")]
-    public async Task AppOriginHostTenantAndBareSitesPathsReturn404WithoutForwarding(string path)
+    public async Task AppOriginHostTenantBareSitesAndInvalidSlugsReturn404WithoutForwarding(string path)
     {
         await using var gateway = GatewayHarness.Create(authenticated: false);
         using var client = gateway.CreateAppClient();
@@ -166,6 +241,7 @@ public sealed class WebsiteProxyTests
         using var response = await client.GetAsync(path, Ct);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Null(response.Headers.Location);
         Assert.Empty(gateway.Upstream.Requests);
     }
 
@@ -182,7 +258,7 @@ public sealed class WebsiteProxyTests
     }
 
     [Fact]
-    public async Task StorefrontEntryPointRedirectsToSelectedTenantAdminOnGrowth()
+    public async Task StorefrontEntryPointRedirectsToSelectedTenantAdminOnItsOwnOriginOnGrowth()
     {
         await using var gateway = GatewayHarness.Create(authenticated: true, plan: "growth");
         using var client = gateway.CreateAppClient();
@@ -190,7 +266,7 @@ public sealed class WebsiteProxyTests
         using var response = await client.GetAsync("/apps/storefront/", Ct);
 
         Assert.Equal(HttpStatusCode.Found, response.StatusCode);
-        Assert.Equal("https://localhost:7010/bakery-a/admin", response.Headers.Location?.OriginalString);
+        Assert.Equal("https://bakery-a.dev.localhost:7010/admin", response.Headers.Location?.OriginalString);
         Assert.Empty(gateway.Upstream.Requests);
     }
 
@@ -222,7 +298,7 @@ public sealed class WebsiteProxyTests
         await using var gateway = GatewayHarness.Create(authenticated: false, ticketStore: ticketStore);
         var cookieValue = gateway.CreateProtectedSessionCookie("session-key-1");
         using var appClient = gateway.CreateAppClient();
-        using var sitesClient = gateway.CreateSitesClient();
+        using var siteClient = gateway.CreateSiteClient("bakery-a");
 
         // Confirm the protected cookie really hits the ticket store on BFF paths on the app origin.
         using (var bffRequest = new HttpRequestMessage(HttpMethod.Get, "/bff/user"))
@@ -236,23 +312,23 @@ public sealed class WebsiteProxyTests
         Assert.True(ticketStore.RetrieveCalls > 0);
         ticketStore.Reset();
 
-        // Public website requests on the sites origin must never invoke BFF authentication or touch the ticket store.
-        using var siteRequest = new HttpRequestMessage(HttpMethod.Get, "/bakery-a/");
+        // Public website requests on a site origin must never invoke BFF authentication or touch the ticket store.
+        using var siteRequest = new HttpRequestMessage(HttpMethod.Get, "/");
         siteRequest.Headers.Add("Cookie", $"{BffAuthentication.SessionCookieName}={cookieValue}");
-        using var response = await sitesClient.SendAsync(siteRequest, Ct);
+        using var response = await siteClient.SendAsync(siteRequest, Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(0, ticketStore.RetrieveCalls);
         var forwarded = Assert.Single(gateway.Upstream.Requests);
-        Assert.Equal("/bakery-a/", forwarded.PathAndQuery);
+        Assert.Equal("/", forwarded.PathAndQuery);
         Assert.Null(forwarded.ForwardedPrefix);
         Assert.Null(forwarded.Cookie);
 
-        // BFF paths on the sites origin also return 404 without touching the ticket store.
+        // BFF paths on a site origin also return 404 without touching the ticket store.
         using var sitesBffRequest = new HttpRequestMessage(HttpMethod.Get, "/bff/user");
         sitesBffRequest.Headers.Add("X-CSRF", "1");
         sitesBffRequest.Headers.Add("Cookie", $"{BffAuthentication.SessionCookieName}={cookieValue}");
-        using var sitesBffResponse = await sitesClient.SendAsync(sitesBffRequest, Ct);
+        using var sitesBffResponse = await siteClient.SendAsync(sitesBffRequest, Ct);
 
         Assert.Equal(HttpStatusCode.NotFound, sitesBffResponse.StatusCode);
         Assert.Equal(0, ticketStore.RetrieveCalls);
@@ -263,19 +339,17 @@ public sealed class WebsiteProxyTests
     public async Task LocalWebsiteNotFoundEndpointsBypassAnonymousRateLimit()
     {
         await using var gateway = GatewayHarness.Create(authenticated: false, anonymousLimit: 1);
-        using var client = gateway.CreateSitesClient();
+        using var client = gateway.CreateSiteClient("bakery-a");
+        using var landing = gateway.CreateSitesClient();
 
-        using var first = await client.GetAsync("/bakery-a/", Ct);
+        using var first = await client.GetAsync("/", Ct);
         Assert.Equal(HttpStatusCode.OK, first.StatusCode);
 
-        using var limited = await client.GetAsync("/bakery-a/", Ct);
+        using var limited = await client.GetAsync("/", Ct);
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
 
         using var hostAdmin = await client.GetAsync("/host/admin", Ct);
         Assert.Equal(HttpStatusCode.NotFound, hostAdmin.StatusCode);
-
-        using var root = await client.GetAsync("/", Ct);
-        Assert.Equal(HttpStatusCode.NotFound, root.StatusCode);
 
         using var health = await client.GetAsync("/health", Ct);
         Assert.Equal(HttpStatusCode.NotFound, health.StatusCode);
@@ -283,17 +357,84 @@ public sealed class WebsiteProxyTests
         using var bffUser = await client.GetAsync("/bff/user", Ct);
         Assert.Equal(HttpStatusCode.NotFound, bffUser.StatusCode);
 
+        using var root = await landing.GetAsync("/", Ct);
+        Assert.Equal(HttpStatusCode.NotFound, root.StatusCode);
+
+        using var legacy = await landing.GetAsync("/bakery-a/", Ct);
+        Assert.Equal(HttpStatusCode.Found, legacy.StatusCode);
+
         Assert.Single(gateway.Upstream.Requests);
     }
 
     [Theory]
-    [InlineData("/bff/user", "localhost:7008")]
-    [InlineData("/bakery-a/", "localhost:7008")]
-    [InlineData("/bakery-a/", "evil.example")]
-    public async Task SitesListenerRejectsNonSitesHostWithBadRequestWithoutForwarding(string path, string host)
+    [InlineData("bakery-a.dev.localhost:7010", "bakery-a.dev.localhost:7010")]
+    [InlineData("BAKERY-A.Dev.Localhost:7010", "bakery-a.dev.localhost:7010")]
+    [InlineData("a1b.dev.localhost:7010", "a1b.dev.localhost:7010")]
+    [InlineData("shop-42.dev.localhost:7010", "shop-42.dev.localhost:7010")]
+    public async Task SiteHostIsMatchedCaseInsensitivelyAndForwardedLowercase(string host, string expectedForwardedHost)
+    {
+        await using var gateway = GatewayHarness.Create(authenticated: false);
+        using var client = gateway.CreateSitesClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/menu");
+        request.Headers.Host = host;
+
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var forwarded = Assert.Single(gateway.Upstream.Requests);
+        Assert.Equal(expectedForwardedHost, forwarded.ForwardedHost);
+        Assert.Equal("/menu", forwarded.PathAndQuery);
+    }
+
+    [Theory]
+    // Foreign authorities, or the right name on the wrong port: 400.
+    [InlineData("localhost:7008", HttpStatusCode.BadRequest)]
+    [InlineData("localhost", HttpStatusCode.BadRequest)]
+    [InlineData("evil.example", HttpStatusCode.BadRequest)]
+    [InlineData("bakery-a.evil.example:7010", HttpStatusCode.BadRequest)]
+    [InlineData("bakery-a.dev.localhost.evil.example:7010", HttpStatusCode.BadRequest)]
+    [InlineData("evildev.localhost:7010", HttpStatusCode.BadRequest)]
+    [InlineData("bakery-a.dev.localhost:7008", HttpStatusCode.BadRequest)]
+    [InlineData("bakery-a.dev.localhost", HttpStatusCode.BadRequest)]
+    [InlineData("bakery-a.localhost:7010", HttpStatusCode.BadRequest)]
+    // Names below the sites domain that are no site: 404.
+    [InlineData("dev.localhost:7010", HttpStatusCode.NotFound)]
+    [InlineData("host.dev.localhost:7010", HttpStatusCode.NotFound)]
+    [InlineData("www.dev.localhost:7010", HttpStatusCode.NotFound)]
+    [InlineData("api.dev.localhost:7010", HttpStatusCode.NotFound)]
+    [InlineData("ab.dev.localhost:7010", HttpStatusCode.NotFound)]
+    [InlineData("-bakery.dev.localhost:7010", HttpStatusCode.NotFound)]
+    [InlineData("bakery-.dev.localhost:7010", HttpStatusCode.NotFound)]
+    [InlineData("bakery--a.dev.localhost:7010", HttpStatusCode.NotFound)]
+    [InlineData("bakery_a.dev.localhost:7010", HttpStatusCode.NotFound)]
+    [InlineData("x.bakery-a.dev.localhost:7010", HttpStatusCode.NotFound)]
+    public async Task SitesListenerAnswersForeignHosts400AndNonSiteNamesInTheDomain404WithoutForwarding(
+        string host, HttpStatusCode expected)
     {
         await using var gateway = GatewayHarness.Create(authenticated: true, plan: "growth");
         using var client = gateway.CreateSitesClient();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/menu");
+        request.Headers.Host = host;
+        request.Headers.Add("X-CSRF", "1");
+
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(expected, response.StatusCode);
+        Assert.Empty(gateway.Upstream.Requests);
+    }
+
+    [Theory]
+    [InlineData("/bakery-a/", "localhost:7010")]
+    [InlineData("/bff/user", "localhost:7010")]
+    [InlineData("/sites/bakery-a/", "localhost:7010")]
+    [InlineData("/", "bakery-a.dev.localhost:7010")]
+    [InlineData("/bff/user", "bakery-a.dev.localhost:7010")]
+    [InlineData("/sites/bakery-a/", "bakery-a.dev.localhost:7010")]
+    [InlineData("/", "host.dev.localhost:7010")]
+    public async Task AppListenerRejectsSitesAuthoritiesWithBadRequest(string path, string host)
+    {
+        await using var gateway = GatewayHarness.Create(authenticated: true, plan: "growth");
+        using var client = gateway.CreateAppClient();
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
         request.Headers.Host = host;
         request.Headers.Add("X-CSRF", "1");
@@ -304,48 +445,36 @@ public sealed class WebsiteProxyTests
         Assert.Empty(gateway.Upstream.Requests);
     }
 
-    [Theory]
-    [InlineData("/bakery-a/")]
-    [InlineData("/bff/user")]
-    [InlineData("/sites/bakery-a/")]
-    public async Task AppListenerRejectsSitesHostWithBadRequest(string path)
-    {
-        await using var gateway = GatewayHarness.Create(authenticated: true, plan: "growth");
-        using var client = gateway.CreateAppClient();
-        using var request = new HttpRequestMessage(HttpMethod.Get, path);
-        request.Headers.Host = "localhost:7010";
-        request.Headers.Add("X-CSRF", "1");
-
-        using var response = await client.SendAsync(request, Ct);
-
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        Assert.Empty(gateway.Upstream.Requests);
-    }
-
     [Fact]
-    public async Task SitesListenerUsesConfiguredListenerPortOverride()
+    public async Task SitesListenerUsesConfiguredListenerPortOverrideAndSitesDomain()
     {
         await using var gateway = GatewayHarness.Create(
             authenticated: true,
             plan: "growth",
             publicOrigin: "https://sites.example.com",
-            listenerPort: 8081);
+            listenerPort: 8081,
+            sitesDomain: "sites.example.com");
 
-        using var sitesClient = gateway.CreateClientForListener(localPort: 8081, baseAddress: "https://sites.example.com");
-        using var okResponse = await sitesClient.GetAsync("/bakery-a/", Ct);
+        using var siteClient = gateway.CreateClientForListener(localPort: 8081, baseAddress: "https://bakery-a.sites.example.com");
+        using var okResponse = await siteClient.GetAsync("/menu", Ct);
         Assert.Equal(HttpStatusCode.OK, okResponse.StatusCode);
         var forwarded = Assert.Single(gateway.Upstream.Requests);
         Assert.Null(forwarded.Host);
-        Assert.Equal("sites.example.com", forwarded.ForwardedHost);
+        Assert.Equal("bakery-a.sites.example.com", forwarded.ForwardedHost);
 
-        using var wrongHostOnSitesListener = new HttpRequestMessage(HttpMethod.Get, "/bakery-a/");
+        using var landingClient = gateway.CreateClientForListener(localPort: 8081, baseAddress: "https://sites.example.com");
+        using var legacy = await landingClient.GetAsync("/bakery-a/menu", Ct);
+        Assert.Equal(HttpStatusCode.Found, legacy.StatusCode);
+        Assert.Equal("https://bakery-a.sites.example.com/menu", legacy.Headers.Location?.OriginalString);
+
+        using var wrongHostOnSitesListener = new HttpRequestMessage(HttpMethod.Get, "/menu");
         wrongHostOnSitesListener.Headers.Host = "app.example.com";
-        using var badSitesResponse = await sitesClient.SendAsync(wrongHostOnSitesListener, Ct);
+        using var badSitesResponse = await siteClient.SendAsync(wrongHostOnSitesListener, Ct);
         Assert.Equal(HttpStatusCode.BadRequest, badSitesResponse.StatusCode);
 
         using var appClient = gateway.CreateAppClient();
-        using var sitesHostOnAppListener = new HttpRequestMessage(HttpMethod.Get, "/bakery-a/");
-        sitesHostOnAppListener.Headers.Host = "sites.example.com";
+        using var sitesHostOnAppListener = new HttpRequestMessage(HttpMethod.Get, "/menu");
+        sitesHostOnAppListener.Headers.Host = "bakery-a.sites.example.com";
         using var badAppResponse = await appClient.SendAsync(sitesHostOnAppListener, Ct);
         Assert.Equal(HttpStatusCode.BadRequest, badAppResponse.StatusCode);
 
@@ -356,14 +485,14 @@ public sealed class WebsiteProxyTests
     public async Task SiteRouteClearsUpstreamHostOverrideWhileKeepingXForwardedHost()
     {
         await using var gateway = GatewayHarness.Create(authenticated: false);
-        using var client = gateway.CreateSitesClient();
+        using var client = gateway.CreateSiteClient("bakery-a");
 
-        using var response = await client.GetAsync("/bakery-a/menu", Ct);
+        using var response = await client.GetAsync("/menu", Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var forwarded = Assert.Single(gateway.Upstream.Requests);
         Assert.Null(forwarded.Host);
-        Assert.Equal("localhost:7010", forwarded.ForwardedHost);
+        Assert.Equal("bakery-a.dev.localhost:7010", forwarded.ForwardedHost);
     }
 
     [Fact]
@@ -377,25 +506,72 @@ public sealed class WebsiteProxyTests
             ".AspNetCore.Correlation.abc123=x; Path=/; HttpOnly; Secure",
             ".AspNetCore.OpenIdConnect.Nonce.xyz=y; Path=/; HttpOnly; Secure",
             ".AspNetCore.Antiforgery.foo=z; Path=/; HttpOnly",
-            "orchauth_bakery-a=auth-token; Path=/bakery-a; HttpOnly; Secure",
-            "orchantiforgery_bakery-a=af-token; Path=/bakery-a; HttpOnly",
-            "tenant_pref=dark; Path=/bakery-a; Expires=Wed, 21 Oct 2026 07:28:00 GMT",
+            "orchauth_bakery-a=auth-token; Path=/; HttpOnly; Secure",
+            "orchantiforgery_bakery-a=af-token; Path=/; HttpOnly",
+            "tenant_pref=dark; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT",
         ];
 
         await using var gateway = GatewayHarness.Create(authenticated: false, responseSetCookies: upstreamSetCookies);
-        using var client = gateway.CreateSitesClient();
+        using var client = gateway.CreateSiteClient("bakery-a");
 
-        using var response = await client.GetAsync("/bakery-a/", Ct);
+        using var response = await client.GetAsync("/", Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.True(response.Headers.TryGetValues("Set-Cookie", out var clientSetCookies));
         Assert.Equal(
             [
-                "orchauth_bakery-a=auth-token; Path=/bakery-a; HttpOnly; Secure",
-                "orchantiforgery_bakery-a=af-token; Path=/bakery-a; HttpOnly",
-                "tenant_pref=dark; Path=/bakery-a; Expires=Wed, 21 Oct 2026 07:28:00 GMT",
+                "orchauth_bakery-a=auth-token; Path=/; HttpOnly; Secure",
+                "orchantiforgery_bakery-a=af-token; Path=/; HttpOnly",
+                "tenant_pref=dark; Path=/; Expires=Wed, 21 Oct 2026 07:28:00 GMT",
             ],
             clientSetCookies.ToArray());
+    }
+
+    [Theory]
+    [InlineData("https://localhost:7010", "dev.localhost", "bakery-a", "https://bakery-a.dev.localhost:7010")]
+    [InlineData("https://localhost:7010", null, "bakery-a", "https://bakery-a.dev.localhost:7010")]
+    [InlineData("https://localhost:7010", " Sites.Test ", "shop-42", "https://shop-42.sites.test:7010")]
+    [InlineData("https://sites.example.com", "sites.example.com", "bakery-a", "https://bakery-a.sites.example.com")]
+    [InlineData("http://localhost:8080", "localhost", "bakery-a", "http://bakery-a.localhost:8080")]
+    public void SiteOriginIsBuiltFromSchemePortDomainAndSlug(string origin, string? domain, string slug, string expected)
+    {
+        var sut = new WebsitePublicOrigin(origin, listenerPort: null, domain);
+
+        Assert.Equal(expected, sut.SiteOrigin(slug));
+        Assert.Equal($"{expected}/admin", sut.TenantAdminUrl(slug));
+    }
+
+    [Theory]
+    [InlineData("bad_domain")]
+    [InlineData("-dev.localhost")]
+    [InlineData("dev..localhost")]
+    [InlineData(".dev.localhost")]
+    [InlineData("dev.localhost:7010")]
+    [InlineData("dev.localhost/x")]
+    [InlineData("https://dev.localhost")]
+    public void InvalidSitesDomainFailsConfiguration(string domain)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Website:SitesDomain"] = domain })
+            .Build();
+
+        var failure = Assert.Throws<InvalidOperationException>(() => WebsitePublicOrigin.FromConfiguration(configuration));
+        Assert.Contains("Website:SitesDomain", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("host")]
+    [InlineData("ab")]
+    [InlineData("Bakery-A")]
+    [InlineData("bakery--a")]
+    [InlineData("evil.com")]
+    [InlineData("@evil")]
+    public void SiteOriginRejectsSlugsThatCannotBeHostLabels(string slug)
+    {
+        var sut = new WebsitePublicOrigin("https://localhost:7010");
+
+        Assert.Throws<ArgumentException>(() => sut.SiteOrigin(slug));
+        Assert.Null(sut.TenantAdminUrl(slug));
     }
 
     private sealed class GatewayHarness : IAsyncDisposable
@@ -430,7 +606,8 @@ public sealed class WebsiteProxyTests
             ITicketStore? ticketStore = null,
             string? publicOrigin = null,
             int? listenerPort = null,
-            string[]? responseSetCookies = null)
+            string[]? responseSetCookies = null,
+            string? sitesDomain = null)
         {
             var token = EntitlementTestSession.CreateAccessToken("""{"organization":["bakery-a"]}""");
             var session = authenticated ? new EntitlementTestSession(accessToken: token) : null;
@@ -453,6 +630,11 @@ public sealed class WebsiteProxyTests
                 if (listenerPort is { } port)
                 {
                     builder.UseSetting("Website:ListenerPort", port.ToString(CultureInfo.InvariantCulture));
+                }
+
+                if (sitesDomain is not null)
+                {
+                    builder.UseSetting("Website:SitesDomain", sitesDomain);
                 }
 
                 if (anonymousLimit is { } limit)
@@ -499,8 +681,13 @@ public sealed class WebsiteProxyTests
         public HttpClient CreateAppClient() =>
             CreateClientForListener(localPort: 7008, baseAddress: "https://localhost:7008");
 
+        /// <summary>A client on the bare sites origin (the landing that only redirects legacy links).</summary>
         public HttpClient CreateSitesClient() =>
             CreateClientForListener(localPort: _sitesListenerPort, baseAddress: "https://localhost:7010");
+
+        /// <summary>A client on one site's own origin.</summary>
+        public HttpClient CreateSiteClient(string slug) =>
+            CreateClientForListener(localPort: _sitesListenerPort, baseAddress: $"https://{slug}.dev.localhost:7010");
 
         public HttpClient CreateClientForListener(int localPort, string baseAddress) =>
             _factory.CreateDefaultClient(

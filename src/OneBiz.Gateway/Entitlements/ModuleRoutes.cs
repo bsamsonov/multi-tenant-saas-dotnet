@@ -36,7 +36,9 @@ internal static class ModuleRoutes
                     }
 
                     var websiteOrigin = http.RequestServices.GetRequiredService<WebsitePublicOrigin>();
-                    return Results.Redirect(websiteOrigin.TenantAdminUrl(tenant));
+                    return websiteOrigin.TenantAdminUrl(tenant) is { } adminUrl
+                        ? Results.Redirect(adminUrl)
+                        : Results.Problem(statusCode: StatusCodes.Status403Forbidden);
                 }
 
                 return Results.Ok(new

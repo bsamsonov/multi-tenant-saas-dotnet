@@ -27,7 +27,7 @@ builder.Services.AddCommerceAdminProxy();
 var app = builder.Build();
 var websiteOrigin = app.Services.GetRequiredService<WebsitePublicOrigin>();
 
-// Sites origin (e.g. https://localhost:7010): isolated pipeline selected by listener port, not client Host.
+// Sites origin (https://{slug}.dev.localhost:7010): isolated pipeline selected by listener port; the Host header then selects the site.
 // Enforced once before static files, routing, BFF CSRF/auth, tenant-plan lookup, or any app-origin endpoints.
 app.MapWhen(
     websiteOrigin.IsSitesListener,
