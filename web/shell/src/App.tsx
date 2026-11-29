@@ -42,7 +42,7 @@ function Main() {
     return <p role="status">Loading…</p>
   }
 
-  return <ModulePage module={module} />
+  return <ModulePage key={module.id} module={module} />
 }
 
 export default function App() {

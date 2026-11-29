@@ -336,6 +336,25 @@ describe('tenant data states', () => {
   })
 })
 
+function DenyCrm() {
+  const { applyDenial } = useTenant()
+  return (
+    <button
+      type="button"
+      onClick={() =>
+        applyDenial(
+          new ModuleNotInPlanError(
+            { type: 'https://onebiz.dev/problems/module-not-in-plan' },
+            { module: 'crm', currentPlan: 'free', upgradeTo: 'pro', upgradeUrl: '/billing' },
+          ),
+        )
+      }
+    >
+      Deny
+    </button>
+  )
+}
+
 describe('module page', () => {
   it('says an open module is not built yet', async () => {
     route()
@@ -351,7 +370,7 @@ describe('module page', () => {
     route(overrides)
     window.history.replaceState(null, '', '/website')
     const u = userEvent.setup()
-    renderApp()
+    renderApp(undefined, <DenyCrm />)
     const button = await screen.findByRole('button', { name: 'Upgrade to Growth' })
     return { u, button }
   }
@@ -479,6 +498,81 @@ describe('module page', () => {
     await act(async () => reload.resolve(ok({ ...tenantOn('pro'), slug: 'bakery-b', name: 'Bakery B' })))
     expect(await within(banner()).findByText('Bakery B')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('does not take an answer for the tenant that a background refresh loaded meanwhile as a plan change', async () => {
+    const reply = deferred()
+    const refresh = deferred()
+    let refreshing = false
+    const bakeryB = (code: string) => ({ ...tenantOn(code), slug: 'bakery-b', name: 'Bakery B' })
+    const { u, button } = await openWebsite({
+      'POST /api/platform/subscription': () => reply.promise,
+      'GET /api/platform/tenant': () => (refreshing ? refresh.promise : ok(tenantOn('free'))),
+    })
+    await u.click(button)
+
+    refreshing = true
+    const reload = deferred()
+    let reloads = 0
+    route({
+      'POST /api/platform/subscription': () => reply.promise,
+      'GET /api/platform/tenant': () => (++reloads === 1 ? refresh.promise : reload.promise),
+    })
+    await u.click(screen.getByRole('button', { name: 'Deny' }))
+    await act(async () => refresh.resolve(ok(bakeryB('free'))))
+    await within(banner()).findByText('Bakery B')
+
+    await act(async () => reply.resolve(ok(bakeryB('growth'))))
+
+    // Not stored as a plan change: the shell went to loading and asked the session again.
+    expect(await screen.findByRole('status')).toHaveTextContent(/loading/i)
+    expect(calls('GET /api/platform/tenant')).toHaveLength(3)
+    await act(async () => reload.resolve(ok(bakeryB('pro'))))
+    expect(await within(banner()).findByText('Pro')).toBeInTheDocument()
+  })
+
+  it('does not report a superseded reload after a 409 as a failure', async () => {
+    let conflict = false
+    let reloads = 0
+    const first = deferred()
+    const second = deferred()
+    const { u, button } = await openWebsite({
+      'POST /api/platform/subscription': () => {
+        conflict = true
+        return problem(409)
+      },
+      'GET /api/platform/tenant': () => {
+        if (!conflict) {
+          return ok(tenantOn('free'))
+        }
+
+        return ++reloads === 1 ? first.promise : second.promise
+      },
+    })
+
+    await u.click(button) // 409: the conflict reload is pending
+    expect(screen.getByRole('button', { name: 'Upgrade to Growth' })).toBeDisabled()
+    await u.click(screen.getByRole('button', { name: 'Deny' })) // starts a newer refresh
+    expect(calls('GET /api/platform/tenant')).toHaveLength(3)
+
+    await act(async () => first.resolve(ok(tenantOn('free'))))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Upgrade to Growth' })).toBeDisabled()
+
+    await act(async () => second.resolve(ok(tenantOn('growth'))))
+    expect(await screen.findByText("This module's page is not built yet.")).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('does not carry a page message over to another module page', async () => {
+    const { u, button } = await openWebsite({ 'POST /api/platform/subscription': () => problem(403) })
+    await u.click(button)
+    expect(await screen.findByText('Only a tenant admin can change the plan.')).toBeInTheDocument()
+
+    await u.click(within(switcher()).getByRole('link', { name: /Reports/ }))
+
+    expect(screen.getByRole('heading', { name: 'Reports' })).toBeInTheDocument()
+    expect(screen.queryByText('Only a tenant admin can change the plan.')).not.toBeInTheDocument()
   })
 
   it('shows text only when no plan offers the module', async () => {

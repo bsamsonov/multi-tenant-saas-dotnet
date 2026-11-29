@@ -6,6 +6,8 @@ import { moduleAccess, type ModuleAccess } from './access.ts'
 import { parsePlans, parseTenant } from './parsers.ts'
 import type { Plan, Tenant } from './types.ts'
 
+const SUPERSEDED = Symbol('superseded')
+
 export const TENANT_FAILED_MESSAGE = 'Could not load your workspace data.'
 
 export type TenantState =
@@ -62,8 +64,11 @@ export function TenantProvider({ children }: { children: ReactNode }) {
   stateRef.current = state
   // Only the latest request may write: an older answer must not overwrite a newer plan.
   const requestId = useRef(0)
+  // The latest load call and its promise: a superseded load resolves to the outcome of the newer one.
+  const loadSeq = useRef(0)
+  const latestLoad = useRef<Promise<boolean> | null>(null)
 
-  const load = useCallback(async (background: boolean): Promise<boolean> => {
+  const attempt = useCallback(async (background: boolean): Promise<boolean | typeof SUPERSEDED> => {
     const id = ++requestId.current
     if (!background) {
       setState({ status: 'loading' })
@@ -81,9 +86,13 @@ export function TenantProvider({ children }: { children: ReactNode }) {
         return true
       }
 
-      return false
+      return SUPERSEDED
     } catch (error) {
-      if (id !== requestId.current || error instanceof SessionExpiredError) {
+      if (id !== requestId.current) {
+        return SUPERSEDED
+      }
+
+      if (error instanceof SessionExpiredError) {
         return false // the session layer owns an expired session
       }
 
@@ -99,6 +108,25 @@ export function TenantProvider({ children }: { children: ReactNode }) {
       return false
     }
   }, [])
+
+  const load = useCallback(
+    (background: boolean): Promise<boolean> => {
+      const seq = ++loadSeq.current
+      const promise = (async () => {
+        const result = await attempt(background)
+        if (result !== SUPERSEDED) {
+          return result
+        }
+
+        // Superseded by a newer load: report what ends up on screen. Without a newer load (the state was
+        // replaced by a plan change or the provider was reset) there is nothing fresh to report.
+        return loadSeq.current !== seq && latestLoad.current ? latestLoad.current : false
+      })()
+      latestLoad.current = promise
+      return promise
+    },
+    [attempt],
+  )
 
   useEffect(() => {
     if (!signedIn) {
@@ -148,11 +176,13 @@ export function TenantProvider({ children }: { children: ReactNode }) {
       }
 
       planChangeRunning.current = true
+      const before = stateRef.current
+      const shownSlug = before.status === 'ready' ? before.tenant.slug : null
       setPlanChangePending(true)
       try {
         const tenant = parseTenant(await postJson<unknown>('/api/platform/subscription', { planCode }))
         const current = stateRef.current
-        if (current.status !== 'ready' || current.tenant.slug !== tenant.slug) {
+        if (shownSlug === null || current.status !== 'ready' || tenant.slug !== shownSlug) {
           // The session may now belong to another tenant: do not store the answer, load what the session has.
           await load(false)
           return { status: 'tenantChanged' }
