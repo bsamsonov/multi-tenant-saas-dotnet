@@ -444,6 +444,76 @@ public sealed class MedusaStoreClientTests
         Assert.Equal(1, handler.Calls);
     }
 
+    [Theory]
+    [InlineData("hang")]
+    [InlineData("break")]
+    public async Task StalledOrBrokenBodyOnTheFirstAttemptIsRetried(string mode)
+    {
+        var calls = 0;
+        var inner = new FuncHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/store/products" && Interlocked.Increment(ref calls) == 1)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new FaultyContent(mode == "hang") };
+            }
+
+            return StubMedusaHandler.Store("""[{"id":"p1","handle":"a","title":"A"}]""")(request);
+        });
+        var retry = new TransientRetryHandler([TimeSpan.Zero, TimeSpan.Zero], TimeSpan.FromMilliseconds(200)) { InnerHandler = inner };
+        using var http = new HttpClient(retry) { Timeout = TimeSpan.FromSeconds(10) };
+        var client = new MedusaStoreClient(http, LoggerFactory.Create(_ => { }).CreateLogger<MedusaStoreClient>());
+
+        var result = await client.ListProductsAsync(Connection, 12, Ct);
+
+        Assert.Equal(StoreResultStatus.Success, result.Status);
+        Assert.Equal("A", Assert.Single(result.Value!).Title);
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public async Task StalledBodyStaysInsideTheOverallBudget()
+    {
+        var inner = new FuncHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new FaultyContent(true) });
+        var retry = new TransientRetryHandler([TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(50)], TimeSpan.FromSeconds(30)) { InnerHandler = inner };
+        using var http = new HttpClient(retry) { Timeout = TimeSpan.FromMilliseconds(400) };
+        var client = new MedusaStoreClient(http, LoggerFactory.Create(_ => { }).CreateLogger<MedusaStoreClient>());
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+
+        var result = await client.ListProductsAsync(Connection, 12, Ct);
+
+        Assert.Equal(StoreResultStatus.Unavailable, result.Status);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5));
+    }
+
+    private sealed class FuncHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(respond(request));
+    }
+
+    private sealed class FaultyContent(bool hang) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            await stream.WriteAsync("{\"prod"u8.ToArray(), cancellationToken);
+            await stream.FlushAsync(cancellationToken);
+            if (hang)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            throw new IOException("connection reset");
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
+    }
+
     private sealed class HangingThenOkHandler : HttpMessageHandler
     {
         private int _calls;
@@ -588,6 +658,26 @@ public sealed class StorefrontCatalogTests
         Assert.Equal(TimeSpan.FromSeconds(60), new StorefrontOptions { CacheDuration = TimeSpan.Zero }.EffectiveCacheDuration);
         Assert.Equal(TimeSpan.FromSeconds(60), new StorefrontOptions { CacheDuration = TimeSpan.FromSeconds(-1) }.EffectiveCacheDuration);
         Assert.Equal(TimeSpan.FromSeconds(5), new StorefrontOptions { CacheDuration = TimeSpan.FromSeconds(5) }.EffectiveCacheDuration);
+        Assert.Equal(TimeSpan.FromSeconds(60), new StorefrontOptions { CacheDuration = TimeSpan.FromDays(2) }.EffectiveCacheDuration);
+        Assert.Equal(TimeSpan.FromSeconds(60), new StorefrontOptions { CacheDuration = TimeSpan.MaxValue }.EffectiveCacheDuration);
+        Assert.Equal(TimeSpan.FromDays(1), new StorefrontOptions { CacheDuration = TimeSpan.FromDays(1) }.EffectiveCacheDuration);
+    }
+
+    [Theory]
+    [InlineData("00:00:05", 5)]
+    [InlineData("00:00:01", 1)]
+    [InlineData("00:05:00", 300)]
+    [InlineData("00:00:00.5", 5)]
+    [InlineData("00:05:01", 5)]
+    [InlineData("-00:00:01", 5)]
+    [InlineData("00:00:00", 5)]
+    [InlineData("10675199.02:48:05", 5)]
+    public void RequestTimeoutOutsideTheSupportedRangeFallsBackToTheDefault(string value, int expectedSeconds)
+    {
+        var options = new StorefrontOptions { RequestTimeout = TimeSpan.Parse(value, System.Globalization.CultureInfo.InvariantCulture) };
+
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), options.EffectiveRequestTimeout);
+        using var client = new HttpClient { Timeout = options.EffectiveRequestTimeout };
     }
 
     [Fact]

@@ -41,12 +41,27 @@ public sealed class TransientRetryHandler(IReadOnlyList<TimeSpan> retryDelays, T
                 var response = await base.SendAsync(message, attemptCts.Token);
                 if (isLast || !IsTransient(response.StatusCode))
                 {
+                    if (response.IsSuccessStatusCode)
+                    {
+                        // HttpClient buffers the body after the handler returns, outside the attempt timeout and the retry loop.
+                        // Buffer it here so a stalled or broken body is one more transient attempt failure.
+                        try
+                        {
+                            await response.Content.LoadIntoBufferAsync(attemptCts.Token);
+                        }
+                        catch
+                        {
+                            response.Dispose();
+                            throw;
+                        }
+                    }
+
                     return response;
                 }
 
                 response.Dispose();
             }
-            catch (HttpRequestException) when (!isLast)
+            catch (Exception ex) when (!isLast && ex is HttpRequestException or IOException)
             {
             }
             catch (OperationCanceledException) when (!isLast && !cancellationToken.IsCancellationRequested)
