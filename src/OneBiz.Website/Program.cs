@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.HttpOverrides;
 using OneBiz.Website;
 using OrchardCore.Environment.Shell;
 
@@ -30,23 +31,25 @@ builder.Services.AddHostedService<DefaultTenantAutoSetupService>();
 
 var app = builder.Build();
 
-// Process forwarded headers (including X-Forwarded-Prefix from the gateway) before Orchard Core
-// resolves tenants and builds URLs under /sites/{slug}/. Trust loopback by default plus configured peers.
+// Process forwarded headers from the gateway before Orchard Core resolves tenants and builds URLs
+// on the public sites origin. Trust loopback by default plus configured peers.
 app.UseForwardedHeaders(ForwardedHeadersConfiguration.Create(builder.Configuration));
 
 // Map Aspire /health and /alive before Orchard Core's tenant middleware so direct health probes are never
-// routed into a tenant. Proxied requests carry a forwarded PathBase (e.g. /sites) and must go through tenant matching.
+// routed into a tenant. Proxied requests (detected from the X-Original-* headers recorded by
+// ForwardedHeadersMiddleware or a forwarded PathBase) must bypass host endpoints and go through tenant matching.
 app.UseRouting();
 app.MapDefaultEndpoints();
 app.Use(async (context, next) =>
 {
-    if (!context.Request.PathBase.HasValue && context.GetEndpoint() is { RequestDelegate: { } endpoint })
+    var isProxied = IsProxiedRequest(context.Request);
+    if (!isProxied && context.GetEndpoint() is { RequestDelegate: { } endpoint })
     {
         await endpoint(context);
         return;
     }
 
-    if (context.Request.PathBase.HasValue && context.GetEndpoint() is not null)
+    if (isProxied && context.GetEndpoint() is not null)
     {
         context.SetEndpoint(null);
     }
@@ -76,3 +79,9 @@ app.Use(async (context, next) =>
 app.UseOrchardCore();
 
 app.Run();
+
+static bool IsProxiedRequest(HttpRequest request) =>
+    request.PathBase.HasValue
+    || request.Headers.ContainsKey(ForwardedHeadersDefaults.XOriginalHostHeaderName)
+    || request.Headers.ContainsKey(ForwardedHeadersDefaults.XOriginalForHeaderName)
+    || request.Headers.ContainsKey(ForwardedHeadersDefaults.XOriginalProtoHeaderName);

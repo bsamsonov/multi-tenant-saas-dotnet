@@ -121,7 +121,7 @@ public sealed class WebsiteHostSmokeTests : IAsyncLifetime
         using var unknownTenant = await client.GetAsync("/unknown-tenant/", Ct);
         Assert.Equal(HttpStatusCode.NotFound, unknownTenant.StatusCode);
 
-        // G3: From loopback, forwarded headers (including X-Forwarded-Prefix) are trusted and applied before Orchard Core.
+        // G3: From loopback, forwarded headers from the separate sites origin (without X-Forwarded-Prefix) are trusted and applied before Orchard Core.
         var loopbackContext = await _factory.Server.SendAsync(context =>
         {
             context.Connection.RemoteIpAddress = IPAddress.Loopback;
@@ -129,16 +129,16 @@ public sealed class WebsiteHostSmokeTests : IAsyncLifetime
             context.Request.Scheme = "http";
             context.Request.Host = new HostString("localhost");
             context.Request.Path = "/host/admin";
-            context.Request.Headers["X-Forwarded-Prefix"] = "/sites";
+            context.Request.Headers["X-Forwarded-For"] = "198.51.100.10";
             context.Request.Headers["X-Forwarded-Proto"] = "https";
-            context.Request.Headers["X-Forwarded-Host"] = "localhost:7008";
+            context.Request.Headers["X-Forwarded-Host"] = "localhost:7010";
         }, Ct);
         Assert.Equal(StatusCodes.Status302Found, loopbackContext.Response.StatusCode);
-        Assert.Equal("/sites/host", loopbackContext.Request.PathBase.Value);
+        Assert.Equal("/host", loopbackContext.Request.PathBase.Value);
         Assert.True(Uri.TryCreate(loopbackContext.Response.Headers.Location.ToString(), UriKind.Absolute, out var loopbackLocation));
         Assert.Equal("https", loopbackLocation.Scheme);
-        Assert.Equal("localhost:7008", loopbackLocation.Authority);
-        Assert.StartsWith("/sites/host/", loopbackLocation.AbsolutePath, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("localhost:7010", loopbackLocation.Authority);
+        Assert.StartsWith("/host/", loopbackLocation.AbsolutePath, StringComparison.OrdinalIgnoreCase);
 
         // G3: From a non-loopback peer, forged forwarded headers are ignored and the original host/scheme/path base stay intact.
         var untrustedContext = await _factory.Server.SendAsync(context =>
@@ -171,7 +171,7 @@ public sealed class WebsiteHostSmokeTests : IAsyncLifetime
             Assert.StartsWith("/host/", untrustedLocation.OriginalString, StringComparison.OrdinalIgnoreCase);
         }
 
-        // G6: Proxied /health and /alive requests (X-Forwarded-Prefix: /sites from loopback) bypass host endpoints and return 404.
+        // G6: Proxied /health and /alive requests (forwarded from loopback without a path prefix) bypass host endpoints and return 404.
         var proxiedHealth = await _factory.Server.SendAsync(context =>
         {
             context.Connection.RemoteIpAddress = IPAddress.Loopback;
@@ -179,7 +179,9 @@ public sealed class WebsiteHostSmokeTests : IAsyncLifetime
             context.Request.Scheme = "http";
             context.Request.Host = new HostString("localhost");
             context.Request.Path = "/health";
-            context.Request.Headers["X-Forwarded-Prefix"] = "/sites";
+            context.Request.Headers["X-Forwarded-For"] = "198.51.100.10";
+            context.Request.Headers["X-Forwarded-Proto"] = "https";
+            context.Request.Headers["X-Forwarded-Host"] = "localhost:7010";
         }, Ct);
         Assert.Equal(StatusCodes.Status404NotFound, proxiedHealth.Response.StatusCode);
 
@@ -190,7 +192,9 @@ public sealed class WebsiteHostSmokeTests : IAsyncLifetime
             context.Request.Scheme = "http";
             context.Request.Host = new HostString("localhost");
             context.Request.Path = "/alive";
-            context.Request.Headers["X-Forwarded-Prefix"] = "/sites";
+            context.Request.Headers["X-Forwarded-For"] = "198.51.100.10";
+            context.Request.Headers["X-Forwarded-Proto"] = "https";
+            context.Request.Headers["X-Forwarded-Host"] = "localhost:7010";
         }, Ct);
         Assert.Equal(StatusCodes.Status404NotFound, proxiedAlive.Response.StatusCode);
     }
