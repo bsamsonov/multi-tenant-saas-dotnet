@@ -52,6 +52,17 @@ internal sealed class KeycloakSiteSso(
 
     public async Task EnsureRegisteredAsync(string slug, CancellationToken cancellationToken)
     {
+        // Keycloak imports the realm file again on every start. If that happens between the lookup and the update, the client
+        // has a new id and the update answers 404: look the client up again and redo the whole read-modify-write once.
+        if (!await TryRegisterAsync(slug, failOnClientGone: false, cancellationToken))
+        {
+            await TryRegisterAsync(slug, failOnClientGone: true, cancellationToken);
+        }
+    }
+
+    /// <summary>Returns false only when the update answered 404 and <paramref name="failOnClientGone"/> is false.</summary>
+    private async Task<bool> TryRegisterAsync(string slug, bool failOnClientGone, CancellationToken cancellationToken)
+    {
         var redirectUri = _sites.RedirectUri(slug);
         var postLogoutUri = _sites.PostLogoutRedirectUri(slug);
 
@@ -73,7 +84,7 @@ internal sealed class KeycloakSiteSso(
         changed |= AddPostLogoutUri(client, postLogoutUri);
         if (!changed)
         {
-            return;
+            return true;
         }
 
         // The secret is write-only data of the client; never send it back (Keycloak may return it masked).
@@ -85,7 +96,13 @@ internal sealed class KeycloakSiteSso(
         {
             Content = JsonContent.Create(client),
         }, cancellationToken);
+        if (update.StatusCode == HttpStatusCode.NotFound && !failOnClientGone)
+        {
+            return false;
+        }
+
         EnsureSuccess(update, "update the sites client");
+        return true;
     }
 
     private static bool AddRedirectUri(JsonObject client, string uri)

@@ -16,6 +16,12 @@ internal sealed class WebsiteProvisionerOptions
 
     public bool ResyncOnStartup { get; set; } = true;
 
+    /// <summary>How often the startup resync tries one tenant when reconciling it fails with a transient error (1 = no retry).</summary>
+    public int ResyncTenantAttempts { get; set; } = 4;
+
+    /// <summary>Wait before the first retry of a tenant in the startup resync; every further retry waits twice as long as the one before.</summary>
+    public TimeSpan ResyncTenantRetryDelay { get; set; } = TimeSpan.FromSeconds(5);
+
     public bool IsValid =>
         BaseUrl is { IsAbsoluteUri: true } url
         && (url.Scheme == Uri.UriSchemeHttps

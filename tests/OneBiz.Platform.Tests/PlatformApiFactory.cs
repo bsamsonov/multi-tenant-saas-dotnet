@@ -119,6 +119,8 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("Website:Provisioner:ClientSecret", "site-provisioner-test-secret");
         builder.UseSetting("Website:SitesOrigin", "https://{slug}.dev.localhost:7010");
         builder.UseSetting("Website:Provisioner:ResyncOnStartup", "false");
+        // The startup resync retries a tenant after a transient failure; keep the backoff short for tests.
+        builder.UseSetting("Website:Provisioner:ResyncTenantRetryDelay", "00:00:00.001");
         builder.ConfigureTestServices(services =>
         {
             services.DisableAllExternalWolverineTransports();

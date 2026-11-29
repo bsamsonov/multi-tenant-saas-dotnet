@@ -21,6 +21,18 @@ public static class SiteProvisioningHandlers
         reconciler.ReconcileAsync(message.TenantId, cancellationToken);
 
     /// <summary>
+    /// The failures worth retrying, matching the retry rule in <see cref="Configure"/>: 5xx, network, timeout and open-circuit
+    /// errors. A 4xx rejection will not heal by waiting.
+    /// </summary>
+    internal static bool IsTransient(Exception exception) => exception switch
+    {
+        WebsiteProvisioningException failure => failure.StatusCode is null || (int)failure.StatusCode >= 500,
+        HttpRequestException or TimeoutException or TimeoutRejectedException or BrokenCircuitException => true,
+        TaskCanceledException canceled => canceled.InnerException is TimeoutException,
+        _ => false,
+    };
+
+    /// <summary>
     /// Handler-scoped retry policy (not global): transient 5xx / network / timeout / open-circuit failures retry
     /// with cooldown before moving to the error queue; 4xx rejections move straight to the error queue.
     /// </summary>

@@ -153,6 +153,24 @@ public sealed class KeycloakSiteSsoTests
         Assert.Contains("https://bakery-b.dev.localhost:7010/signin-oidc", keycloak.RedirectUris);
     }
 
+    [Fact]
+    public async Task RepeatsTheWholeReadModifyWriteWhenTheRealmIsReimportedBetweenTheLookupAndTheUpdate()
+    {
+        using var keycloak = new FakeKeycloak();
+        var sso = CreateSso(keycloak, out var tokens);
+        using var _ = tokens;
+        keycloak.ReimportRealmAfterNextClientLookup();
+
+        await sso.EnsureRegisteredAsync("bakery-a", Ct);
+
+        // The first update went to the old id and got 404; the second round looked the client up again and wrote to the new id.
+        Assert.Equal(["https://bakery-a.dev.localhost:7010/signin-oidc"], keycloak.RedirectUris);
+        Assert.Equal(["https://bakery-a.dev.localhost:7010/signout-callback-oidc"], keycloak.PostLogoutRedirectUris);
+        Assert.Equal(2, keycloak.Writes.Count);
+        Assert.Equal(2, keycloak.AdminCalls.Count(c => c.Method == HttpMethod.Get));
+        Assert.NotEqual(keycloak.Writes[0].Path, keycloak.Writes[1].Path);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.ServiceUnavailable)]
     [InlineData(HttpStatusCode.InternalServerError)]
@@ -369,6 +387,42 @@ public sealed class SiteSsoReconciliationTests : IClassFixture<PlatformApiFactor
 
         Assert.Equal(first.Order(), _factory.Keycloak.RedirectUris.Order());
         Assert.Equal(first.Length, _factory.Keycloak.PostLogoutRedirectUris.Length);
+    }
+
+    [Fact]
+    public async Task StartupResyncRetriesATenantAfterTransientKeycloakFailuresWithoutAnyNewEvent()
+    {
+        var resync = _factory.Services.GetRequiredService<SiteResyncService>();
+        _factory.Keycloak.FailNextAdminCall(HttpStatusCode.ServiceUnavailable);
+        _factory.Keycloak.FailNextAdminCall(HttpStatusCode.BadGateway);
+
+        await resync.ResyncAllAsync(Ct);
+
+        // Seeded bakery-b is the running site: two failed lookups, then the registration went through on the third try.
+        Assert.Contains("https://bakery-b.dev.localhost:7010/signin-oidc", _factory.Keycloak.RedirectUris);
+        Assert.Contains("https://bakery-b.dev.localhost:7010/signout-callback-oidc", _factory.Keycloak.PostLogoutRedirectUris);
+        Assert.Contains(_factory.WebsiteSites.Puts, p => p.Slug == "bakery-b" && p.Enabled);
+    }
+
+    [Fact]
+    public async Task StartupResyncGivesUpOnATenantAfterTheLastAttemptAndContinuesWithTheNext()
+    {
+        var resync = _factory.Services.GetRequiredService<SiteResyncService>();
+        await CreateTenantAsync(PlanCatalog.Growth);
+        await resync.ResyncAllAsync(Ct);
+        var runningSites = _factory.Keycloak.RedirectUris.Length;
+        Assert.True(runningSites >= 2);
+
+        // More failures than attempts: the first tenant is given up on, every other one is still reconciled.
+        _factory.Keycloak.ResetRealm();
+        for (var i = 0; i < 4; i++)
+        {
+            _factory.Keycloak.FailNextAdminCall(HttpStatusCode.ServiceUnavailable);
+        }
+
+        await resync.ResyncAllAsync(Ct);
+
+        Assert.Equal(runningSites - 1, _factory.Keycloak.RedirectUris.Length);
     }
 
     [Fact]

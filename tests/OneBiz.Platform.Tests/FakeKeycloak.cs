@@ -16,7 +16,9 @@ internal sealed class FakeKeycloak : HttpMessageHandler
     public const string Realm = "onebiz";
 
     private readonly object _gate = new();
-    private JsonObject _client = NewClient();
+    private string _clientId = ClientUuid;
+    private bool _rotateClientIdAfterNextLookup;
+    private JsonObject _client = NewClient(ClientUuid);
     private int _tokenCounter;
     private int _inFlight;
     private readonly List<RecordedCall> _calls = [];
@@ -76,7 +78,19 @@ internal sealed class FakeKeycloak : HttpMessageHandler
     {
         lock (_gate)
         {
-            _client = NewClient();
+            _client = NewClient(_clientId);
+        }
+    }
+
+    /// <summary>
+    /// A realm re-import that lands right after the next client lookup was answered: the lookup returns the current client, then
+    /// the realm is imported again, the client gets a new id and the old id is unknown (404) to the following update.
+    /// </summary>
+    public void ReimportRealmAfterNextClientLookup()
+    {
+        lock (_gate)
+        {
+            _rotateClientIdAfterNextLookup = true;
         }
     }
 
@@ -117,7 +131,9 @@ internal sealed class FakeKeycloak : HttpMessageHandler
     {
         lock (_gate)
         {
-            _client = NewClient();
+            _clientId = ClientUuid;
+            _rotateClientIdAfterNextLookup = false;
+            _client = NewClient(ClientUuid);
             _calls.Clear();
             _failures.Clear();
             MaxConcurrentAdminCalls = 0;
@@ -199,10 +215,18 @@ internal sealed class FakeKeycloak : HttpMessageHandler
                     return Json(HttpStatusCode.OK, "[]");
                 }
 
-                return Json(HttpStatusCode.OK, _client.Count == 0 ? "[]" : $"[{_client.ToJsonString()}]");
+                var lookup = Json(HttpStatusCode.OK, _client.Count == 0 ? "[]" : $"[{_client.ToJsonString()}]");
+                if (_rotateClientIdAfterNextLookup && _client.Count > 0)
+                {
+                    _rotateClientIdAfterNextLookup = false;
+                    _clientId = Guid.NewGuid().ToString();
+                    _client["id"] = _clientId;
+                }
+
+                return lookup;
             }
 
-            if (request.Method == HttpMethod.Put && call.Path == $"{clientsPath}/{ClientUuid}" && _client.Count > 0)
+            if (request.Method == HttpMethod.Put && call.Path == $"{clientsPath}/{_clientId}" && _client.Count > 0)
             {
                 var incoming = JsonNode.Parse(call.Body)!.AsObject();
                 // Keycloak keeps the stored secret when the representation carries none.
@@ -219,9 +243,9 @@ internal sealed class FakeKeycloak : HttpMessageHandler
     private static HttpResponseMessage Json(HttpStatusCode status, string json) =>
         new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
-    private static JsonObject NewClient() => JsonNode.Parse($$"""
+    private static JsonObject NewClient(string id) => JsonNode.Parse($$"""
         {
-          "id": "{{ClientUuid}}",
+          "id": "{{id}}",
           "clientId": "onebiz-sites",
           "name": "OneBiz Tenant Websites",
           "enabled": true,

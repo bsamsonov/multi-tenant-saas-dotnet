@@ -86,11 +86,28 @@ internal sealed partial class SiteResyncService(
         foreach (var tenantId in tenantIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            await ResyncTenantAsync(tenantId, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Keycloak imports the realm file on every start and the sites client loses its site URIs, so a tenant skipped after a
+    /// transient failure (Keycloak or the website host still starting) would have no working admin sign-in until another event.
+    /// Retries it with exponential backoff; the reconcile takes its lock per attempt, so no lock is held while waiting.
+    /// After the last attempt the failure is logged and the next tenant goes on.
+    /// </summary>
+    private async Task ResyncTenantAsync(Guid tenantId, CancellationToken cancellationToken)
+    {
+        var attempts = Math.Max(1, options.Value.ResyncTenantAttempts);
+        var delay = options.Value.ResyncTenantRetryDelay;
+        for (var attempt = 1; ; attempt++)
+        {
             try
             {
                 await using var scope = scopeFactory.CreateAsyncScope();
                 var reconciler = scope.ServiceProvider.GetRequiredService<ISiteReconciler>();
                 await reconciler.ReconcileAsync(tenantId, cancellationToken);
+                return;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -98,8 +115,17 @@ internal sealed partial class SiteResyncService(
             }
             catch (Exception exception)
             {
-                LogTenantResyncFailed(logger, exception, tenantId);
+                if (attempt >= attempts || !SiteProvisioningHandlers.IsTransient(exception))
+                {
+                    LogTenantResyncFailed(logger, exception, tenantId);
+                    return;
+                }
+
+                LogTenantResyncRetrying(logger, exception, tenantId, attempt, delay);
             }
+
+            await Task.Delay(delay, timeProvider, cancellationToken);
+            delay = delay + delay;
         }
     }
 
@@ -125,8 +151,11 @@ internal sealed partial class SiteResyncService(
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Startup website resync failed for tenant {TenantId}; continuing with remaining tenants.")]
+    [LoggerMessage(Level = LogLevel.Error, Message = "Startup website resync failed for tenant {TenantId} (giving up on it); continuing with remaining tenants.")]
     private static partial void LogTenantResyncFailed(ILogger logger, Exception exception, Guid tenantId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Startup website resync of tenant {TenantId} failed on attempt {Attempt}; retrying in {Delay}.")]
+    private static partial void LogTenantResyncRetrying(ILogger logger, Exception exception, Guid tenantId, int attempt, TimeSpan delay);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Startup website resync attempt {Attempt} failed; retrying in {Delay}.")]
     private static partial void LogStartupResyncRetrying(ILogger logger, Exception exception, int attempt, TimeSpan delay);

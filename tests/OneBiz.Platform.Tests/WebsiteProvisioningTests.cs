@@ -278,11 +278,28 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
 
         await resync.ResyncAllAsync(Ct);
 
-        var bakeryA = Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == "bakery-a");
-        Assert.False(bakeryA.Enabled);
+        // A 503 is transient: the tenant is retried (4 attempts by default) before the resync gives up on it and moves on.
+        var bakeryA = _factory.WebsiteSites.Puts.Where(p => p.Slug == "bakery-a").ToList();
+        Assert.Equal(4, bakeryA.Count);
+        Assert.All(bakeryA, p => Assert.False(p.Enabled));
 
         var bakeryB = Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == "bakery-b");
         Assert.True(bakeryB.Enabled);
+    }
+
+    [Fact]
+    public async Task SiteResyncServiceDoesNotRetryATenantThatFailsWithA4xxRejection()
+    {
+        var resync = _factory.Services.GetRequiredService<SiteResyncService>();
+        _factory.WebsiteSites.FailureFor = state =>
+            state.Slug == "bakery-a"
+                ? new WebsiteProvisioningException(HttpStatusCode.BadRequest, "Simulated rejection")
+                : null;
+
+        await resync.ResyncAllAsync(Ct);
+
+        Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == "bakery-a");
+        Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == "bakery-b");
     }
 
     [Fact]
@@ -434,6 +451,58 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
         var put = Assert.Single(_factory.WebsiteSites.Puts, p => p.Slug == tenant.Slug);
         Assert.True(put.Enabled);
         Assert.Equal($"http://medusa-{tenant.Slug}", put.Commerce?.StoreUrl);
+    }
+
+    [Fact]
+    public async Task FailedSitesClientLockAcquireReleasesTheLockTheServerGrantedAndKeepsTheTenantLease()
+    {
+        var dataSource = _factory.Services.GetRequiredKeyedService<NpgsqlDataSource>(WebsiteProvisioningServices.LockDataSourceKey);
+        var reconciliationLock = new SiteReconciliationLock(dataSource)
+        {
+            // The server has granted the lock when the call fails (here: right after the grant).
+            AfterSitesClientLockGranted = _ => throw new IOException("Simulated failure after the grant."),
+        };
+
+        await using var lease = await reconciliationLock.AcquireAsync(Guid.NewGuid(), Ct);
+        await Assert.ThrowsAsync<IOException>(() => lease.AcquireSitesClientAsync(Ct));
+
+        // Another session can take the sites-client lock although the failed lease still holds its connection.
+        Assert.True(await TryLockSitesClientFromAnotherSessionAsync(dataSource));
+    }
+
+    [Fact]
+    public async Task CancelledSitesClientLockAcquireLeavesTheLockFree()
+    {
+        var dataSource = _factory.Services.GetRequiredKeyedService<NpgsqlDataSource>(WebsiteProvisioningServices.LockDataSourceKey);
+        var reconciliationLock = new SiteReconciliationLock(dataSource);
+
+        await using var holder = await reconciliationLock.AcquireAsync(Guid.NewGuid(), Ct);
+        await using var holderClient = await holder.AcquireSitesClientAsync(Ct);
+        await using var waiter = await reconciliationLock.AcquireAsync(Guid.NewGuid(), Ct);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        cancel.CancelAfter(TimeSpan.FromMilliseconds(300));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiter.AcquireSitesClientAsync(cancel.Token));
+
+        await holderClient.DisposeAsync();
+        Assert.True(await TryLockSitesClientFromAnotherSessionAsync(dataSource));
+    }
+
+    private static async Task<bool> TryLockSitesClientFromAnotherSessionAsync(NpgsqlDataSource dataSource)
+    {
+        await using var connection = await dataSource.OpenConnectionAsync(Ct);
+        await using var command = new NpgsqlCommand(
+            "SELECT pg_try_advisory_lock(hashtextextended(@key, 1))", connection);
+        command.Parameters.AddWithValue("key", SiteReconciliationLock.SitesClientKey);
+        var acquired = (bool)(await command.ExecuteScalarAsync(Ct))!;
+        if (acquired)
+        {
+            await using var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock(hashtextextended(@key, 1))", connection);
+            unlock.Parameters.AddWithValue("key", SiteReconciliationLock.SitesClientKey);
+            await unlock.ExecuteNonQueryAsync(Ct);
+        }
+
+        return acquired;
     }
 
     [Fact]

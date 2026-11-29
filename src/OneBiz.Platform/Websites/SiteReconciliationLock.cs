@@ -30,6 +30,9 @@ internal sealed class SiteReconciliationLock(
     /// <summary>Key of the lock around the Keycloak client shared by all sites; always taken after a tenant lock.</summary>
     internal const string SitesClientKey = "website-sso-sites-client";
 
+    /// <summary>Test seam: runs right after the server granted the sites-client lock, to simulate a failure at that moment.</summary>
+    internal Func<CancellationToken, Task>? AfterSitesClientLockGranted { get; set; }
+
     internal static NpgsqlDataSource CreateDataSource(string connectionString)
     {
         var builder = new NpgsqlConnectionStringBuilder(connectionString)
@@ -52,7 +55,7 @@ internal sealed class SiteReconciliationLock(
         try
         {
             await ExecuteAdvisoryLockAsync(connection, "pg_advisory_lock", key, cancellationToken);
-            return new Lease(dataSource, connection, key);
+            return new Lease(dataSource, connection, key, this);
         }
         catch
         {
@@ -80,6 +83,18 @@ internal sealed class SiteReconciliationLock(
     {
         try
         {
+            await UnlockOrClearAsync(dataSource, connection, key);
+        }
+        finally
+        {
+            await connection.DisposeAsync();
+        }
+    }
+
+    private static async Task UnlockOrClearAsync(NpgsqlDataSource dataSource, NpgsqlConnection connection, string key)
+    {
+        try
+        {
             if (connection.State == ConnectionState.Open)
             {
                 await ExecuteAdvisoryLockAsync(connection, "pg_advisory_unlock", key, CancellationToken.None);
@@ -91,20 +106,33 @@ internal sealed class SiteReconciliationLock(
             // session and drops any session-level advisory locks held by it.
             dataSource.Clear();
         }
-        finally
-        {
-            await connection.DisposeAsync();
-        }
     }
 
-    internal sealed class Lease(NpgsqlDataSource dataSource, NpgsqlConnection connection, string key) : IAsyncDisposable
+    internal sealed class Lease(
+        NpgsqlDataSource dataSource, NpgsqlConnection connection, string key, SiteReconciliationLock owner) : IAsyncDisposable
     {
         private int _disposed;
 
         /// <summary>Takes the global Keycloak sites-client lock on this lease's connection; dispose the result to release it.</summary>
         public async Task<IAsyncDisposable> AcquireSitesClientAsync(CancellationToken cancellationToken)
         {
-            await ExecuteAdvisoryLockAsync(connection, "pg_advisory_lock", SitesClientKey, cancellationToken);
+            try
+            {
+                await ExecuteAdvisoryLockAsync(connection, "pg_advisory_lock", SitesClientKey, cancellationToken);
+                if (owner.AfterSitesClientLockGranted is { } afterGranted)
+                {
+                    await afterGranted(cancellationToken);
+                }
+            }
+            catch
+            {
+                // The server may have granted the lock before the call failed or was cancelled; the caller never gets a
+                // ClientLease to release it, and the tenant lease keeps the connection (and the lock) alive. Release it here
+                // (or clear the pool when that fails), as AcquireAsync does. Unlocking a lock that was never granted is harmless.
+                await UnlockOrClearAsync(dataSource, connection, SitesClientKey);
+                throw;
+            }
+
             return new ClientLease(dataSource, connection);
         }
 
@@ -130,18 +158,7 @@ internal sealed class SiteReconciliationLock(
                 return;
             }
 
-            try
-            {
-                if (connection.State == ConnectionState.Open)
-                {
-                    await ExecuteAdvisoryLockAsync(connection, "pg_advisory_unlock", SitesClientKey, CancellationToken.None);
-                }
-            }
-            catch
-            {
-                // A broken connection loses its session-level locks when PostgreSQL closes the backend.
-                dataSource.Clear();
-            }
+            await UnlockOrClearAsync(dataSource, connection, SitesClientKey);
         }
     }
 }
