@@ -205,11 +205,25 @@ refused (`403`), because they would outlive the OneBiz session. Product images u
 Tenant websites run on a single Orchard Core host (`src/OneBiz.Website`) backed by one PostgreSQL database (`website`)
 using the Bridge model: one Orchard tenant with its own table prefix per platform tenant. The `Default` tenant is
 host-only (auto-set up with the `SaaS` recipe, prefix `host`, admin `host-admin` and an Aspire secret password) and stays
-internal; unmatched prefixes return `404` instead of falling back to it. Public tenant sites are anonymous at
-`https://localhost:7008/sites/{slug}/...`: the gateway strips `/sites`, sets `X-Forwarded-Prefix: /sites`, drops the
-gateway session cookie and `Authorization`, applies anonymous rate limiting, and rejects `/sites`, `/sites/` and
-`/sites/host/**` with `404`. Owners on Growth or above enter through `/apps/storefront/**`, which redirects (`302`) to
-`/sites/{selected-tenant}/admin`.
+internal; unmatched prefixes return `404` instead of falling back to it.
+
+Public tenant sites are served on a **separate origin** configured by `Website:PublicOrigin` (default
+`https://localhost:7010`, exposed as the gateway's external `sites` HTTPS endpoint in the AppHost) at
+`https://localhost:7010/{slug}/...`. Tenant-controlled HTML and scripts must not share an origin with the BFF
+(`https://localhost:7008`), or a script on a tenant page would be same-origin with `/api/**` and `/bff/**` and could
+send `X-CSRF: 1` to read authenticated responses as the visiting user (cross-tenant data access). Using a distinct port
+in development puts tenant pages in a separate browser origin for the same-origin policy and CORS; in production each
+site moves to a separate registrable domain (`{slug}.<sites-domain>`, and later custom domains) so cookies are isolated
+across domains as well.
+
+On the sites origin, the gateway forwards `/{slug}/**` unchanged to the website host with `X-Forwarded-Host` and
+`X-Forwarded-Proto` (dropping `X-Forwarded-Prefix`), bypasses BFF CSRF, session authentication and tenant-plan lookups,
+and still strips the gateway session cookie, `Authorization`, `X-Tenant-Id` and `X-CSRF` upstream (cookies are not
+port-isolated). Anonymous rate limiting applies to forwarded site traffic only; `/`, `/host/**`, `/health`, `/alive`,
+and every non-website gateway surface (BFF, `/api/**`, `/apps/**`, static files) return `404` locally. On the app
+origin (`https://localhost:7008`), nothing is proxied to the website: `/sites/{slug}/...` redirects (`302`) to
+`{PublicOrigin}/{slug}/...`, `/sites`, `/sites/` and `/sites/host/**` stay `404`, and `/apps/storefront/**` on Growth
+or above redirects (`302`) to `{PublicOrigin}/{selected-tenant}/admin`.
 
 ### Plans and module access
 
