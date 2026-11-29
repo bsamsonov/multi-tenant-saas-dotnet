@@ -1,5 +1,6 @@
 import { connect, type Options } from "amqplib"
 import { createHash, randomUUID } from "node:crypto"
+import { context, propagation, SpanKind, SpanStatusCode, trace } from "@medusajs/framework/opentelemetry/api"
 
 export const ONEBIZ_EVENTS_EXCHANGE = "onebiz.events"
 
@@ -8,6 +9,9 @@ export const ONEBIZ_EVENTS_EXCHANGE = "onebiz.events"
  * End-to-end tests rely on this value to predict event IDs.
  */
 export const EVENT_ID_NAMESPACE = "5b0e7a3c-2f4d-4c1e-9a6b-8d3f1e2c4b70"
+
+// Without an SDK registered (telemetry off) this is a no-op tracer: spans are not recorded and inject writes nothing.
+const tracer = trace.getTracer("onebiz.commerce-events")
 
 const CONFIRM_TIMEOUT_MS = 5_000
 const CLOSE_TIMEOUT_MS = 2_000
@@ -124,14 +128,39 @@ export async function publishCommerceEvent(
 
     const publisher = await getChannel()
     const body = Buffer.from(JSON.stringify(envelope), "utf8")
-    await publishWithConfirm(publisher, type, body, {
-      type,
-      messageId: eventId,
-      contentType: "application/json",
-      mandatory: true,
-      persistent: true,
-      timestamp: Math.floor(Date.parse(occurredAtIso) / 1000),
+    const span = tracer.startSpan(`${type} publish`, {
+      kind: SpanKind.PRODUCER,
+      attributes: {
+        "messaging.system": "rabbitmq",
+        "messaging.operation.type": "publish",
+        "messaging.destination.name": ONEBIZ_EVENTS_EXCHANGE,
+        "messaging.rabbitmq.destination.routing_key": type,
+        "messaging.message.id": eventId,
+        "onebiz.tenant_slug": tenantSlug,
+        "onebiz.entity_id": entityId,
+        // Lets `aspire otel traces --search <order id>` find the trace of an order event.
+        ...(typeof payload.order_id === "string" ? { "onebiz.order_id": payload.order_id } : {}),
+      },
     })
+    try {
+      // The W3C trace context travels in the AMQP headers so the platform's consumer span joins this trace.
+      const headers: Record<string, string> = {}
+      propagation.inject(trace.setSpan(context.active(), span), headers)
+      await publishWithConfirm(publisher, type, body, {
+        type,
+        messageId: eventId,
+        contentType: "application/json",
+        mandatory: true,
+        persistent: true,
+        timestamp: Math.floor(Date.parse(occurredAtIso) / 1000),
+        headers: withParentId(headers),
+      })
+    } catch (error) {
+      span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) })
+      throw error
+    } finally {
+      span.end()
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     logger.error(
@@ -139,6 +168,15 @@ export async function publishCommerceEvent(
     )
     throw error
   }
+}
+
+/**
+ * Wolverine links a consumed message to its trace only through the `parent-id` header (the whole `traceparent` value);
+ * it ignores `traceparent` itself. Send both: `traceparent` is the standard, `parent-id` is what the platform reads.
+ */
+function withParentId(headers: Record<string, string>): Record<string, string> {
+  const traceparent = headers.traceparent
+  return traceparent ? { ...headers, "parent-id": traceparent } : headers
 }
 
 async function getChannel(): Promise<PublisherChannel> {

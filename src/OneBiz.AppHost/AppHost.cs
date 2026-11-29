@@ -100,6 +100,15 @@ var stores = storeTenants.Select(t =>
         .WithEnvironment("MEDUSA_ADMIN_PASSWORD", adminPassword)
         .WithEnvironment("ONEBIZ_SSO_SECRET", ssoSecret)
         .WithBuildArg("MEDUSA_BACKEND_URL", MedusaBackendUrl)
+        // Traces go to the dashboard over its HTTPS OTLP endpoint. The container trusts the dashboard's developer certificate
+        // through Aspire's certificate trust; Node reads the extra authority from NODE_EXTRA_CA_CERTS.
+        .WithOtlpExporter()
+        .WithDeveloperCertificateTrust(true)
+        .WithCertificateTrustConfiguration(ctx =>
+        {
+            ctx.EnvironmentVariables["NODE_EXTRA_CA_CERTS"] = ctx.CertificateBundlePath;
+            return Task.CompletedTask;
+        })
         // Uploaded product images (the store's local file provider) survive recreating the container.
         .WithVolume($"{service}-static", "/app/.medusa/server/static")
         .WaitFor(database)
