@@ -10,6 +10,7 @@
     <Project Path="src/OneBiz.Website/OneBiz.Website.csproj" />
     <Project Path="src/OneBiz.Website.Provisioning/OneBiz.Website.Provisioning.csproj" />
     <Project Path="src/OneBiz.Website.Sso/OneBiz.Website.Sso.csproj" />
+    <Project Path="src/OneBiz.Website.Storefront/OneBiz.Website.Storefront.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/OneBiz.Gateway.Tests/OneBiz.Gateway.Tests.csproj" />
