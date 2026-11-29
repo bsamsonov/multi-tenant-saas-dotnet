@@ -1,10 +1,13 @@
 using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -493,6 +496,32 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
     }
 
     [Fact]
+    public async Task CancelledWaitForTheSitesClientLockHeldByAnotherSessionReturnsPromptlyAndLeavesTheLockFree()
+    {
+        var dataSource = _factory.Services.GetRequiredKeyedService<NpgsqlDataSource>(WebsiteProvisioningServices.LockDataSourceKey);
+        var reconciliationLock = new SiteReconciliationLock(dataSource);
+
+        await using var holder = await reconciliationLock.AcquireAsync(Guid.NewGuid(), Ct);
+        var holderClient = await holder.AcquireSitesClientAsync(Ct);
+        await using var waiter = await reconciliationLock.AcquireAsync(Guid.NewGuid(), Ct);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        cancel.CancelAfter(TimeSpan.FromMilliseconds(300));
+
+        // The waiter blocks behind the holder's session; cancelling must end the wait, not hang until the holder lets go.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => waiter.AcquireSitesClientAsync(cancel.Token).WaitAsync(TimeSpan.FromSeconds(15), Ct));
+
+        // The holder still owns the lock; the cancelled waiter must not have released or taken it.
+        Assert.False(await TryLockSitesClientFromAnotherSessionAsync(dataSource));
+
+        await holderClient.DisposeAsync();
+        Assert.True(await TryLockSitesClientFromAnotherSessionAsync(dataSource));
+
+        // The waiter's tenant lease stayed open and usable: it takes the sites-client lock now that the holder is gone.
+        await using var waiterClient = await waiter.AcquireSitesClientAsync(Ct);
+    }
+
+    [Fact]
     public async Task StartupResyncRetriesATenantAfterATransientDatabaseFailureWhileItsLockIsTaken()
     {
         var resync = _factory.Services.GetRequiredService<SiteResyncService>();
@@ -605,6 +634,54 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
         Assert.Equal(valid, options.IsValid);
     }
 
+    [Theory]
+    [InlineData(4, 61)]
+    [InlineData(4, -1)]
+    [InlineData(0, 5)]
+    [InlineData(WebsiteProvisionerOptions.MaxResyncTenantAttempts + 1, 5)]
+    public void InvalidResyncRetrySettingsFailValidationWithAMessageNamingTheSettingsAndRanges(int attempts, int delaySeconds)
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [$"{WebsiteProvisionerOptions.Section}:BaseUrl"] = "https://website.example",
+                [$"{WebsiteProvisionerOptions.Section}:ClientSecret"] = "secret",
+                [$"{WebsiteProvisionerOptions.Section}:ResyncTenantAttempts"] = attempts.ToString(CultureInfo.InvariantCulture),
+                [$"{WebsiteProvisionerOptions.Section}:ResyncTenantRetryDelay"] = TimeSpan.FromSeconds(delaySeconds).ToString("c", CultureInfo.InvariantCulture),
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddWebsiteProvisioning(configuration);
+        using var provider = services.BuildServiceProvider();
+
+        var failure = Assert.Throws<OptionsValidationException>(
+            () => provider.GetRequiredService<IOptions<WebsiteProvisionerOptions>>().Value);
+
+        var message = Assert.Single(failure.Failures);
+        Assert.Contains("ResyncTenantAttempts", message);
+        Assert.Contains("ResyncTenantRetryDelay", message);
+        Assert.Contains($"between 1 and {WebsiteProvisionerOptions.MaxResyncTenantAttempts}", message);
+        Assert.Contains(WebsiteProvisionerOptions.MaxResyncTenantRetryDelay.ToString(), message);
+        Assert.DoesNotContain("ClientSecret", message);
+    }
+
+    [Fact]
+    public void ValidResyncRetrySettingsPassValidation()
+    {
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [$"{WebsiteProvisionerOptions.Section}:BaseUrl"] = "https://website.example",
+                [$"{WebsiteProvisionerOptions.Section}:ClientSecret"] = "secret",
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddWebsiteProvisioning(configuration);
+        using var provider = services.BuildServiceProvider();
+
+        Assert.Equal(4, provider.GetRequiredService<IOptions<WebsiteProvisionerOptions>>().Value.ResyncTenantAttempts);
+    }
+
     [Fact]
     public void TheRetryDelayIsClampedSoDoublingCannotOverflow()
     {
@@ -619,6 +696,74 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
         Assert.True(SiteProvisioningHandlers.IsTransient(new NpgsqlException("lost", new IOException())));
         Assert.True(SiteProvisioningHandlers.IsTransient(new NpgsqlException("pool exhausted", new TimeoutException())));
         Assert.False(SiteProvisioningHandlers.IsTransient(new NpgsqlException("bad")));
+    }
+
+    [Fact]
+    public void IsTransientWalksTheInnerExceptionChain()
+    {
+        var transient = new NpgsqlException("lost", new IOException());
+
+        // The Aspire-enriched EF context wraps the Npgsql failure once its own retries are exhausted.
+        Assert.True(SiteProvisioningHandlers.IsTransient(new RetryLimitExceededException("retries exhausted", transient)));
+        Assert.True(SiteProvisioningHandlers.IsTransient(new DbUpdateException("save failed", transient)));
+        Assert.True(SiteProvisioningHandlers.IsTransient(new InvalidOperationException("EF wrapper", transient)));
+        Assert.True(SiteProvisioningHandlers.IsTransient(
+            new InvalidOperationException("outer", new RetryLimitExceededException("retries exhausted", transient))));
+        Assert.True(SiteProvisioningHandlers.IsTransient(
+            new AggregateException(new InvalidOperationException("bad"), new InvalidOperationException("wrapped", transient))));
+
+        Assert.False(SiteProvisioningHandlers.IsTransient(
+            new RetryLimitExceededException("retries exhausted", new NpgsqlException("bad"))));
+        Assert.False(SiteProvisioningHandlers.IsTransient(new InvalidOperationException("outer", new InvalidOperationException("inner"))));
+        Assert.False(SiteProvisioningHandlers.IsTransient(new AggregateException(new InvalidOperationException("bad"))));
+    }
+
+    [Fact]
+    public void IsTransientInspectsTheInnerChainOnlyToABoundedDepth()
+    {
+        Exception chain = new NpgsqlException("lost", new IOException());
+        for (var i = 0; i < 4; i++)
+        {
+            chain = new InvalidOperationException("wrapper", chain);
+        }
+
+        Assert.True(SiteProvisioningHandlers.IsTransient(chain));
+
+        for (var i = 0; i < 100; i++)
+        {
+            chain = new InvalidOperationException("wrapper", chain);
+        }
+
+        Assert.False(SiteProvisioningHandlers.IsTransient(chain));
+    }
+
+    [Fact]
+    public async Task StartupResyncRetriesATenantWhoseStateQueryFailsWithExhaustedDatabaseRetries()
+    {
+        using var resync = new SiteResyncService(
+            _factory.Services.GetRequiredService<IServiceScopeFactory>(),
+            Options.Create(new WebsiteProvisionerOptions { ClientSecret = "site-provisioner-test-secret" }),
+            _factory.Services.GetRequiredService<IHostApplicationLifetime>(),
+            new RecordingTimeProvider(),
+            NullLogger<SiteResyncService>.Instance);
+        var failedTenants = new HashSet<Guid>();
+        // Every tenant loses its first state read the way the Aspire-enriched EF context reports an outage.
+        _factory.OnSiteStateReadStarting = tenantId =>
+        {
+            if (failedTenants.Add(tenantId))
+            {
+                throw new RetryLimitExceededException(
+                    "The maximum number of retries was exceeded.",
+                    new NpgsqlException("simulated dropped connection", new IOException("connection reset")));
+            }
+        };
+
+        await resync.ResyncAllAsync(Ct);
+
+        var tenants = await CountTenantsAsync();
+        Assert.Equal(tenants, failedTenants.Count);
+        Assert.Equal(tenants, _factory.WebsiteSites.Puts.Select(p => p.Slug).Distinct().Count());
+        Assert.Contains(_factory.WebsiteSites.Puts, p => p.Slug == "bakery-b" && p.Enabled);
     }
 
     private async Task<int> CountTenantsAsync()

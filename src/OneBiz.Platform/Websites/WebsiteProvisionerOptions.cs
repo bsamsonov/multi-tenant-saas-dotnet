@@ -28,15 +28,26 @@ internal sealed class WebsiteProvisionerOptions
     /// <summary>Upper bound for <see cref="ResyncTenantRetryDelay"/> and for the doubled delay between attempts.</summary>
     internal static readonly TimeSpan MaxResyncTenantRetryDelay = TimeSpan.FromMinutes(1);
 
-    public bool IsValid =>
+    internal const string ConnectionRulesMessage =
+        $"{Section} needs an absolute BaseUrl, ClientId and ClientSecret.";
+
+    internal static readonly string ResyncRetryRulesMessage =
+        $"{Section}:{nameof(ResyncTenantAttempts)} must be between 1 and {MaxResyncTenantAttempts} "
+        + $"and {Section}:{nameof(ResyncTenantRetryDelay)} must be between 00:00:00 and {MaxResyncTenantRetryDelay}.";
+
+    public bool IsValid => HasValidConnection && HasValidResyncRetry;
+
+    internal bool HasValidConnection =>
         BaseUrl is { IsAbsoluteUri: true } url
         && (url.Scheme == Uri.UriSchemeHttps
             || url.Scheme == Uri.UriSchemeHttp
             || string.Equals(url.Scheme, "https+http", StringComparison.OrdinalIgnoreCase)
             || string.Equals(url.Scheme, "http+https", StringComparison.OrdinalIgnoreCase))
         && !string.IsNullOrWhiteSpace(ClientId)
-        && !string.IsNullOrWhiteSpace(ClientSecret)
-        && ResyncTenantAttempts is >= 1 and <= MaxResyncTenantAttempts
+        && !string.IsNullOrWhiteSpace(ClientSecret);
+
+    internal bool HasValidResyncRetry =>
+        ResyncTenantAttempts is >= 1 and <= MaxResyncTenantAttempts
         && ResyncTenantRetryDelay >= TimeSpan.Zero
         && ResyncTenantRetryDelay <= MaxResyncTenantRetryDelay;
 }

@@ -12,8 +12,8 @@ internal static class WebsiteProvisioningServices
     {
         services.AddOptions<WebsiteProvisionerOptions>()
             .Bind(configuration.GetSection(WebsiteProvisionerOptions.Section))
-            .Validate(options => options.IsValid,
-                $"{WebsiteProvisionerOptions.Section} needs an absolute BaseUrl, ClientId and ClientSecret.")
+            .Validate(options => options.HasValidConnection, WebsiteProvisionerOptions.ConnectionRulesMessage)
+            .Validate(options => options.HasValidResyncRetry, WebsiteProvisionerOptions.ResyncRetryRulesMessage)
             .ValidateOnStart();
 
         services.AddOptions<SiteSsoOptions>()
