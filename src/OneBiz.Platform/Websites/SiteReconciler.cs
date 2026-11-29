@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using OneBiz.ServiceDefaults;
+
 namespace OneBiz.Platform.Websites;
 
 public interface ISiteReconciler
@@ -22,6 +25,9 @@ internal sealed partial class SiteReconciler(
             LogUnknownTenant(logger, tenantId);
             return;
         }
+
+        // The tenant comes from the registry row, not from the triggering message.
+        TenantTelemetry.Tag(Activity.Current, tenantId, desired.Slug);
 
         if (desired.Enabled)
         {

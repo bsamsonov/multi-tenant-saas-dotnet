@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using OneBiz.Platform.Data.Tenancy;
+using OneBiz.ServiceDefaults;
 
 namespace OneBiz.Platform.Tenancy;
 
@@ -33,5 +35,7 @@ internal sealed class TenantContext : ICurrentTenant
         }
 
         _tenant = (slug, id);
+        // The span of the request or message being handled carries the tenant; child spans inherit it on export.
+        TenantTelemetry.Tag(Activity.Current, id, slug);
     }
 }

@@ -1,8 +1,10 @@
+using System.Diagnostics;
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Tenancy;
+using OneBiz.ServiceDefaults;
 using Wolverine.Attributes;
 
 namespace OneBiz.Platform.Notifications;
@@ -58,6 +60,12 @@ internal sealed partial class OrderPlacedNotificationService(
             .Where(s => s.TenantId == message.TenantId)
             .Select(s => s.Email)
             .SingleOrDefaultAsync(cancellationToken);
+
+        if (tenantName is not null)
+        {
+            // Confirmed by the registry lookup above; the same tags are also set by TenantContext.Set.
+            TenantTelemetry.Tag(Activity.Current, message.TenantId, message.TenantSlug);
+        }
 
         if (tenantName is null || string.IsNullOrWhiteSpace(notificationEmail))
         {

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using OneBiz.Contracts;
 using OneBiz.Platform.Billing;
@@ -5,6 +6,7 @@ using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Entities;
 using OneBiz.Platform.Notifications;
 using OneBiz.Platform.Tenancy;
+using OneBiz.ServiceDefaults;
 using Wolverine.EntityFrameworkCore;
 using Wolverine.Runtime;
 
@@ -188,6 +190,7 @@ internal sealed partial class CommerceProjection(
         // Set the tenant context before opening any transaction: TenantConnectionInterceptor writes
         // app.tenant_id when the next connection opens, and RLS WITH CHECK fails closed if this order breaks.
         tenantContext.Set(message.TenantSlug, tenantId.Value);
+        TenantTelemetry.Tag(Activity.Current, tenantId.Value, message.TenantSlug);
 
         var resolvedTenantId = tenantId.Value;
         DbContextOutbox<PlatformDbContext>? outbox = null;
