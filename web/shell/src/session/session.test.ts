@@ -366,22 +366,22 @@ describe('reload', () => {
     expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryB })
   })
 
-  it('lets the latest reload win when the answers arrive in reverse order', async () => {
+  it('runs one request at a time: a reload asked for during a running one joins it and asks once more', async () => {
     const session = createSession({ storage: memory(), navigate: vi.fn() })
     fetchMock.mockResolvedValueOnce(ok(user))
     await session.bootstrap()
-    const older = deferredResponse()
-    const newer = deferredResponse()
-    fetchMock.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
-    const first = session.reload()
-    const second = session.reload()
+    const first = deferredResponse()
+    fetchMock.mockReturnValueOnce(first.promise).mockResolvedValueOnce(ok(bakeryB))
+    const one = session.reload()
+    const two = session.reload()
+    const three = session.reload()
 
-    newer.resolve(ok(bakeryB))
-    await expect(second).resolves.toBe(true)
-    older.resolve(ok(user))
+    expect(fetchMock).toHaveBeenCalledTimes(2) // the start and the first reload; the others wait
+    first.resolve(ok(user))
 
-    await expect(first).resolves.toBe(true) // it reports what the newer reload ended with
-    expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryB })
+    await expect(Promise.all([one, two, three])).resolves.toEqual([true, true, true])
+    expect(fetchMock).toHaveBeenCalledTimes(3) // exactly one more request for the two that joined
+    expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryB }) // the answer that started last wins
   })
 
   it('keeps the signed-in state and returns false when the reload fails (not 401)', async () => {
@@ -540,43 +540,125 @@ describe('tenant mismatch', () => {
     expect(userCalls()).toHaveLength(2)
   })
 
-  it('shows no notice when the 409 of a request in flight during the own switch starts a reload that the switch supersedes', async () => {
+  const bakeryB = { ...user, tenant: 'bakery-b' }
+  const bakeryC = { ...user, tenant: 'bakery-c', tenants: ['bakery-a', 'bakery-b', 'bakery-c'] }
+
+  it('shows no notice when the 409 of a request in flight starts the chain and the own switch joins it', async () => {
     const { session } = await started()
-    const mismatchReload = deferredResponse()
-    routeUser([() => mismatchReload.promise, () => ok({ ...user, tenant: 'bakery-b' })])
-    const endSwitch = session.trackUserSwitch()
+    const first = deferredResponse()
+    routeUser([() => first.promise, () => ok(bakeryB)])
 
-    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined) // mismatch reload starts
-    await session.reload() // the switch's own reload supersedes it
-    endSwitch()
-    mismatchReload.resolve(ok({ ...user, tenant: 'bakery-b' }))
-    await vi.waitFor(() => expect(userCalls()).toHaveLength(3))
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined) // the chain starts
+    const switched = session.reloadAfterSwitch('bakery-b') // the POST completed; the running request may predate it
+    first.resolve(ok(user))
 
-    expect(session.getState()).toEqual({ status: 'signedIn', user: { ...user, tenant: 'bakery-b' } })
+    await expect(switched).resolves.toBe(true)
+    expect(userCalls()).toHaveLength(3) // the start, the first request and one more after the switch
+    expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryB })
   })
 
-  it('shows no notice when the mismatch reload ends first while the own switch is still running', async () => {
+  it('clears the notice a 409 chain set before the own switch answered, once the switch completes', async () => {
     const { session } = await started()
-    routeUser([() => ok({ ...user, tenant: 'bakery-b' })])
-    const endSwitch = session.trackUserSwitch()
+    routeUser([() => ok(bakeryB), () => ok(bakeryB)])
 
     await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
-    await vi.waitFor(() => expect(session.getState()).toEqual({ status: 'signedIn', user: { ...user, tenant: 'bakery-b' } }))
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    endSwitch()
-
-    expect(session.getState()).toEqual({ status: 'signedIn', user: { ...user, tenant: 'bakery-b' } })
-  })
-
-  it('still shows the notice for a switch in another tab after the own switch has ended', async () => {
-    const { session } = await started()
-    routeUser([() => ok({ ...user, tenant: 'bakery-b' })])
-    session.trackUserSwitch()()
-
-    await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
-
     await vi.waitFor(() => expect(session.getState()).toHaveProperty('notice', tenantSwitchedNotice('bakery-b')))
+    await expect(session.reloadAfterSwitch('bakery-b')).resolves.toBe(true)
+
+    expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryB })
+  })
+
+  it('shows the notice for a switch in another tab after the own switch has ended', async () => {
+    const { session } = await started()
+    routeUser([() => ok(bakeryB), () => ok(bakeryC)])
+    await session.reloadAfterSwitch('bakery-b') // the own switch: no notice, the target is settled
+
+    await apiFetch('/api/x', { tenant: 'bakery-b' }).catch(() => undefined)
+
+    await vi.waitFor(() => expect(session.getState()).toHaveProperty('notice', tenantSwitchedNotice('bakery-c')))
+  })
+
+  it('announces another tab\'s tenant when the own switch ends elsewhere than it aimed', async () => {
+    const { session } = await started()
+    routeUser([() => ok(bakeryC)])
+
+    await expect(session.reloadAfterSwitch('bakery-b')).resolves.toBe(true)
+
+    expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryC, notice: tenantSwitchedNotice('bakery-c') })
+  })
+
+  describe('the reconcile chain', () => {
+    it('reports the own switch as successful when a 409 naming the same tenant arrives and no other request is made (G1)', async () => {
+      const { session } = await started()
+      const first = deferredResponse()
+      // Any request after the first one fails: the 409 naming bakery-b agrees with the answer and must not cause one.
+      routeUser([() => first.promise, () => new Response(null, { status: 503 })])
+
+      const switched = session.reloadAfterSwitch('bakery-b')
+      await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined) // refused: the gateway is already on bakery-b
+      first.resolve(ok(bakeryB))
+
+      await expect(switched).resolves.toBe(true)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(userCalls()).toHaveLength(2)
+      expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryB })
+    })
+
+    it('keeps the notice when delayed 409s end the chain on another tab\'s tenant, also through a follow-up (G3)', async () => {
+      const { session } = await started()
+      const first = deferredResponse()
+      // The 409s name bakery-b, but another tab already moved on to bakery-c.
+      routeUser([() => first.promise, () => ok(bakeryC)])
+
+      await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+      await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+      first.resolve(ok(bakeryC))
+
+      await vi.waitFor(() => expect(session.getState()).toHaveProperty('notice'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(userCalls()).toHaveLength(3) // the start, the first answer (409s disagree) and one follow-up
+      expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryC, notice: tenantSwitchedNotice('bakery-c') })
+    })
+
+    it('does not erase the notice when a later confirming chain ends on the same tenant (G3)', async () => {
+      const { session } = await started()
+      routeUser([() => ok(bakeryC), () => ok(bakeryC)])
+      await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+      await vi.waitFor(() => expect(session.getState()).toHaveProperty('notice'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      await expect(session.reload()).resolves.toBe(true)
+      await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+      await vi.waitFor(() => expect(userCalls()).toHaveLength(4))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryC, notice: tenantSwitchedNotice('bakery-c') })
+    })
+
+    it('does not announce the own switch when its reload failed and a later 409 recovery loads that tenant (G4)', async () => {
+      const { session } = await started()
+      routeUser([() => new Response(null, { status: 503 }), () => ok(bakeryB)])
+
+      await expect(session.reloadAfterSwitch('bakery-b')).resolves.toBe(false) // the POST succeeded, the reload did not
+      expect(session.getState()).toEqual({ status: 'signedIn', user })
+      await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+      await vi.waitFor(() => expect(userCalls()).toHaveLength(3))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryB })
+    })
+
+    it('keeps the signed-in state and the notice when a chain request fails', async () => {
+      const { session } = await started()
+      routeUser([() => ok(bakeryC), () => new Response(null, { status: 503 })])
+      await apiFetch('/api/x', { tenant: 'bakery-a' }).catch(() => undefined)
+      await vi.waitFor(() => expect(session.getState()).toHaveProperty('notice'))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      await expect(session.reload()).resolves.toBe(false)
+
+      expect(session.getState()).toEqual({ status: 'signedIn', user: bakeryC, notice: tenantSwitchedNotice('bakery-c') })
+    })
   })
 
   it('stops listening when the session stops', async () => {

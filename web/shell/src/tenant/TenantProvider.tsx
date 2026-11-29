@@ -301,6 +301,12 @@ export function TenantProvider({ children }: { children: ReactNode }) {
         setState({ ...current, tenant, denied: {} })
         return { status: 'changed' }
       } catch (error) {
+        if (generation.current !== startedIn) {
+          // The session left the tenant this change was made for (and may have come back): whatever the answer was, it
+          // is not about the tenant on screen. Nothing is written and nothing is reloaded.
+          return { status: 'tenantChanged' }
+        }
+
         if (error instanceof SessionExpiredError) {
           return { status: 'sessionExpired' }
         }
@@ -349,16 +355,17 @@ export function TenantProvider({ children }: { children: ReactNode }) {
       switchRunning.current = true
       setSwitchPending(true)
       sessionApi.clearNotice() // a user-initiated switch replaces an old "switched in another tab" notice
-      // A mismatch reload that overlaps this switch finds the user's own choice, not another tab's.
-      const endUserSwitch = sessionApi.trackUserSwitch()
       try {
         await postJson('/bff/tenant', { tenant })
         // What the shell shows afterwards is what /bff/user returns after the 204: another tab may have switched again.
-        if (!(await sessionApi.reload())) {
+        // The session's reconcile chain remembers this tab's own target, so it never announces it as another tab's.
+        const reconciled = await sessionApi.reloadAfterSwitch(tenant)
+        const next = sessionApi.getState()
+        // A chain whose last request failed may still have stored the target: the switch is done when the session shows it.
+        if (!reconciled && !(next.status === 'signedIn' && next.user.tenant === tenant)) {
           return { status: 'failed' }
         }
 
-        const next = sessionApi.getState()
         return { status: 'switched', tenant: next.status === 'signedIn' ? next.user.tenant : null }
       } catch (error) {
         if (error instanceof SessionExpiredError) {
@@ -367,10 +374,8 @@ export function TenantProvider({ children }: { children: ReactNode }) {
 
         return error instanceof ApiError && error.status === 403 ? { status: 'forbidden' } : { status: 'failed' }
       } finally {
-        endUserSwitch()
         switchRunning.current = false
         setSwitchPending(false)
-        sessionApi.clearNotice()
       }
     },
     [sessionApi],
