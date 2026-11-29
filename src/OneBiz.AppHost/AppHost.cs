@@ -213,11 +213,19 @@ foreach (var s in stores)
         .WithEnvironment($"Commerce__Sso__Stores__{s.Tenant}__Secret", s.SsoSecret);
 }
 
-// React shell (web/shell). Until the gateway serves it, the Vite dev server is reached directly on a fixed public port;
-// Aspire proxies 5173 to the target port it passes to Vite as --port.
-builder.AddViteApp("shell", "../../web/shell")
-    .WithNpm(install: true)
-    .WithEndpoint("http", e => e.Port = 5173);
+// React shell (web/shell). The gateway serves the shell's production build on the app origin (https://localhost:7008), under the
+// same CSP as in production, so there is no Vite dev server and no port of its own: the resource runs "vite build --watch" and
+// rewrites web/shell/dist on every change. Reload the page after a rebuild.
+// Run mode only: in publish mode the default JavaScript image would build the bundle but serve nothing. Packaging the bundle into
+// the gateway image is a later step.
+if (builder.ExecutionContext.IsRunMode)
+{
+    var shell = builder.AddJavaScriptApp("shell", "../../web/shell", "watch")
+        .WithNpm(install: true);
+    gateway
+        .WithEnvironment("Shell__Root", Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "../../web/shell/dist")))
+        .WaitFor(shell);
+}
 
 // Placeholders in the realm JSON (${ONEBIZ_...}) are resolved by Keycloak at import time.
 // Two gateway URLs: the browser one (localhost) for redirects, and the container-network one
