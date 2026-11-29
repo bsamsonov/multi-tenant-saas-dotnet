@@ -12,12 +12,13 @@ export function WebsitePage() {
   const session = useSession()
   const { state } = useTenant()
   const website = state.status === 'ready' ? state.tenant.website : null
+  const loaded = state.status === 'ready'
   const isTenantAdmin = session.status === 'signedIn' && session.user.isTenantAdmin
 
   return (
     <section>
       <h1>Website</h1>
-      {website === null ? (
+      {!loaded ? null : website === null ? (
         <p>{SITE_NOT_SET_UP_MESSAGE}</p>
       ) : (
         <ul>
