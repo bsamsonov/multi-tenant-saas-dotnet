@@ -40,6 +40,7 @@
   <!-- Website: Orchard Core CMS (BSD-3) -->
   <ItemGroup>
     <PackageVersion Include="OrchardCore.Application.Cms.Targets" Version="3.0.1" />
+    <PackageVersion Include="OrchardCore.Module.Targets" Version="3.0.1" />
     <!-- Transitive pins for OneBiz.Website (CentralPackageTransitivePinningEnabled there): Orchard Core 3.0.1
          references versions with published advisories. Patched releases on the same major line. -->
     <PackageVersion Include="HtmlSanitizer" Version="9.1.982" />
