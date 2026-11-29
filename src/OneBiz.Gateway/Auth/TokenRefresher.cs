@@ -14,6 +14,7 @@ namespace OneBiz.Gateway.Auth;
 /// </summary>
 internal sealed partial class TokenRefresher(
     IOptionsMonitor<OpenIdConnectOptions> oidcOptions,
+    SessionTenantStore sessionTenants,
     TimeProvider time,
     ILogger<TokenRefresher> logger)
 {
@@ -40,6 +41,13 @@ internal sealed partial class TokenRefresher(
         context.Properties.UpdateTokenValue("access_token", tokens.AccessToken);
         if (TenantSelection.Get(context.Properties) is { } tenant && !TenantClaims.HasMembership(tokens.AccessToken, tenant))
         {
+            // The selection lives apart from the ticket, so the renewal below would not persist its removal. Remove it
+            // there, but only while it still holds this tenant: a switch made meanwhile in another tab stays.
+            if (TenantSelection.GetSessionId(context.Properties) is { } sessionId)
+            {
+                await sessionTenants.ClearIfAsync(sessionId, tenant, context.HttpContext.RequestAborted);
+            }
+
             TenantSelection.Clear(context.Properties);
         }
 

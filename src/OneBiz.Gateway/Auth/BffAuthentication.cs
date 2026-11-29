@@ -15,6 +15,7 @@ internal static class BffAuthentication
     {
         var oidc = builder.Configuration.GetSection("Oidc");
 
+        builder.Services.AddSingleton<SessionTenantStore>();
         builder.Services.AddSingleton<DistributedCacheTicketStore>();
         builder.Services.AddSingleton<ITicketStore>(sp => sp.GetRequiredService<DistributedCacheTicketStore>());
         builder.Services.AddSingleton<BackchannelLogoutValidator>();
@@ -84,9 +85,18 @@ internal static class BffAuthentication
 
                 options.Events.OnTicketReceived = context =>
                 {
+                    if (context.Properties is null)
+                    {
+                        return Task.CompletedTask;
+                    }
+
+                    // The immutable id keys the selection apart from the ticket (SessionTenantStore); every renewal of
+                    // the ticket writes the same value back. The ticket store moves the initial selection out of the ticket.
+                    TenantSelection.SetSessionId(context.Properties, TenantSelection.NewSessionId());
+
                     // Start in the first tenant the user belongs to. The tenant switcher changes it later.
                     var tenants = TenantClaims.Tenants(context.Principal);
-                    if (tenants.Count > 0 && context.Properties is not null)
+                    if (tenants.Count > 0)
                     {
                         TenantSelection.Set(context.Properties, tenants[0]);
                     }

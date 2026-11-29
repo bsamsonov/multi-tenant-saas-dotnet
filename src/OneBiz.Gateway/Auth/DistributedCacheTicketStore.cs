@@ -13,8 +13,15 @@ namespace OneBiz.Gateway.Auth;
 /// so a Redis dump alone does not leak tokens.
 /// A second entry maps the Keycloak session id (<c>sid</c>) to the key, so a back-channel logout
 /// from Keycloak can find and delete the session without the browser.
+/// <para>
+/// The selected tenant is not part of the stored ticket. This store owns the overlay: it writes the initial selection of
+/// a new session to <see cref="SessionTenantStore"/>, never writes the selection on a renewal, and puts the stored
+/// selection back into the properties when it loads a ticket. A request that renews an old snapshot therefore cannot undo
+/// a tenant switch, and a switch cannot undo a token refresh.
+/// </para>
 /// </summary>
-internal sealed class DistributedCacheTicketStore(IDistributedCache cache, IDataProtectionProvider dataProtection)
+internal sealed class DistributedCacheTicketStore(
+    IDistributedCache cache, IDataProtectionProvider dataProtection, SessionTenantStore tenants)
     : ITicketStore
 {
     private const string SessionPrefix = "onebiz:session:";
@@ -26,17 +33,32 @@ internal sealed class DistributedCacheTicketStore(IDistributedCache cache, IData
     public async Task<string> StoreAsync(AuthenticationTicket ticket)
     {
         var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        await RenewAsync(key, ticket).ConfigureAwait(false);
+        await WriteAsync(key, ticket).ConfigureAwait(false);
+
+        // Only a new session writes the selection (the initial one); renewals never do. A session without an id
+        // (an old-format ticket) has no selection.
+        if (TenantSelection.GetSessionId(ticket.Properties) is { } sessionId
+            && TenantSelection.Get(ticket.Properties) is { Length: > 0 } tenant)
+        {
+            await tenants.SetAsync(sessionId, tenant).ConfigureAwait(false);
+        }
+
         return key;
     }
 
-    public async Task RenewAsync(string key, AuthenticationTicket ticket)
+    /// <summary>Rewrites the ticket without the selection. The caller's properties stay untouched: the current request still reads them.</summary>
+    public Task RenewAsync(string key, AuthenticationTicket ticket) => WriteAsync(key, ticket);
+
+    private async Task WriteAsync(string key, AuthenticationTicket ticket)
     {
         var options = new DistributedCacheEntryOptions
         {
             AbsoluteExpiration = ticket.Properties.ExpiresUtc ?? DateTimeOffset.UtcNow.Add(DefaultLifetime),
         };
-        var payload = _protector.Protect(TicketSerializer.Default.Serialize(ticket));
+        var properties = ticket.Properties.Clone();
+        TenantSelection.Clear(properties);
+        var stored = new AuthenticationTicket(ticket.Principal, properties, ticket.AuthenticationScheme);
+        var payload = _protector.Protect(TicketSerializer.Default.Serialize(stored));
         await cache.SetAsync(SessionPrefix + key, payload, options).ConfigureAwait(false);
 
         if (ticket.Principal.FindFirst(OidcClaims.SessionId)?.Value is { Length: > 0 } sid)
@@ -47,7 +69,30 @@ internal sealed class DistributedCacheTicketStore(IDistributedCache cache, IData
 
     public async Task<AuthenticationTicket?> RetrieveAsync(string key)
     {
-        var payload = await cache.GetAsync(SessionPrefix + key).ConfigureAwait(false);
+        var ticket = await ReadAsync(key, CancellationToken.None).ConfigureAwait(false);
+        if (ticket is null)
+        {
+            return null;
+        }
+
+        // Overlay the selection. A ticket without a session id (old format) has none.
+        var sessionId = TenantSelection.GetSessionId(ticket.Properties);
+        var tenant = sessionId is null ? null : await tenants.GetAsync(sessionId).ConfigureAwait(false);
+        if (tenant is { Length: > 0 })
+        {
+            TenantSelection.Set(ticket.Properties, tenant);
+        }
+        else
+        {
+            TenantSelection.Clear(ticket.Properties);
+        }
+
+        return ticket;
+    }
+
+    private async Task<AuthenticationTicket?> ReadAsync(string key, CancellationToken cancellationToken)
+    {
+        var payload = await cache.GetAsync(SessionPrefix + key, cancellationToken).ConfigureAwait(false);
         if (payload is null)
         {
             return null;
@@ -64,7 +109,21 @@ internal sealed class DistributedCacheTicketStore(IDistributedCache cache, IData
         }
     }
 
-    public Task RemoveAsync(string key) => cache.RemoveAsync(SessionPrefix + key);
+    public async Task RemoveAsync(string key)
+    {
+        await RemoveSelectionAsync(key, CancellationToken.None).ConfigureAwait(false);
+        await cache.RemoveAsync(SessionPrefix + key).ConfigureAwait(false);
+    }
+
+    /// <summary>Best effort: when the ticket cannot be read the selection simply expires with its sliding lifetime.</summary>
+    private async Task RemoveSelectionAsync(string key, CancellationToken cancellationToken)
+    {
+        var ticket = await ReadAsync(key, cancellationToken).ConfigureAwait(false);
+        if (ticket is not null && TenantSelection.GetSessionId(ticket.Properties) is { } sessionId)
+        {
+            await tenants.RemoveAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     /// <summary>Deletes the session that belongs to a Keycloak session id. Returns false if there was none.</summary>
     public async Task<bool> RemoveBySessionIdAsync(string sid, CancellationToken cancellationToken)
@@ -76,6 +135,7 @@ internal sealed class DistributedCacheTicketStore(IDistributedCache cache, IData
             return false;
         }
 
+        await RemoveSelectionAsync(key, cancellationToken).ConfigureAwait(false);
         await cache.RemoveAsync(SessionPrefix + key, cancellationToken).ConfigureAwait(false);
         return true;
     }

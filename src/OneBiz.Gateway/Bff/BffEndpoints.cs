@@ -92,7 +92,7 @@ internal static class BffEndpoints
     }
 
     private static async Task<Results<NoContent, UnauthorizedHttpResult, ProblemHttpResult>> SwitchTenant(
-        HttpContext context, SwitchTenantRequest request)
+        HttpContext context, SwitchTenantRequest request, SessionTenantStore sessionTenants)
     {
         var auth = await context.AuthenticateAsync();
         if (!auth.Succeeded || auth.Principal is null || auth.Properties is null)
@@ -100,14 +100,31 @@ internal static class BffEndpoints
             return TypedResults.Unauthorized();
         }
 
+        if (string.IsNullOrWhiteSpace(request.Tenant))
+        {
+            return TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, title: "A tenant is required");
+        }
+
         if (!TenantClaims.Tenants(auth.Principal).Contains(request.Tenant, StringComparer.Ordinal))
         {
             return TypedResults.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Not a member of this tenant");
         }
 
-        // Re-issue the session with the new tenant. No new login: Keycloak is not involved.
+        // A session without an id was created before the selection moved out of the ticket: log in again.
+        if (TenantSelection.GetSessionId(auth.Properties) is not { } sessionId)
+        {
+            return TypedResults.Unauthorized();
+        }
+
+        if (string.Equals(TenantSelection.Get(auth.Properties), request.Tenant, StringComparison.Ordinal))
+        {
+            return TypedResults.NoContent();
+        }
+
+        // Only the selection is written; the ticket (tokens) is not rewritten, so a concurrent refresh or renewal
+        // cannot be undone by the switch and cannot undo it. No new login: Keycloak is not involved.
+        await sessionTenants.SetAsync(sessionId, request.Tenant, context.RequestAborted);
         TenantSelection.Set(auth.Properties, request.Tenant);
-        await context.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, auth.Principal, auth.Properties);
         return TypedResults.NoContent();
     }
 
@@ -118,7 +135,7 @@ internal static class BffEndpoints
             : "/";
 }
 
-internal sealed record SwitchTenantRequest(string Tenant);
+internal sealed record SwitchTenantRequest(string? Tenant);
 
 internal sealed record BffUser(
     string UserId,

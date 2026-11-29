@@ -5,6 +5,8 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -20,6 +22,29 @@ public sealed class TokenRefresherTests
     [InlineData("bakery-b", null)]
     [InlineData("bakery-a", "bakery-a")]
     public async Task RefreshClearsTheSelectionOnlyWhenMembershipIsGone(string membership, string? expectedTenant)
+    {
+        var tenants = new SessionTenantStore(new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())));
+        var context = await RefreshAsync(membership, tenants, storedSelection: "bakery-a");
+
+        Assert.Equal(expectedTenant, TenantSelection.Get(context.Properties));
+        Assert.Equal(expectedTenant, await tenants.GetAsync("session-1", TestContext.Current.CancellationToken));
+        Assert.True(context.ShouldRenew);
+    }
+
+    [Fact]
+    public async Task RevocationKeepsASelectionSwitchedMeanwhile()
+    {
+        var tenants = new SessionTenantStore(new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions())));
+
+        // This request loaded bakery-a; another tab switched to bakery-c before the refresh finished.
+        var context = await RefreshAsync("bakery-b", tenants, storedSelection: "bakery-c");
+
+        Assert.Null(TenantSelection.Get(context.Properties));
+        Assert.Equal("bakery-c", await tenants.GetAsync("session-1", TestContext.Current.CancellationToken));
+    }
+
+    private static async Task<CookieValidatePrincipalContext> RefreshAsync(
+        string membership, SessionTenantStore tenants, string storedSelection)
     {
         var token = EntitlementTestSession.CreateAccessToken($$"""{"organization":["{{membership}}"]}""");
         using var handler = new RefreshHandler(token);
@@ -37,8 +62,10 @@ public sealed class TokenRefresherTests
         });
         using var provider = services.BuildServiceProvider();
         var refresher = new TokenRefresher(provider.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>(),
-            TimeProvider.System, NullLogger<TokenRefresher>.Instance);
+            tenants, TimeProvider.System, NullLogger<TokenRefresher>.Instance);
         var session = new EntitlementTestSession();
+        TenantSelection.SetSessionId(session.Properties, "session-1");
+        await tenants.SetAsync("session-1", storedSelection, TestContext.Current.CancellationToken);
         session.Properties.StoreTokens(
         [
             new AuthenticationToken { Name = "access_token", Value = "expired" },
@@ -53,9 +80,8 @@ public sealed class TokenRefresherTests
         await refresher.RefreshIfNeededAsync(context);
 
         Assert.Equal(token, context.Properties.GetTokenValue("access_token"));
-        Assert.Equal(expectedTenant, TenantSelection.Get(context.Properties));
-        Assert.True(context.ShouldRenew);
         Assert.Same(session.User, context.Principal);
+        return context;
     }
 
     private sealed class RefreshHandler(string token) : HttpMessageHandler
