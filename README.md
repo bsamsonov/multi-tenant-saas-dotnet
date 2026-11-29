@@ -525,17 +525,30 @@ docs/adr/                  architecture decision records
   Done so far: data model, migrations, plan catalog and current-tenant API, RLS with a least-privilege role, isolation tests.
   - [x] **2.3 Entitlements:** plan changes, gateway module policies, cached entitlements and upgrade prompts.
   - [x] **2.4 Rate limiting per plan:** tenant budgets, token buckets and retry hints on the gateway.
-- [ ] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
+- [x] **3. Commerce:** Medusa per tenant, provisioning worker, SSO into admin, event adapter to RabbitMQ.
   - [x] **3.1 Event bus:** transactional outbox, `subscription.changed`, and gateway entitlement invalidation ([ADR-005](docs/adr/0005-integration-events-with-a-transactional-outbox.md)).
   - [x] **3.2 Tenant signup:** Keycloak organization with compensation, privileged `provision_tenant` function, `tenant.created` ([ADR-006](docs/adr/0006-tenant-signup-across-keycloak-and-postgres.md)).
   - [x] **3.3 Medusa per tenant:** a store container and database per tenant, store registry in the control plane, gateway forwarding with the tenant's publishable key ([ADR-007](docs/adr/0007-commerce-store-per-tenant.md)).
   - [x] **3.4 Commerce events:** Medusa subscribers publish order, customer, and payment events to RabbitMQ; Platform consumes them idempotently via an inbox into RLS-protected read models ([ADR-008](docs/adr/0008-commerce-events-into-the-control-plane.md)).
   - [x] **3.5 Admin single sign-on:** forward-auth in the gateway and just-in-time Medusa users; the Medusa token stays on the server ([ADR-009](docs/adr/0009-single-sign-on-into-the-commerce-admin.md)).
-- [ ] **4. Customer 360, commission ledger, notifications, dashboard.**
-- [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
-- [ ] **6. React shell:** app switcher, upgrade prompts.
+- [x] **4. Customer 360, commission ledger, notifications, reports.**
+  - [x] **4.1 Commission ledger:** fee per captured payment at the plan rate in force, and a monthly statement ([ADR-010](docs/adr/0010-commission-ledger.md)).
+  - [x] **4.2 Customer 360:** customers with order history and new / repeat / VIP segments from the read models.
+  - [x] **4.3 Owner notifications:** order e-mail to the owner through the outbox and SMTP ([ADR-011](docs/adr/0011-owner-notifications.md)).
+  - [x] **4.4 Reports API:** monthly sales summary per currency, a Pro module.
+- [x] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
+  - [x] **5.1 Sites host:** Orchard Core with one site tenant per platform tenant ([ADR-012](docs/adr/0012-tenant-websites-on-orchard-core.md)).
+  - [x] **5.2 Site provisioning:** desired state from platform events, resync on start ([ADR-013](docs/adr/0013-desired-state-site-provisioning.md)).
+  - [x] **5.3 Site admin single sign-on:** Keycloak sign-in with the organization and role rule ([ADR-014](docs/adr/0014-single-sign-on-into-the-site-admin.md)).
+  - [x] **5.4 Storefront:** product grid and product pages read from the Medusa Store API on the server ([ADR-015](docs/adr/0015-storefront-reads-the-commerce-store-server-side.md)).
+  - [x] **5.5 Origin per site:** `https://{slug}.dev.localhost:7010/`, host-based site shells, redirect URIs registered by the platform ([ADR-016](docs/adr/0016-one-browser-origin-per-tenant-site.md)).
+- [x] **6. React shell:** app switcher, upgrade prompts, tenant switcher, OSS admins launched from the shell ([ADR-017](docs/adr/0017-one-react-shell-instead-of-micro-frontends.md)).
   - [x] **6.1 Shell skeleton:** Vite + React + TypeScript, Vitest, Aspire resource.
   - [x] **6.2 Shell through the BFF:** served by the gateway on the app origin, CSP, session bootstrap, quiet re-login.
+  - [x] **6.3 Top bar:** app switcher, plan badges, upgrade from a module page.
+  - [x] **6.4 Module pages:** Dashboard, Customers with profiles, Reports, Billing.
+  - [x] **6.5 Tenant switcher:** session tenant outside the ticket, tenant precondition (409), order deep link from the owner e-mail.
+  - [x] **6.6 Admin launch:** Medusa and Orchard admins in a new tab with the tenant in the launch link, no framing.
 - [ ] **7. CI, supply chain:** build/test, Trivy, SBOM, license report, threat model.
 
 ## What is real, what is mocked
