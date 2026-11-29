@@ -69,6 +69,33 @@
       "serviceAccountsEnabled": true,
       "defaultClientScopes": ["basic", "roles", "kc-admin-api"],
       "optionalClientScopes": []
+    },
+    {
+      "clientId": "onebiz-site-provisioner",
+      "name": "OneBiz Website provisioning",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "${ONEBIZ_SITE_PROVISIONER_CLIENT_SECRET}",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "defaultClientScopes": ["basic"],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "website-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "onebiz-website",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -79,6 +106,11 @@
       "clientRoles": {
         "realm-management": ["manage-realm", "manage-users"]
       }
+    },
+    {
+      "username": "service-account-onebiz-site-provisioner",
+      "enabled": true,
+      "serviceAccountClientId": "onebiz-site-provisioner"
     },
     {
       "username": "alice",
