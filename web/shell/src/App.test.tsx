@@ -358,11 +358,11 @@ function DenyCrm() {
 describe('module page', () => {
   it('says an open module is not built yet', async () => {
     route()
-    window.history.replaceState(null, '', '/crm')
+    window.history.replaceState(null, '', '/commerce')
 
     renderApp()
 
-    expect(await screen.findByRole('heading', { name: 'Customers' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Commerce' })).toBeInTheDocument()
     expect(screen.getByText("This module's page is not built yet.")).toBeInTheDocument()
   })
 
@@ -625,8 +625,9 @@ describe('applyDenial', () => {
     expect(calls('GET /api/platform/tenant')).toHaveLength(2) // the first load and the background refresh
 
     await act(async () => refresh.resolve(ok(tenantOn('free'))))
-    // The refreshed tenant is the truth again: crm is open on Free.
-    await waitFor(() => expect(within(switcher()).getAllByLabelText('Available on Pro')).toHaveLength(proBefore))
+    // The same tenant on the same plan: the background refresh keeps the denial (no reopen-and-retry loop).
+    expect(await within(switcher()).findAllByLabelText('Available on Pro')).toHaveLength(proBefore + 1)
+    expect(calls('GET /api/platform/tenant')).toHaveLength(2)
   })
 
   it('labels a denial without upgradeTo as not available', async () => {

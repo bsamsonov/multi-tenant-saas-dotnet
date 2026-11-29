@@ -1,10 +1,11 @@
 import { modules } from '../modules.ts'
 import { usePath } from '../router.ts'
+import { matchRoute } from '../routes.ts'
 import { useTenant } from '../tenant/TenantProvider.tsx'
 import { AppLink } from './AppLink.tsx'
 
 export function AppSwitcher() {
-  const path = usePath()
+  const active = matchRoute(usePath())?.module.id
   const { state, accessOf } = useTenant()
 
   return (
@@ -15,7 +16,7 @@ export function AppSwitcher() {
           const access = state.status === 'ready' ? accessOf(m) : { state: 'open' as const }
           return (
             <li key={m.id}>
-              <AppLink href={m.path} aria-current={path === m.path ? 'page' : undefined}>
+              <AppLink href={m.path} aria-current={active === m.id ? 'page' : undefined}>
                 {m.title}
               </AppLink>
               {access.state === 'locked' &&

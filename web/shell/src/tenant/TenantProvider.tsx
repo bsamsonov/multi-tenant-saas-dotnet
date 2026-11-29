@@ -6,6 +6,10 @@ import { moduleAccess, type ModuleAccess } from './access.ts'
 import { parsePlans, parseTenant } from './parsers.ts'
 import type { Plan, Tenant } from './types.ts'
 
+function sameTenantAndPlan(a: Tenant, b: Tenant): boolean {
+  return a.slug === b.slug && (a.plan?.code ?? null) === (b.plan?.code ?? null)
+}
+
 const SUPERSEDED = Symbol('superseded')
 
 export const TENANT_FAILED_MESSAGE = 'Could not load your workspace data.'
@@ -16,7 +20,7 @@ export type TenantState =
       readonly status: 'ready'
       readonly tenant: Tenant
       readonly plans: readonly Plan[]
-      /** Modules the server refused (entitlement -> the plan code it suggested), until the next refresh. */
+      /** Modules the server refused (entitlement -> the plan code it suggested), until the plan or tenant changes. */
       readonly denied: Readonly<Record<string, string | null>>
     }
   | { readonly status: 'noTenant' }
@@ -82,7 +86,15 @@ export function TenantProvider({ children }: { children: ReactNode }) {
       const tenant = parseTenant(tenantRaw)
       const plans = parsePlans(plansRaw)
       if (id === requestId.current) {
-        setState({ status: 'ready', tenant, plans, denied: {} })
+        setState((prev) => ({
+          status: 'ready',
+          tenant,
+          plans,
+          // A background refresh of the same tenant on the same plan keeps what the server refused: the gateway
+          // and the platform may disagree for a moment, and dropping the denial would reopen the module, remount
+          // its page and loop on the same 403. A plan change or a foreground load starts clean.
+          denied: background && prev.status === 'ready' && sameTenantAndPlan(prev.tenant, tenant) ? prev.denied : {},
+        }))
         return true
       }
 

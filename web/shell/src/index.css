@@ -108,3 +108,89 @@ body {
   white-space: nowrap;
   border: 0;
 }
+
+/* Pages: cards, filters, tables. No inline styles anywhere (CSP), so every look is a class. */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 1rem;
+}
+
+.card {
+  padding: 0.75rem 1rem;
+  border: 1px solid #dde1e8;
+  border-radius: 0.5rem;
+  background: #fff;
+}
+
+.card h2 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+
+.card ul {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+[aria-busy='true'] {
+  opacity: 0.6;
+}
+
+.filter-bar,
+.pager {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+}
+
+.filter-bar button[aria-pressed='true'] {
+  background: #0b57d0;
+  border-color: #0b57d0;
+  color: #fff;
+}
+
+.period-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+.data-table {
+  width: 100%;
+  margin: 1rem 0;
+  border-collapse: collapse;
+  background: #fff;
+}
+
+.data-table caption {
+  padding: 0.25rem 0;
+  font-weight: 600;
+  text-align: left;
+}
+
+.data-table th,
+.data-table td {
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid #dde1e8;
+  text-align: left;
+}
+
+.data-table .num {
+  text-align: right;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+}
+
+.facts dt {
+  font-weight: 600;
+}
+
+.facts dd {
+  margin: 0;
+}

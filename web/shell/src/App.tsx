@@ -1,8 +1,8 @@
 import { AppLink } from './components/AppLink.tsx'
 import { AppSwitcher } from './components/AppSwitcher.tsx'
 import { ModulePage } from './components/ModulePage.tsx'
-import { modules } from './modules.ts'
 import { usePath } from './router.ts'
+import { matchRoute } from './routes.ts'
 import { loginUrl } from './session/session.ts'
 import { useSession } from './session/SessionProvider.tsx'
 import { useTenant } from './tenant/TenantProvider.tsx'
@@ -26,8 +26,8 @@ function Main() {
     )
   }
 
-  const module = modules.find((m) => m.path === path)
-  if (!module) {
+  const route = matchRoute(path)
+  if (!route) {
     return (
       <section>
         <h1>Page not found</h1>
@@ -42,7 +42,14 @@ function Main() {
     return <p role="status">Loading…</p>
   }
 
-  return <ModulePage key={module.id} module={module} />
+  // The page belongs to one tenant: another slug remounts it and drops what the old tenant's page had loaded.
+  return (
+    <ModulePage
+      key={`${state.tenant.slug}:${route.module.id}`}
+      module={route.module}
+      customerId={route.customerId}
+    />
+  )
 }
 
 export default function App() {
