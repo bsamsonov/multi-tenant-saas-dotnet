@@ -208,7 +208,8 @@ host-only (auto-set up with the `SaaS` recipe, prefix `host`, admin `host-admin`
 internal; unmatched hosts and prefixes return `404` instead of falling back to it. Each site tenant is bound to the host
 `{slug}.{OneBiz:Sites:Domain}` (default `dev.localhost`, validated as DNS labels) with an empty prefix, and keeps its slug
 in the shell setting `OneBizSlug`. A shell created earlier with the slug as prefix is moved to its host by the next
-provisioning `PUT` (shell reloaded, data untouched); until then the slug is read from the prefix.
+provisioning `PUT` (shell reloaded, data untouched); until then the website host answers `404` for it, because a shell
+reachable only by its prefix would share one browser origin with other such shells.
 
 Every tenant site has its **own browser origin** `https://{slug}.dev.localhost:7010/` (gateway `sites` HTTPS endpoint,
 `Website:PublicOrigin` gives scheme and port, `Website:SitesDomain` the domain, default `dev.localhost`; the .NET dev
@@ -241,13 +242,14 @@ when the authority is unconfigured. Each site tenant uses shell name `slug.Repla
 a random table prefix (`t_` plus 10 random lowercase hex characters stored in shell settings, within PostgreSQL's 63-byte
 identifier limit), and the vetted `OneBizStorefront` setup recipe. Retrying setup for an uninitialized shell allocates a
 fresh prefix first (logging the abandoned prefix at warning level for operator cleanup) and regenerates once if Orchard
-reports a prefix collision. Non-`Default` shells that are not `Running` (uninitialized, initializing, or disabled) are
-never publicly routable and return `404`. Downgrading a tenant off the `website` module transitions its Orchard tenant
+reports a prefix collision. Non-`Default` shells that are not `Running` (uninitialized, initializing, or disabled), or not matched by one of their own
+hosts, are never publicly routable and return `404`. Downgrading a tenant off the `website` module transitions its Orchard tenant
 to `Disabled` so public requests return `404` while keeping its database tables and content intact for re-enabling.
 Platform consumes `tenant.*` and `subscription.*` from the durable RabbitMQ queue `platform.websites` as triggers,
 serializes reconciliation per tenant from the PostgreSQL read through the outbound PUT with a session-level PostgreSQL
 advisory lock, and re-reads current state under RLS; a startup resync (`Website:Provisioner:ResyncOnStartup`) reconciles
-every tenant once on boot (retrying with backoff on transient startup failures) so seeded tenants get their sites and
+every tenant once on boot (retrying with backoff on transient startup failures, and each tenant that fails transiently up to
+`Website:Provisioner:ResyncTenantAttempts` times, default 4, starting at `ResyncTenantRetryDelay`, default 5 seconds, doubling) so seeded tenants get their sites and
 missed events self-heal.
 
 **Site admin sign-in:** Opening `https://{slug}.dev.localhost:7010/admin` signs a tenant admin into that site's Orchard Core
@@ -298,7 +300,7 @@ service-discovery name `http://medusa-<tenant>`, which the AppHost makes resolva
 server-side from the Medusa Store API (`/store/regions`, `/store/products`, header `x-publishable-api-key`), never in the
 browser, and prices come from the first region as `6.00 EUR`. The **Product grid** widget (content type `ProductGrid`,
 `Heading` up to 100 characters, `Limit` 1 to 50, default 12) can be placed in any page's FlowPart; new sites get one on the
-home page. Product pages are served at `/{slug}/products/{handle}` in the site theme (handle `^[a-z0-9]+(-[a-z0-9]+)*$`,
+home page. Product pages are served at `/products/{handle}` on the site's own origin in the site theme (handle `^[a-z0-9]+(-[a-z0-9]+)*$`,
 at most 100 characters, otherwise `404` without calling the store; unknown product or site without commerce settings
 `404`; store down `503`). Store data is HTML-encoded and only absolute `http(s)` thumbnails are used. A missing or broken
 store never breaks a page: the widget shows "This store is not connected yet." or "Products are temporarily unavailable.".
