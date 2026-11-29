@@ -200,6 +200,17 @@ after switching tenants, an older tab gets `409` until reloaded. Creating API ke
 refused (`403`), because they would outlive the OneBiz session. Product images uploaded in the admin are served through
 `/apps/commerce/static/**` (sandboxed by CSP and `nosniff`, non-raster files as downloads) and kept in a per-store volume.
 
+### Website (Orchard Core)
+
+Tenant websites run on a single Orchard Core host (`src/OneBiz.Website`) backed by one PostgreSQL database (`website`)
+using the Bridge model: one Orchard tenant with its own table prefix per platform tenant. The `Default` tenant is
+host-only (auto-set up with the `SaaS` recipe, prefix `host`, admin `host-admin` and an Aspire secret password) and stays
+internal; unmatched prefixes return `404` instead of falling back to it. Public tenant sites are anonymous at
+`https://localhost:7008/sites/{slug}/...`: the gateway strips `/sites`, sets `X-Forwarded-Prefix: /sites`, drops the
+gateway session cookie and `Authorization`, applies anonymous rate limiting, and rejects `/sites`, `/sites/` and
+`/sites/host/**` with `404`. Owners on Growth or above enter through `/apps/storefront/**`, which redirects (`302`) to
+`/sites/{selected-tenant}/admin`.
+
 ### Plans and module access
 
 The gateway checks named authorization policies on `/apps/{module}/**` placeholder routes.
@@ -293,6 +304,7 @@ src/
   OneBiz.Platform.Data/    control plane EF Core model and migrations
   OneBiz.MigrationService/ applies migrations (and dev seed data), then exits
   OneBiz.Gateway/          YARP BFF
+  OneBiz.Website/          Orchard Core multi-tenant website host (Bridge model)
   OneBiz.Contracts/        integration event schemas
   OneBiz.Storefront/       Orchard Core module (planned)
 apps/medusa/               Medusa store app (one container per tenant) and RabbitMQ event subscribers
