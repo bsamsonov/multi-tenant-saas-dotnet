@@ -29,12 +29,21 @@ var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-// Reject API calls without the CSRF header before session authentication or tenant rate limiting.
-app.UseBffCsrfHeader();
-app.UseAuthentication();
-// Routing has selected endpoint metadata; authentication and the plan feature must precede the limiter.
-// Reject before authorization so exhausted budgets do not trigger another Platform entitlement check.
-app.UseMiddleware<TenantPlanMiddleware>();
+// Public tenant websites under /sites and /sites/** are anonymous and must never run BFF CSRF, session
+// authentication (which reads Redis), or tenant-plan lookup. UseWhen clones Properties, so mark authentication
+// as configured on the root builder to stop WebApplication from auto-prepending a global AuthenticationMiddleware.
+((IApplicationBuilder)app).Properties["__AuthenticationMiddlewareSet"] = true;
+app.UseWhen(
+    context => !context.Request.Path.StartsWithSegments(WebsiteProxy.Prefix, StringComparison.OrdinalIgnoreCase),
+    branch =>
+    {
+        // Reject API calls without the CSRF header before session authentication or tenant rate limiting.
+        branch.UseBffCsrfHeader();
+        branch.UseAuthentication();
+        // Routing has selected endpoint metadata; authentication and the plan feature must precede the limiter.
+        // Reject before authorization so exhausted budgets do not trigger another Platform entitlement check.
+        branch.UseMiddleware<TenantPlanMiddleware>();
+    });
 app.UseRateLimiter();
 app.UseAuthorization();
 

@@ -1,14 +1,18 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Entitlements;
 using Wolverine;
@@ -138,6 +142,60 @@ public sealed class WebsiteProxyTests
         Assert.Empty(gateway.Upstream.Requests);
     }
 
+    [Fact]
+    public async Task SiteRouteSkipsBffSessionStoreWhenTicketStoreThrows()
+    {
+        var ticketStore = new ThrowingTicketStore();
+        await using var gateway = GatewayHarness.Create(authenticated: false, ticketStore: ticketStore);
+        var cookieValue = gateway.CreateProtectedSessionCookie("session-key-1");
+        using var client = gateway.CreateClient();
+
+        // Confirm the protected cookie really hits the ticket store on BFF paths.
+        using (var bffRequest = new HttpRequestMessage(HttpMethod.Get, "/bff/user"))
+        {
+            bffRequest.Headers.Add("X-CSRF", "1");
+            bffRequest.Headers.Add("Cookie", $"{BffAuthentication.SessionCookieName}={cookieValue}");
+            using var bffResponse = await client.SendAsync(bffRequest, Ct);
+            Assert.Equal(HttpStatusCode.InternalServerError, bffResponse.StatusCode);
+        }
+
+        Assert.True(ticketStore.RetrieveCalls > 0);
+        ticketStore.Reset();
+
+        // Public website requests must never invoke BFF authentication or touch the ticket store.
+        using var siteRequest = new HttpRequestMessage(HttpMethod.Get, "/sites/bakery-a/");
+        siteRequest.Headers.Add("Cookie", $"{BffAuthentication.SessionCookieName}={cookieValue}");
+        using var response = await client.SendAsync(siteRequest, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(0, ticketStore.RetrieveCalls);
+        var forwarded = Assert.Single(gateway.Upstream.Requests);
+        Assert.Equal("/bakery-a/", forwarded.PathAndQuery);
+        Assert.Equal("/sites", forwarded.ForwardedPrefix);
+        Assert.Null(forwarded.Cookie);
+    }
+
+    [Fact]
+    public async Task LocalWebsiteNotFoundEndpointsBypassAnonymousRateLimit()
+    {
+        await using var gateway = GatewayHarness.Create(authenticated: false, anonymousLimit: 1);
+        using var client = gateway.CreateClient();
+
+        using var first = await client.GetAsync("/sites/bakery-a/", Ct);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+
+        using var limited = await client.GetAsync("/sites/bakery-a/", Ct);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+
+        using var hostAdmin = await client.GetAsync("/sites/host/admin", Ct);
+        Assert.Equal(HttpStatusCode.NotFound, hostAdmin.StatusCode);
+
+        using var bareSites = await client.GetAsync("/sites", Ct);
+        Assert.Equal(HttpStatusCode.NotFound, bareSites.StatusCode);
+
+        Assert.Single(gateway.Upstream.Requests);
+    }
+
     private sealed class GatewayHarness : IAsyncDisposable
     {
         private readonly WebApplicationFactory<Program> _root;
@@ -158,7 +216,11 @@ public sealed class WebsiteProxyTests
 
         public RecordingWebsiteHandler Upstream { get; }
 
-        public static GatewayHarness Create(bool authenticated, string plan = "growth", int? anonymousLimit = null)
+        public static GatewayHarness Create(
+            bool authenticated,
+            string plan = "growth",
+            int? anonymousLimit = null,
+            ITicketStore? ticketStore = null)
         {
             var token = EntitlementTestSession.CreateAccessToken("""{"organization":["bakery-a"]}""");
             var session = authenticated ? new EntitlementTestSession(accessToken: token) : null;
@@ -182,6 +244,12 @@ public sealed class WebsiteProxyTests
                     services.DisableAllExternalWolverineTransports();
                     services.RemoveAll<IDistributedCache>();
                     services.AddDistributedMemoryCache();
+                    if (ticketStore is not null)
+                    {
+                        services.RemoveAll<ITicketStore>();
+                        services.AddSingleton(ticketStore);
+                    }
+
                     session?.Register(services);
                     services.AddSingleton<IEntitlementSource>(source);
                     services.RemoveAll<IForwarderHttpClientFactory>();
@@ -189,6 +257,20 @@ public sealed class WebsiteProxyTests
                 });
             });
             return new GatewayHarness(root, factory, invoker, upstream);
+        }
+
+        public string CreateProtectedSessionCookie(string sessionKey)
+        {
+            var options = _factory.Services
+                .GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(CookieAuthenticationDefaults.AuthenticationScheme);
+            var identity = new ClaimsIdentity(
+                [new Claim("Microsoft.AspNetCore.Authentication.Cookies-SessionId", sessionKey)],
+                CookieAuthenticationDefaults.AuthenticationScheme);
+            var ticket = new AuthenticationTicket(
+                new ClaimsPrincipal(identity),
+                CookieAuthenticationDefaults.AuthenticationScheme);
+            return options.TicketDataFormat.Protect(ticket);
         }
 
         public HttpClient CreateClient() =>
@@ -260,5 +342,29 @@ public sealed class WebsiteProxyTests
 
         private static string? Header(HttpRequestMessage request, string name) =>
             request.Headers.TryGetValues(name, out var values) ? string.Join(", ", values) : null;
+    }
+
+    private sealed class ThrowingTicketStore : ITicketStore
+    {
+        private int _retrieveCalls;
+
+        public int RetrieveCalls => Volatile.Read(ref _retrieveCalls);
+
+        public void Reset() => Interlocked.Exchange(ref _retrieveCalls, 0);
+
+        public Task<string> StoreAsync(AuthenticationTicket ticket) =>
+            throw new InvalidOperationException("Session store is unavailable.");
+
+        public Task RenewAsync(string key, AuthenticationTicket ticket) =>
+            throw new InvalidOperationException("Session store is unavailable.");
+
+        public Task<AuthenticationTicket?> RetrieveAsync(string key)
+        {
+            Interlocked.Increment(ref _retrieveCalls);
+            throw new InvalidOperationException("Session store is unavailable.");
+        }
+
+        public Task RemoveAsync(string key) =>
+            throw new InvalidOperationException("Session store is unavailable.");
     }
 }

@@ -64,11 +64,9 @@ internal static class WebsiteProxy
         // Bare /sites and /sites/ name no tenant; /sites/host/** is the host-only Default tenant and must stay internal.
         // Route matching is case-insensitive and takes precedence over YARP's /sites/{**rest} catch-all.
         routes.Map(Prefix, () => TypedResults.NotFound())
-            .AllowAnonymous()
-            .RequireRateLimiting(AnonymousRateLimiterPolicy.Name);
+            .AllowAnonymous();
         routes.Map($"{Prefix}/host/{{**rest}}", () => TypedResults.NotFound())
-            .AllowAnonymous()
-            .RequireRateLimiting(AnonymousRateLimiterPolicy.Name);
+            .AllowAnonymous();
 
         return routes;
     }
