@@ -1,0 +1,173 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The official Trivy image, pinned by digest (never a tag). Bump the version and the digest together;
+  # the version must stay newer than 0.69.6 (the malicious 0.69.5 and 0.69.6 images were published in March 2026).
+  TRIVY_IMAGE: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  DOTNET_hostBuilder__reloadConfigOnChange: "false"
+
+jobs:
+  dotnet:
+    name: .NET build and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: "**/packages.lock.json"
+
+      - name: Restore (locked)
+        run: dotnet restore --locked-mode
+
+      - name: Build
+        run: dotnet build --no-restore -c Release
+
+      # Tests run on Microsoft.Testing.Platform (global.json); xunit.v3 provides the TRX reporter (--report-xunit-trx).
+      # The integration tests start PostgreSQL, Redis and Keycloak with Testcontainers: they need the Docker daemon of
+      # the runner and access to docker.io and quay.io. Test assemblies run one at a time: started together they compete
+      # for CPU and two OrderNotificationTests in OneBiz.Platform.Tests time out (they pass alone and one by one).
+      - name: Test
+        run: >
+          dotnet test --no-build -c Release
+          --max-parallel-test-modules 1
+          --report-xunit-trx
+          --results-directory "$RUNNER_TEMP/test-results"
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dotnet-test-results
+          path: ${{ runner.temp }}/test-results/**/*.trx
+          if-no-files-found: warn
+          retention-days: 14
+
+  shell:
+    name: Shell (React)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web/shell
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/shell/package-lock.json
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      - name: Upload shell build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shell-dist
+          path: web/shell/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  medusa:
+    name: Medusa dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/medusa
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/medusa/package-lock.json
+
+      # Only checks that the lock file installs cleanly; the image build and Medusa itself need services.
+      - run: npm ci --ignore-scripts
+
+  security:
+    name: Trivy, SBOM, licenses
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The cache and the reports live in the runner temp directory, outside the scanned tree. Settings shared with
+      # local runs (skipped directories) are in trivy.yaml. Reports and the SBOM come first, the gates last, so that
+      # a failed gate still leaves every artifact behind.
+      - name: Prepare Trivy
+        run: |
+          mkdir -p "$RUNNER_TEMP/trivy-cache" "$RUNNER_TEMP/trivy-out"
+          docker pull "$TRIVY_IMAGE"
+
+      - name: Full report (all severities)
+        run: |
+          trivy() { docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" -v "$RUNNER_TEMP/trivy-out:/out" -w /src "$TRIVY_IMAGE" "$@"; }
+          trivy fs --config trivy.yaml --scanners vuln,secret,misconfig --format table --output /out/trivy-report.txt /src
+          trivy fs --config trivy.yaml --scanners vuln,secret,misconfig --format sarif --output /out/trivy-report.sarif /src
+          cat "$RUNNER_TEMP/trivy-out/trivy-report.txt"
+
+      - name: SBOM (CycloneDX)
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" -v "$RUNNER_TEMP/trivy-out:/out" -w /src "$TRIVY_IMAGE" \
+            fs --config trivy.yaml --format cyclonedx --output /out/sbom.cdx.json /src
+
+      - name: License report (informational)
+        run: |
+          trivy() { docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" -v "$RUNNER_TEMP/trivy-out:/out" -w /src "$TRIVY_IMAGE" "$@"; }
+          trivy fs --config trivy.yaml --scanners license --format table --output /out/licenses.txt /src
+          trivy fs --config trivy.yaml --scanners license --format json --output /out/licenses.json /src
+
+      - name: Upload reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-reports
+          path: ${{ runner.temp }}/trivy-out/
+          if-no-files-found: error
+          retention-days: 30
+
+      # Gate 1: a CRITICAL vulnerability that has a fixed version fails the job. Lower severities and unfixed
+      # vulnerabilities are in the report only. Misconfigurations are reported, never gating.
+      - name: Gate - critical vulnerabilities with a fix
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" -w /src "$TRIVY_IMAGE" \
+            fs --config trivy.yaml --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 /src
+
+      # Gate 2: any secret fails the job, whatever its severity.
+      - name: Gate - secrets
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" -w /src "$TRIVY_IMAGE" \
+            fs --config trivy.yaml --scanners secret --exit-code 1 /src

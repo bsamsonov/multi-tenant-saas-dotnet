@@ -1,0 +1,10 @@
+# Shared Trivy settings for CI and for local runs (see .github/workflows/ci.yml, job "security").
+# Scanners, severities and exit codes are set per step in the workflow; this file holds what is common.
+scan:
+  skip-dirs:
+    - "**/node_modules"
+    - "**/bin"
+    - "**/obj"
+    - "web/shell/dist"
+    - "TestResults"
+    - "apps/medusa/.medusa"
