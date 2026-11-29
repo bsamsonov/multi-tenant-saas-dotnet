@@ -236,6 +236,11 @@ internal static class WebsiteProxy
             switch (match.Kind)
             {
                 case SitesHostKind.Site when !IsBlockedOnSite(context.Request.Path):
+                    if (IsFrameProtectedPath(context.Request.Path))
+                    {
+                        ProtectFromFramingOnStarting(context.Response);
+                    }
+
                     await next(context);
                     return;
 
@@ -302,6 +307,64 @@ internal static class WebsiteProxy
             || firstSegment.Equals("alive", StringComparison.OrdinalIgnoreCase)
             || firstSegment.Equals("bff", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// The paths whose responses must never be framed: the site admin and the pages of its sign-in and sign-out (the Orchard
+    /// login page and its external-login actions, and the callbacks of the site's OpenID Connect handler). The first
+    /// segment decides, case-insensitively like Orchard's routing. Storefront pages are not listed on purpose: they are
+    /// public content that a tenant may embed.
+    /// </summary>
+    internal static bool IsFrameProtectedPath(PathString path)
+    {
+        var value = path.Value;
+        if (string.IsNullOrEmpty(value) || !value.StartsWith('/'))
+        {
+            return false;
+        }
+
+        var slash = value.IndexOf('/', 1);
+        var firstSegment = slash < 0 ? value.AsSpan(1) : value.AsSpan(1, slash - 1);
+        foreach (var protectedSegment in FrameProtectedSegments)
+        {
+            if (firstSegment.Equals(protectedSegment, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // "admin"; the site SSO callbacks (SiteSsoOptions.SigninPath / SignoutCallbackPath of the platform, Startup of OneBiz.Website.Sso);
+    // Orchard's own sign-in routes (Login, its two-factor and recovery steps, ExternalLogin(s), LogOff, AccessDenied).
+    private static readonly string[] FrameProtectedSegments =
+    [
+        "admin",
+        "signin-oidc",
+        "signout-callback-oidc",
+        "Login",
+        "LoginWithTwoFactorAuthentication",
+        "LoginWithRecoveryCode",
+        "ExternalLogin",
+        "ExternalLogins",
+        "ExternalLoginCallback",
+        "LogOff",
+        "AccessDenied",
+    ];
+
+    /// <summary>
+    /// <c>X-Frame-Options: DENY</c> and an additional <c>frame-ancestors 'none'</c> policy on the response, whoever produced
+    /// it (the site, a redirect, an error page or the gateway's own 429/503). Applied when the response starts, so it wins
+    /// over what the site sent, while a site policy stays next to it.
+    /// </summary>
+    private static void ProtectFromFramingOnStarting(HttpResponse response) =>
+        response.OnStarting(static state =>
+        {
+            var headers = ((HttpResponse)state).Headers;
+            headers.XFrameOptions = "DENY";
+            headers.Append(HeaderNames.ContentSecurityPolicy, "frame-ancestors 'none'");
+            return Task.CompletedTask;
+        }, response);
 
     /// <summary>Splits <c>/{slug}/{rest}</c> of a legacy link; the slug must be valid and not reserved.</summary>
     internal static bool TryParseLegacyPath(PathString path, out string slug, out string rest)

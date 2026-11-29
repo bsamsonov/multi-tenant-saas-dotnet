@@ -576,6 +576,92 @@ public sealed class WebsiteProxyTests
         Assert.Null(sut.TenantAdminUrl(slug));
     }
 
+    [Theory]
+    [InlineData("/admin")]
+    [InlineData("/admin/")]
+    [InlineData("/Admin/Contents/ContentItems?x=1")]
+    [InlineData("/signin-oidc?code=abc&state=xyz")]
+    [InlineData("/signout-callback-oidc")]
+    [InlineData("/Login")]
+    [InlineData("/login?ReturnUrl=%2Fadmin")]
+    [InlineData("/ExternalLogin")]
+    [InlineData("/LoginWithTwoFactorAuthentication")]
+    [InlineData("/LogOff")]
+    [InlineData("/AccessDenied")]
+    public async Task SiteAdminAndSignInResponsesCannotBeFramed(string path)
+    {
+        await using var gateway = GatewayHarness.Create(authenticated: false, siteSendsFrameHeaders: true);
+        using var client = gateway.CreateSiteClient("bakery-a");
+
+        using var response = await client.GetAsync(path, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // The site's SAMEORIGIN becomes DENY; the site's own policy stays and the frame rule is one more policy next to it.
+        Assert.Equal("DENY", Assert.Single(response.Headers.GetValues("X-Frame-Options")));
+        Assert.Equal(["default-src 'self'", "frame-ancestors 'none'"], response.Headers.GetValues("Content-Security-Policy"));
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/about")]
+    [InlineData("/administrator")]
+    [InlineData("/adminx/panel")]
+    [InlineData("/blog/admin")]
+    [InlineData("/loginfo")]
+    [InlineData("/products/signin-oidc")]
+    public async Task StorefrontResponsesKeepWhatTheSiteSent(string path)
+    {
+        await using var gateway = GatewayHarness.Create(authenticated: false, siteSendsFrameHeaders: true);
+        using var client = gateway.CreateSiteClient("bakery-a");
+
+        using var response = await client.GetAsync(path, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("SAMEORIGIN", Assert.Single(response.Headers.GetValues("X-Frame-Options")));
+        Assert.Equal("default-src 'self'", Assert.Single(response.Headers.GetValues("Content-Security-Policy")));
+    }
+
+    [Fact]
+    public async Task StorefrontPagesGetNoFrameHeadersFromTheGateway()
+    {
+        await using var gateway = GatewayHarness.Create(authenticated: false);
+        using var client = gateway.CreateSiteClient("bakery-a");
+
+        using var response = await client.GetAsync("/about", Ct);
+
+        Assert.False(response.Headers.Contains("X-Frame-Options"));
+        Assert.False(response.Headers.Contains("Content-Security-Policy"));
+    }
+
+    [Fact]
+    public async Task ResponsesTheGatewayAnswersItselfOnTheAdminPathAreNotFrameableEither()
+    {
+        await using var gateway = GatewayHarness.Create(authenticated: false, anonymousLimit: 1);
+        using var client = gateway.CreateSiteClient("bakery-a");
+
+        using var first = await client.GetAsync("/admin", Ct);
+        using var limited = await client.GetAsync("/admin", Ct);
+
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+        Assert.Equal("DENY", Assert.Single(limited.Headers.GetValues("X-Frame-Options")));
+        Assert.Equal("frame-ancestors 'none'", Assert.Single(limited.Headers.GetValues("Content-Security-Policy")));
+    }
+
+    [Theory]
+    [InlineData("/admin", true)]
+    [InlineData("/ADMIN/x", true)]
+    [InlineData("/signin-oidc", true)]
+    [InlineData("/signout-callback-oidc", true)]
+    [InlineData("/Login", true)]
+    [InlineData("/ExternalLogins/LinkLogin", true)]
+    [InlineData("/", false)]
+    [InlineData("", false)]
+    [InlineData("/admin-guide", false)]
+    [InlineData("/shop/admin", false)]
+    public void FrameProtectionDecidesByTheFirstPathSegment(string path, bool protectedPath) =>
+        Assert.Equal(protectedPath, WebsiteProxy.IsFrameProtectedPath(path));
+
     private sealed class GatewayHarness : IAsyncDisposable
     {
         private const string LocalPortHeader = "X-Test-Local-Port";
@@ -609,12 +695,13 @@ public sealed class WebsiteProxyTests
             string? publicOrigin = null,
             int? listenerPort = null,
             string[]? responseSetCookies = null,
-            string? sitesDomain = null)
+            string? sitesDomain = null,
+            bool siteSendsFrameHeaders = false)
         {
             var token = EntitlementTestSession.CreateAccessToken("""{"organization":["bakery-a"]}""");
             var session = authenticated ? new EntitlementTestSession(accessToken: token) : null;
             var source = new StubEntitlementSource(plan);
-            var upstream = new RecordingWebsiteHandler(responseSetCookies);
+            var upstream = new RecordingWebsiteHandler(responseSetCookies, siteSendsFrameHeaders);
             var invoker = new HttpMessageInvoker(upstream);
             var root = new WebApplicationFactory<Program>();
             var factory = root.WithWebHostBuilder(builder =>
@@ -776,7 +863,7 @@ public sealed class WebsiteProxyTests
         string? SelectedTenant,
         string? Csrf);
 
-    private sealed class RecordingWebsiteHandler(string[]? responseSetCookies = null) : HttpMessageHandler
+    private sealed class RecordingWebsiteHandler(string[]? responseSetCookies = null, bool frameHeaders = false) : HttpMessageHandler
     {
         public ConcurrentQueue<ForwardedRequest> Requests { get; } = new();
 
@@ -797,6 +884,12 @@ public sealed class WebsiteProxyTests
             {
                 Content = new StringContent("<html></html>", Encoding.UTF8, "text/html"),
             };
+            if (frameHeaders)
+            {
+                response.Headers.TryAddWithoutValidation("X-Frame-Options", "SAMEORIGIN");
+                response.Headers.TryAddWithoutValidation("Content-Security-Policy", "default-src 'self'");
+            }
+
             if (responseSetCookies is not null)
             {
                 foreach (var setCookie in responseSetCookies)
