@@ -57,6 +57,8 @@ app.UseShellIndex();
 // Reject API calls without the CSRF header before session authentication or tenant rate limiting.
 app.UseBffCsrfHeader();
 app.UseAuthentication();
+// A tab that still shows another tenant than the session's gets 409 before any plan lookup, permit, entitlement call or proxying.
+app.UseTenantPrecondition();
 // Routing has selected endpoint metadata; authentication and the plan feature must precede the limiter.
 // Reject before authorization so exhausted budgets do not trigger another Platform entitlement check.
 app.UseMiddleware<TenantPlanMiddleware>();
