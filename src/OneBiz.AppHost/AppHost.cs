@@ -162,6 +162,10 @@ var gateway = builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gate
     .WithEnvironment("Oidc__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
     .WithEnvironment("Oidc__ClientSecret", gatewayClientSecret);
 gateway.WithEnvironment("Website__PublicOrigin", gateway.GetEndpoint("sites", KnownNetworkIdentifiers.LocalhostNetwork));
+// Aspire proxies the public port 7010 to a generated Kestrel port, so the gateway selects the sites pipeline by the
+// endpoint's target port (the port its listener actually binds), not by the public one.
+gateway.WithEnvironment("Website__ListenerPort",
+    gateway.GetEndpoint("sites").Property(EndpointProperty.TargetPort));
 foreach (var s in stores)
 {
     gateway.WithReference(s.Store.GetEndpoint("http"))
