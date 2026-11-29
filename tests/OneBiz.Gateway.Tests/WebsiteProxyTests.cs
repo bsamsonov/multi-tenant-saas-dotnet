@@ -112,6 +112,8 @@ public sealed class WebsiteProxyTests
     [InlineData("/apps/commerce/")]
     [InlineData("/apps/storefront/")]
     [InlineData("/admin")]
+    [InlineData("/default")]
+    [InlineData("/default/")]
     [InlineData("/signin-oidc")]
     [InlineData("/signout-oidc")]
     [InlineData("/signout-callback-oidc")]

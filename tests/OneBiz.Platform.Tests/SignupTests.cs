@@ -37,6 +37,7 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
         (string?)null,
         "admin",
         "bff",
+        "default",
         "host",
         "sites",
         "health",

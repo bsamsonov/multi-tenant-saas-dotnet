@@ -16,6 +16,7 @@ public static class ReservedTenantSlugs
         "app",
         "apps",
         "bff",
+        "default",
         "health",
         "host",
         "onebiz",
