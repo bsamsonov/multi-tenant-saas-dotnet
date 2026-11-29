@@ -158,6 +158,13 @@ gateway as `Shell__Root`; reload the page after an edit. The gateway creates the
   Billing) links to client routes (`/crm`, `/website`, ...) handled in the shell without a router package. A module the
   plan lacks stays linked and carries a badge with the cheapest plan that has it ("Available on Growth"); its page offers
   "Upgrade to Growth" (`POST /api/platform/subscription`, tenant admins only) and opens at once on success.
+- **Pages.** An open module shows its page: the dashboard (plan, customers, commission and sales cards, each loading on its
+  own; the sales card is a teaser with a link to Reports on a plan without `reports`), Customers (`/crm`: segment filter,
+  25 per page) with the customer profile (`/crm/{id}`), Reports and Billing (a month picker, empty means the current UTC
+  month). They read `/api/platform/crm|billing|reports/...` through `apiFetch`; the platform allows these routes to tenant
+  admins only, so a member sees "Only a tenant admin can see ...". Only the latest request of a page writes (older ones are
+  aborted and dropped), a page refetches only when its own parameters, the tenant slug or the plan code change, and a
+  module-not-in-plan answer locks the module once, without a retry loop. Commerce and Website are still placeholders.
 
 To work on the layout without the AppHost and the BFF (`npm run dev` has no backend, so the session stays anonymous):
 
