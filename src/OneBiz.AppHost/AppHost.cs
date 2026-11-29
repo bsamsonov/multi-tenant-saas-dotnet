@@ -115,7 +115,7 @@ var platform = builder.AddDotnetProject("platform", "../OneBiz.Platform/OneBiz.P
     .WithEnvironment("Keycloak__Provisioner__ClientSecret", provisionerClientSecret);
 
 // Website: one Orchard Core host, one Orchard tenant per platform tenant (Bridge model).
-// The Default tenant is host-only (prefix "host") and stays internal; public sites are proxied at /sites/{slug}/.
+// The Default tenant is host-only (prefix "host") and stays internal; public sites are served on the gateway's separate sites origin (https://localhost:7010/{slug}/).
 // Dedicated password generator so Orchard Core's default ASP.NET Identity password policy stays intact for all tenants.
 var websiteAdminPassword = builder.AddParameter(
     "website-admin-password",
@@ -150,6 +150,9 @@ var website = builder.AddDotnetProject("website", "../OneBiz.Website/OneBiz.Webs
 
 var gateway = builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gateway.csproj",
         options => options.LaunchProfileName = "https")
+    // Separate origin for tenant-controlled Orchard HTML so tenant scripts are not same-origin with BFF /api/** or /bff/**.
+    // Declared before WithExternalHttpEndpoints() so Aspire marks "sites" external alongside the launch-profile endpoints.
+    .WithHttpsEndpoint(port: 7010, name: "sites")
     .WithExternalHttpEndpoints()
     .WithReference(platform).WaitFor(platform)
     .WithReference(website)
@@ -158,6 +161,7 @@ var gateway = builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gate
     .WithReference(keycloak).WaitFor(keycloak)
     .WithEnvironment("Oidc__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
     .WithEnvironment("Oidc__ClientSecret", gatewayClientSecret);
+gateway.WithEnvironment("Website__PublicOrigin", gateway.GetEndpoint("sites", KnownNetworkIdentifiers.LocalhostNetwork));
 foreach (var s in stores)
 {
     gateway.WithReference(s.Store.GetEndpoint("http"))

@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using Microsoft.AspNetCore.Authentication;
 using OneBiz.Gateway.Auth;
+using OneBiz.Gateway.Proxy;
 using OneBiz.Gateway.RateLimiting;
 
 namespace OneBiz.Gateway.Entitlements;
@@ -29,9 +30,13 @@ internal static class ModuleRoutes
                 var tenant = auth.Properties is null ? null : TenantSelection.Get(auth.Properties);
                 if (segment == "storefront")
                 {
-                    return string.IsNullOrWhiteSpace(tenant)
-                        ? Results.Problem(statusCode: StatusCodes.Status403Forbidden)
-                        : Results.Redirect($"/sites/{Uri.EscapeDataString(tenant)}/admin");
+                    if (string.IsNullOrWhiteSpace(tenant))
+                    {
+                        return Results.Problem(statusCode: StatusCodes.Status403Forbidden);
+                    }
+
+                    var websiteOrigin = http.RequestServices.GetRequiredService<WebsitePublicOrigin>();
+                    return Results.Redirect(websiteOrigin.TenantAdminUrl(tenant));
                 }
 
                 return Results.Ok(new

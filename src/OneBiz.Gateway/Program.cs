@@ -20,30 +20,30 @@ builder.AddEntitlementMessaging();
 builder.Services.AddTenantPlanRateLimiting(builder.Configuration);
 
 builder.AddPlatformProxy()
-    .AddWebsiteProxy();
+    .AddWebsiteProxy(builder.Configuration);
 builder.AddCommerceProxy();
 builder.Services.AddCommerceAdminProxy();
 
 var app = builder.Build();
+var websiteOrigin = app.Services.GetRequiredService<WebsitePublicOrigin>();
 
+// Sites origin (e.g. https://localhost:7010): isolated pipeline serving only public tenant websites.
+// Enforced once before static files, routing, BFF CSRF/auth, tenant-plan lookup, or any app-origin endpoints.
+app.MapWhen(
+    context => websiteOrigin.IsSitesRequest(context.Request),
+    sitesApp => sitesApp.UseWebsiteSitesOrigin());
+
+// App origin (e.g. https://localhost:7008): BFF, APIs, apps, static shell, and /sites/{slug} compatibility redirects.
 app.UseDefaultFiles();
 app.UseStaticFiles();
+app.UseRouting();
 
-// Public tenant websites under /sites and /sites/** are anonymous and must never run BFF CSRF, session
-// authentication (which reads Redis), or tenant-plan lookup. UseWhen clones Properties, so mark authentication
-// as configured on the root builder to stop WebApplication from auto-prepending a global AuthenticationMiddleware.
-((IApplicationBuilder)app).Properties["__AuthenticationMiddlewareSet"] = true;
-app.UseWhen(
-    context => !context.Request.Path.StartsWithSegments(WebsiteProxy.Prefix, StringComparison.OrdinalIgnoreCase),
-    branch =>
-    {
-        // Reject API calls without the CSRF header before session authentication or tenant rate limiting.
-        branch.UseBffCsrfHeader();
-        branch.UseAuthentication();
-        // Routing has selected endpoint metadata; authentication and the plan feature must precede the limiter.
-        // Reject before authorization so exhausted budgets do not trigger another Platform entitlement check.
-        branch.UseMiddleware<TenantPlanMiddleware>();
-    });
+// Reject API calls without the CSRF header before session authentication or tenant rate limiting.
+app.UseBffCsrfHeader();
+app.UseAuthentication();
+// Routing has selected endpoint metadata; authentication and the plan feature must precede the limiter.
+// Reject before authorization so exhausted budgets do not trigger another Platform entitlement check.
+app.UseMiddleware<TenantPlanMiddleware>();
 app.UseRateLimiter();
 app.UseAuthorization();
 
