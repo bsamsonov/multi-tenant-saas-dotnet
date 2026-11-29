@@ -119,6 +119,9 @@ export function createSession(options: SessionOptions = {}): Session {
     }
   }
 
+  // A negative age is a marker from the future (the clock was set back): it proves nothing, so it is stale.
+  const isRecent = (age: number) => age >= 0 && age < RELOGIN_WINDOW_MS
+
   function handleUnauthorized() {
     // Only an established session can expire. During bootstrap a 401 just means "anonymous".
     // After the first 401 the page is on its way to the login: later 401s of calls in flight are not new attempts.
@@ -131,7 +134,7 @@ export function createSession(options: SessionOptions = {}): Session {
     // The guard is purely time-based: a successful bootstrap never clears the marker, otherwise a platform that accepts
     // /bff/user but rejects API calls would send the user through the login forever.
     // Without a working marker the loop guard cannot work, so the safe choice is to stop and let the user act.
-    if ((previous !== undefined && at - previous < RELOGIN_WINDOW_MS) || !writeMarker(at)) {
+    if ((previous !== undefined && isRecent(at - previous)) || !writeMarker(at)) {
       setState({ status: 'anonymous', message: SESSION_ENDED_MESSAGE })
       return
     }

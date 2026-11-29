@@ -37,11 +37,24 @@ function ok(body: unknown) {
 
 const unauthorized = () => new Response(null, { status: 401 })
 
+// The 401 listeners in http.ts are module-level: every session a test starts is stopped after it.
+const stops: Array<() => void> = []
+
+function startSession(session: Session) {
+  const stop = session.start()
+  stops.push(stop)
+  return stop
+}
+
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock)
 })
 
 afterEach(() => {
+  for (const stop of stops.splice(0)) {
+    stop()
+  }
+
   vi.unstubAllGlobals()
   fetchMock.mockReset()
 })
@@ -104,7 +117,7 @@ describe('bootstrap', () => {
     const navigate = vi.fn()
     fetchMock.mockResolvedValue(unauthorized())
     const session = createSession({ storage: memory(), navigate })
-    session.start()
+    startSession(session)
 
     await session.bootstrap()
 
@@ -159,7 +172,7 @@ describe('quiet re-login', () => {
 
     fetchMock.mockResolvedValueOnce(ok(user))
     const session: Session = createSession({ navigate, storage, now: options.now ?? (() => 100_000), getLocation: () => location })
-    const stop = session.start()
+    const stop = startSession(session)
     await session.bootstrap()
 
     return { session, navigate, storage, stop }
@@ -220,6 +233,7 @@ describe('quiet re-login', () => {
     first.stop()
     time += 5_000
     const second = await signedIn({ storage, now: () => time })
+    // The bootstrap of the returned page must not clear the marker, or the guard has nothing to compare with.
     expect(storage.getItem(RELOGIN_KEY)).toBe('100000')
     fetchMock.mockResolvedValue(unauthorized())
     await apiFetch('/api/platform/me').catch(() => undefined)
@@ -236,8 +250,30 @@ describe('quiet re-login', () => {
     await apiFetch('/api/platform/me').catch(() => undefined)
     expect(first.navigate).toHaveBeenCalledTimes(1)
 
+    first.stop()
     time += RELOGIN_WINDOW_MS + 1
     const second = await signedIn({ storage, now: () => time })
+    // Bootstrap left the first timestamp in place; only the age decides.
+    expect(storage.getItem(RELOGIN_KEY)).toBe('100000')
+    fetchMock.mockResolvedValue(unauthorized())
+    await apiFetch('/api/platform/me').catch(() => undefined)
+
+    expect(second.navigate).toHaveBeenCalledTimes(1)
+    expect(storage.getItem(RELOGIN_KEY)).toBe(String(time))
+  })
+
+  it('treats a marker from the future (clock set back) as stale', async () => {
+    const storage = memory()
+    let time = 100_000
+    const first = await signedIn({ storage, now: () => time })
+    fetchMock.mockResolvedValue(unauthorized())
+    await apiFetch('/api/platform/me').catch(() => undefined)
+    expect(first.navigate).toHaveBeenCalledTimes(1)
+
+    first.stop()
+    time -= 60 * 60 * 1000
+    const second = await signedIn({ storage, now: () => time })
+    expect(storage.getItem(RELOGIN_KEY)).toBe('100000')
     fetchMock.mockResolvedValue(unauthorized())
     await apiFetch('/api/platform/me').catch(() => undefined)
 
@@ -256,7 +292,7 @@ describe('quiet re-login', () => {
     const navigate = vi.fn()
     fetchMock.mockResolvedValueOnce(ok(user))
     const session = createSession({ navigate, storage: broken, getLocation: () => location })
-    session.start()
+    startSession(session)
     await session.bootstrap()
     fetchMock.mockResolvedValue(unauthorized())
 
@@ -269,7 +305,7 @@ describe('quiet re-login', () => {
   it('ignores a 401 that arrives while the session is not signed in', async () => {
     const navigate = vi.fn()
     const session = createSession({ navigate, storage: memory() })
-    session.start()
+    startSession(session)
     fetchMock.mockResolvedValue(unauthorized())
 
     await apiFetch('/api/x').catch(() => undefined)
@@ -281,7 +317,7 @@ describe('quiet re-login', () => {
     const navigate = vi.fn()
     fetchMock.mockResolvedValueOnce(ok(user))
     const session = createSession({ navigate, storage: memory() })
-    const stop = session.start()
+    const stop = startSession(session)
     await session.bootstrap()
     stop()
     fetchMock.mockResolvedValue(unauthorized())
