@@ -153,6 +153,11 @@ gateway as `Shell__Root`; reload the page after an edit. The gateway creates the
   ended. Sign in again." instead of looping.
 - **Plan limits.** A `403` problem of type `https://onebiz.dev/problems/module-not-in-plan` becomes a `ModuleNotInPlanError`
   (`module`, `currentPlan`, `upgradeTo`, `upgradeUrl`) for the upgrade prompts of the next steps.
+- **Top bar and modules.** Once signed in with a tenant, the shell loads `GET /api/platform/tenant` and `/api/platform/plans`.
+  The bar shows the tenant name and its plan badge; the app switcher (Dashboard, Customers, Commerce, Website, Reports,
+  Billing) links to client routes (`/crm`, `/website`, ...) handled in the shell without a router package. A module the
+  plan lacks stays linked and carries a badge with the cheapest plan that has it ("Available on Growth"); its page offers
+  "Upgrade to Growth" (`POST /api/platform/subscription`, tenant admins only) and opens at once on success.
 
 To work on the layout without the AppHost and the BFF (`npm run dev` has no backend, so the session stays anonymous):
 
