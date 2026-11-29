@@ -532,7 +532,10 @@ docs/adr/                  architecture decision records
 
 Every action is pinned to a full commit SHA, and Trivy runs as the official image pinned by digest: in March 2026 the
 version tags of the Trivy actions were force-pushed to malicious commits, and a tag can move, a SHA or a digest cannot.
-Only first-party actions are used. Dependabot (`.github/dependabot.yml`) proposes updates weekly. To run the scan locally:
+Only first-party actions are used. Dependabot (`.github/dependabot.yml`) proposes weekly updates for the actions,
+NuGet and npm; the Trivy image in `TRIVY_IMAGE` is bumped by hand (its vulnerability database is fresh on every run).
+The scan includes npm devDependencies, because they build the shell bundle. The license report covers npm packages;
+NuGet lock files carry no license data, so .NET licenses are tracked in [docs/oss-license-register.md](docs/oss-license-register.md). To run the scan locally:
 `docker run --rm -v "$PWD:/src:ro" -v "$HOME/.cache/trivy:/root/.cache/trivy" -w /src <TRIVY_IMAGE from ci.yml> fs --config trivy.yaml /src`.
 
 ## Roadmap
