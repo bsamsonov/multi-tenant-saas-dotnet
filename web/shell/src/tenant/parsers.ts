@@ -1,16 +1,5 @@
+import { isNumber, isRecord, isStringArray } from '../api/guards.ts'
 import type { Plan, Tenant, TenantPlan } from './types.ts'
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((v) => typeof v === 'string')
-}
-
-function isNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value)
-}
 
 function parseTenantPlan(value: unknown): TenantPlan {
   if (!isRecord(value)) {
