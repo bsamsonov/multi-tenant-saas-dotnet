@@ -27,6 +27,7 @@ public sealed class SiteAdminAccessTests
         var decision = SiteAdminAccess.Evaluate("bakery-b", token, principal);
 
         Assert.True(decision.Allowed);
+        Assert.Equal(SiteAdminAccessOutcome.Allowed, decision.Outcome);
         Assert.Null(decision.FailureReason);
         Assert.Equal("sub-1", decision.Subject);
     }
@@ -42,6 +43,7 @@ public sealed class SiteAdminAccessTests
         var decision = SiteAdminAccess.Evaluate("bakery-a", token, principal);
 
         Assert.False(decision.Allowed);
+        Assert.Equal(SiteAdminAccessOutcome.Denied, decision.Outcome);
         Assert.Equal("missing_tenant_admin_role", decision.FailureReason);
     }
 
@@ -56,6 +58,7 @@ public sealed class SiteAdminAccessTests
         var decision = SiteAdminAccess.Evaluate("bakery-b", token, principal);
 
         Assert.False(decision.Allowed);
+        Assert.Equal(SiteAdminAccessOutcome.Denied, decision.Outcome);
         Assert.Equal("missing_organization_membership", decision.FailureReason);
     }
 
@@ -97,7 +100,35 @@ public sealed class SiteAdminAccessTests
         var decision = SiteAdminAccess.Evaluate("bakery-b", accessToken: null, principal);
 
         Assert.False(decision.Allowed);
+        Assert.Equal(SiteAdminAccessOutcome.ProtocolFailure, decision.Outcome);
         Assert.Equal("missing_access_token", decision.FailureReason);
+    }
+
+    [Fact]
+    public void UnreadableAccessTokenIsProtocolFailure()
+    {
+        var principal = CreateIdTokenPrincipal(sub: "sub-1", email: "alice@onebiz.test", emailVerified: "true");
+
+        var decision = SiteAdminAccess.Evaluate("bakery-b", accessToken: "not-a-jwt", principal);
+
+        Assert.False(decision.Allowed);
+        Assert.Equal(SiteAdminAccessOutcome.ProtocolFailure, decision.Outcome);
+        Assert.Equal("invalid_access_token", decision.FailureReason);
+    }
+
+    [Fact]
+    public void MissingSiteSlugIsProtocolFailure()
+    {
+        var token = CreateAccessToken(
+            organization: BakeryBOnly,
+            roles: ["tenant-admin"]);
+        var principal = CreateIdTokenPrincipal(sub: "sub-1", email: "alice@onebiz.test", emailVerified: "true");
+
+        var decision = SiteAdminAccess.Evaluate(siteSlug: "", token, principal);
+
+        Assert.False(decision.Allowed);
+        Assert.Equal(SiteAdminAccessOutcome.ProtocolFailure, decision.Outcome);
+        Assert.Equal("missing_site_slug", decision.FailureReason);
     }
 
     [Fact]
@@ -111,6 +142,7 @@ public sealed class SiteAdminAccessTests
         var decision = SiteAdminAccess.Evaluate("bakery-b", token, principal);
 
         Assert.False(decision.Allowed);
+        Assert.Equal(SiteAdminAccessOutcome.Denied, decision.Outcome);
         Assert.Equal("email_not_verified", decision.FailureReason);
     }
 
@@ -125,6 +157,7 @@ public sealed class SiteAdminAccessTests
         var decision = SiteAdminAccess.Evaluate("bakery-b", token, principal);
 
         Assert.False(decision.Allowed);
+        Assert.Equal(SiteAdminAccessOutcome.Denied, decision.Outcome);
         Assert.Equal("missing_email", decision.FailureReason);
     }
 
@@ -139,6 +172,7 @@ public sealed class SiteAdminAccessTests
         var decision = SiteAdminAccess.Evaluate("bakery-b", token, principal);
 
         Assert.False(decision.Allowed);
+        Assert.Equal(SiteAdminAccessOutcome.Denied, decision.Outcome);
         Assert.Equal("missing_organization_membership", decision.FailureReason);
     }
 

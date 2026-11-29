@@ -18,6 +18,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
@@ -65,6 +66,10 @@ public class SiteSsoFixture : IAsyncLifetime
 
     protected virtual TimeSpan? SessionLifetime => null;
 
+    protected virtual void ConfigureTenantServices(IServiceCollection tenantServices)
+    {
+    }
+
     public async ValueTask InitializeAsync()
     {
         await _postgres.StartAsync();
@@ -99,6 +104,7 @@ public class SiteSsoFixture : IAsyncLifetime
                     {
                         options.BackchannelHttpHandler = Idp.CreateBackchannelHandler();
                     });
+                    ConfigureTenantServices(tenantServices);
                 });
             });
         });
@@ -785,6 +791,54 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         Assert.DoesNotContain("You do not have access to the admin of this site.", cancelledHtml, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task TokenResponseWithoutAccessTokenReturnsBadRequestWithRetryLink()
+    {
+        const string slug = "missing-token-bakery";
+        const string shellName = "missing_token_bakery";
+        await fixture.ProvisionSiteAsync(slug, "Missing Token Bakery", Ct);
+
+        var alice = new StubOidcUser(
+            Subject: "66666666-6666-4666-8666-666666666667",
+            PreferredUsername: "alice-missing-token",
+            Email: "alice-missing-token@onebiz.test",
+            EmailVerified: true,
+            Organizations: [slug],
+            RealmRoles: ["tenant-admin"]);
+
+        // 1. Token endpoint omits access_token -> 400 sign-in failure with retry link (not 403).
+        using var missingClient = fixture.CreateSitesClient(handleCookies: true);
+        var (missingAuthUri, _) = await StartAdminChallengeAsync(missingClient, slug);
+        var (missingCode, missingState) = fixture.Idp.IssueAuthorizationCode(missingAuthUri, alice, omitAccessToken: true);
+        using var missingResponse = await PostOidcCallbackAsync(missingClient, slug, missingCode, missingState);
+        Assert.Equal(HttpStatusCode.BadRequest, missingResponse.StatusCode);
+        var missingHtml = await missingResponse.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("Sign-in failed. Please try again.", missingHtml, StringComparison.Ordinal);
+        Assert.Contains($"href=\"/{slug}/admin\"", missingHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("You do not have access to the admin of this site.", missingHtml, StringComparison.Ordinal);
+
+        // 2. Token endpoint returns an unreadable access_token -> 400 sign-in failure with retry link (not 403).
+        using var malformedClient = fixture.CreateSitesClient(handleCookies: true);
+        var (malformedAuthUri, _) = await StartAdminChallengeAsync(malformedClient, slug);
+        var (malformedCode, malformedState) = fixture.Idp.IssueAuthorizationCode(malformedAuthUri, alice, rawAccessToken: "not-a-jwt");
+        using var malformedResponse = await PostOidcCallbackAsync(malformedClient, slug, malformedCode, malformedState);
+        Assert.Equal(HttpStatusCode.BadRequest, malformedResponse.StatusCode);
+        var malformedHtml = await malformedResponse.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("Sign-in failed. Please try again.", malformedHtml, StringComparison.Ordinal);
+        Assert.Contains($"href=\"/{slug}/admin\"", malformedHtml, StringComparison.Ordinal);
+        Assert.DoesNotContain("You do not have access to the admin of this site.", malformedHtml, StringComparison.Ordinal);
+
+        // Neither protocol failure creates an Orchard user.
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+        var scope = await shellHost.GetScopeAsync(shellName);
+        await scope.UsingAsync(async tenantScope =>
+        {
+            var userManager = tenantScope.ServiceProvider.GetRequiredService<UserManager<IUser>>();
+            Assert.Null(await userManager.FindByLoginAsync(SiteSsoOptions.Scheme, alice.Subject));
+            Assert.Null(await userManager.FindByEmailAsync(alice.Email));
+        });
+    }
+
     internal static async Task<string[]> CompleteOidcAdminSignInAsync(
         HttpClient client,
         StubOidcIdp idp,
@@ -851,12 +905,24 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
     }
 }
 
-public sealed class ShortSessionSiteSsoFixture : SiteSsoFixture
+public sealed class ControllableClockSiteSsoFixture : SiteSsoFixture
 {
-    protected override TimeSpan? SessionLifetime => TimeSpan.FromSeconds(1);
+    public static readonly TimeSpan ConfiguredSessionLifetime = TimeSpan.FromMinutes(10);
+
+    // Whole-second UTC aligns with ASP.NET Core's RFC1123 ExpiresUtc ticket serialization.
+    internal ControllableTimeProvider Clock { get; } =
+        new(DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+
+    protected override TimeSpan? SessionLifetime => ConfiguredSessionLifetime;
+
+    protected override void ConfigureTenantServices(IServiceCollection tenantServices)
+    {
+        tenantServices.Replace(ServiceDescriptor.Singleton<TimeProvider>(Clock));
+    }
 }
 
-public sealed class SiteSsoSessionExpiryTests(ShortSessionSiteSsoFixture fixture) : IClassFixture<ShortSessionSiteSsoFixture>
+public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fixture)
+    : IClassFixture<ControllableClockSiteSsoFixture>
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -864,7 +930,21 @@ public sealed class SiteSsoSessionExpiryTests(ShortSessionSiteSsoFixture fixture
     public async Task AdminSessionExpiresAfterConfiguredLifetimeAndRevokedUserIsDeniedOnReSignIn()
     {
         const string slug = "session-expiry-bakery";
+        const string shellName = "session_expiry_bakery";
         await fixture.ProvisionSiteAsync(slug, "Session Expiry Bakery", Ct);
+
+        // Confirm the site tenant's cookie handler uses the registered controllable TimeProvider.
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+        var checkScope = await shellHost.GetScopeAsync(shellName);
+        await checkScope.UsingAsync(scope =>
+        {
+            var cookieOptions = scope.ServiceProvider
+                .GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(IdentityConstants.ApplicationScheme);
+            Assert.Same(fixture.Clock, cookieOptions.TimeProvider);
+            Assert.Equal(ControllableClockSiteSsoFixture.ConfiguredSessionLifetime, cookieOptions.ExpireTimeSpan);
+            return Task.CompletedTask;
+        });
 
         const string aliceSubject = "77777777-7777-4777-8777-777777777777";
         var aliceAllowed = new StubOidcUser(
@@ -875,6 +955,7 @@ public sealed class SiteSsoSessionExpiryTests(ShortSessionSiteSsoFixture fixture
             Organizations: [slug],
             RealmRoles: ["tenant-admin"]);
 
+        var signInTime = fixture.Clock.GetUtcNow();
         using var client = fixture.CreateSitesClient(handleCookies: true);
         var callbackSetCookies = await SiteSsoTests.CompleteOidcAdminSignInAsync(client, fixture.Idp, slug, aliceAllowed);
 
@@ -888,8 +969,21 @@ public sealed class SiteSsoSessionExpiryTests(ShortSessionSiteSsoFixture fixture
             Assert.DoesNotContain("max-age=", header, StringComparison.OrdinalIgnoreCase);
         });
 
-        // Wait past the 1-second non-sliding ticket lifetime.
-        await Task.Delay(TimeSpan.FromMilliseconds(1500), Ct);
+        // Advance just past the midpoint of the 10-minute lifetime: /admin must succeed and not extend the deadline.
+        fixture.Clock.Advance(TimeSpan.FromMinutes(6));
+        using var midpointAdminResponse = await client.GetAsync($"/{slug}/admin", Ct);
+        Assert.Equal(HttpStatusCode.OK, midpointAdminResponse.StatusCode);
+        var midpointSetCookies = midpointAdminResponse.Headers.TryGetValues("Set-Cookie", out var rawMidpointCookies)
+            ? rawMidpointCookies.ToArray()
+            : [];
+        Assert.DoesNotContain(
+            midpointSetCookies,
+            header => SiteSsoTests.ExtractCookieName(header).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase));
+
+        // Advance to the exact deadline (signInTime + 10m; would still be valid if midpoint extended the deadline).
+        // At exact equality ReadCookieTicket passes the ticket on, so OnValidatePrincipal enforces now >= stamp + lifetime.
+        fixture.Clock.Advance(TimeSpan.FromMinutes(4));
+        Assert.Equal(signInTime + ControllableClockSiteSsoFixture.ConfiguredSessionLifetime, fixture.Clock.GetUtcNow());
 
         // Expired ticket must redirect back through login instead of serving /admin.
         using var expiredAdminResponse = await client.GetAsync($"/{slug}/admin", Ct);
@@ -912,6 +1006,200 @@ public sealed class SiteSsoSessionExpiryTests(ShortSessionSiteSsoFixture fixture
         // Confirm the user still cannot enter /admin after the denied re-login.
         using var adminAfterRevocation = await client.GetAsync($"/{slug}/admin", Ct);
         Assert.Equal(HttpStatusCode.Found, adminAfterRevocation.StatusCode);
+    }
+
+    [Fact]
+    public async Task LocallyReissuedApplicationCookieKeepsOriginalSsoDeadline()
+    {
+        const string slug = "reissue-deadline-bakery";
+        const string shellName = "reissue_deadline_bakery";
+        await fixture.ProvisionSiteAsync(slug, "Reissue Deadline Bakery", Ct);
+
+        var alice = new StubOidcUser(
+            Subject: "88888888-8888-4888-8888-888888888888",
+            PreferredUsername: "alice-reissue",
+            Email: "alice-reissue@onebiz.test",
+            EmailVerified: true,
+            Organizations: [slug],
+            RealmRoles: ["tenant-admin"]);
+
+        var originalSignInTime = fixture.Clock.GetUtcNow();
+        using var client = fixture.CreateSitesClient(handleCookies: true);
+        var callbackSetCookies = await SiteSsoTests.CompleteOidcAdminSignInAsync(client, fixture.Idp, slug, alice);
+
+        var originalAuthHeaders = callbackSetCookies
+            .Where(header => SiteSsoTests.ExtractCookieName(header).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        Assert.NotEmpty(originalAuthHeaders);
+        var originalCookieHeader = string.Join("; ", originalAuthHeaders.Select(ExtractCookiePair));
+
+        // Advance past the midpoint (6 minutes of the 10-minute lifetime).
+        fixture.Clock.Advance(TimeSpan.FromMinutes(6));
+
+        // Simulate Orchard locally re-issuing the application cookie for the signed-in user
+        // (e.g., ExternalAuthenticationsController.RemoveLogin calling SignInAsync(user, isPersistent: false)).
+        string? reissuedCookieHeader = null;
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+        var scope = await shellHost.GetScopeAsync(shellName);
+        await scope.UsingAsync(async tenantScope =>
+        {
+            var userManager = tenantScope.ServiceProvider.GetRequiredService<UserManager<IUser>>();
+            var signInManager = tenantScope.ServiceProvider.GetRequiredService<SignInManager<IUser>>();
+            var httpContextAccessor = tenantScope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
+            var cookieOptions = tenantScope.ServiceProvider
+                .GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(IdentityConstants.ApplicationScheme);
+
+            var aliceUser = await userManager.FindByLoginAsync(SiteSsoOptions.Scheme, alice.Subject);
+            Assert.NotNull(aliceUser);
+
+            var httpContext = new DefaultHttpContext { RequestServices = tenantScope.ServiceProvider };
+            httpContext.Request.Scheme = "https";
+            httpContext.Request.Host = new HostString("localhost", 7010);
+            httpContext.Request.PathBase = $"/{slug}";
+            httpContext.Request.Headers.Cookie = originalCookieHeader;
+            httpContextAccessor.HttpContext = httpContext;
+
+            await signInManager.SignInAsync(aliceUser, isPersistent: false);
+
+            var reissuedHeaders = httpContext.Response.Headers.SetCookie
+                .Where(header => header is not null
+                    && SiteSsoTests.ExtractCookieName(header).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase))
+                .Cast<string>()
+                .ToArray();
+            Assert.NotEmpty(reissuedHeaders);
+            Assert.All(reissuedHeaders, header =>
+            {
+                Assert.DoesNotContain("expires=", header, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("max-age=", header, StringComparison.OrdinalIgnoreCase);
+            });
+
+            var primaryCookie = Assert.Single(reissuedHeaders, header =>
+                string.Equals(SiteSsoTests.ExtractCookieName(header), cookieOptions.Cookie.Name, StringComparison.Ordinal));
+            var reissuedTicket = cookieOptions.TicketDataFormat.Unprotect(ExtractCookieValue(primaryCookie));
+            Assert.NotNull(reissuedTicket);
+            Assert.True(SiteSsoSession.TryReadTimestamp(reissuedTicket.Properties, out var carriedStamp));
+            Assert.Equal(originalSignInTime, carriedStamp);
+            Assert.Equal(
+                originalSignInTime + ControllableClockSiteSsoFixture.ConfiguredSessionLifetime,
+                reissuedTicket.Properties.ExpiresUtc);
+
+            reissuedCookieHeader = string.Join("; ", reissuedHeaders.Select(ExtractCookiePair));
+        });
+
+        Assert.False(string.IsNullOrWhiteSpace(reissuedCookieHeader));
+
+        // The re-issued cookie is still valid before the original deadline (T0 + 6m).
+        using var manualClient = fixture.CreateSitesClient(handleCookies: false);
+        using (var beforeDeadlineRequest = new HttpRequestMessage(HttpMethod.Get, $"/{slug}/admin"))
+        {
+            beforeDeadlineRequest.Headers.Add("Cookie", reissuedCookieHeader);
+            using var beforeDeadlineResponse = await manualClient.SendAsync(beforeDeadlineRequest, Ct);
+            Assert.Equal(HttpStatusCode.OK, beforeDeadlineResponse.StatusCode);
+        }
+
+        // Advance past the original deadline (T0 + 11m, only 5m after local re-issue).
+        fixture.Clock.Advance(TimeSpan.FromMinutes(5));
+        using (var afterDeadlineRequest = new HttpRequestMessage(HttpMethod.Get, $"/{slug}/admin"))
+        {
+            afterDeadlineRequest.Headers.Add("Cookie", reissuedCookieHeader);
+            using var afterDeadlineResponse = await manualClient.SendAsync(afterDeadlineRequest, Ct);
+            Assert.Equal(HttpStatusCode.Found, afterDeadlineResponse.StatusCode);
+            Assert.NotNull(afterDeadlineResponse.Headers.Location);
+            Assert.Contains($"/{slug}/Login", afterDeadlineResponse.Headers.Location.ToString(), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
+    public async Task ApplicationCookieWithoutSsoStampIsRejected()
+    {
+        const string slug = "unstamped-cookie-bakery";
+        const string shellName = "unstamped_cookie_bakery";
+        await fixture.ProvisionSiteAsync(slug, "Unstamped Cookie Bakery", Ct);
+
+        string? directSignInCookieHeader = null;
+        string? legacyCookieHeader = null;
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+        var scope = await shellHost.GetScopeAsync(shellName);
+        await scope.UsingAsync(async tenantScope =>
+        {
+            var userManager = tenantScope.ServiceProvider.GetRequiredService<UserManager<IUser>>();
+            var signInManager = tenantScope.ServiceProvider.GetRequiredService<SignInManager<IUser>>();
+            var httpContextAccessor = tenantScope.ServiceProvider.GetRequiredService<IHttpContextAccessor>();
+            var cookieOptions = tenantScope.ServiceProvider
+                .GetRequiredService<IOptionsMonitor<CookieAuthenticationOptions>>()
+                .Get(IdentityConstants.ApplicationScheme);
+
+            var adminUser = await userManager.FindByNameAsync("site-admin");
+            Assert.NotNull(adminUser);
+
+            // 1. Direct SignInAsync without our external OIDC flow produces a cookie with no onebiz_sso_at stamp.
+            var httpContext = new DefaultHttpContext { RequestServices = tenantScope.ServiceProvider };
+            httpContext.Request.Scheme = "https";
+            httpContext.Request.Host = new HostString("localhost", 7010);
+            httpContext.Request.PathBase = $"/{slug}";
+            httpContextAccessor.HttpContext = httpContext;
+
+            await signInManager.SignInAsync(adminUser, isPersistent: false);
+
+            var directHeaders = httpContext.Response.Headers.SetCookie
+                .Where(header => header is not null
+                    && SiteSsoTests.ExtractCookieName(header).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase))
+                .Cast<string>()
+                .ToArray();
+            var directPrimary = Assert.Single(directHeaders, header =>
+                string.Equals(SiteSsoTests.ExtractCookieName(header), cookieOptions.Cookie.Name, StringComparison.Ordinal));
+            var directTicket = cookieOptions.TicketDataFormat.Unprotect(ExtractCookieValue(directPrimary));
+            Assert.NotNull(directTicket);
+            Assert.False(SiteSsoSession.TryReadTimestamp(directTicket.Properties, out _));
+            directSignInCookieHeader = string.Join("; ", directHeaders.Select(ExtractCookiePair));
+
+            // 2. A legacy 14-day ticket issued before SSO stamping also has no onebiz_sso_at stamp.
+            var now = fixture.Clock.GetUtcNow();
+            var principal = await signInManager.CreateUserPrincipalAsync(adminUser);
+            var legacyProperties = new AuthenticationProperties
+            {
+                IssuedUtc = now,
+                ExpiresUtc = now.AddDays(14),
+                IsPersistent = true,
+            };
+            var protectedLegacy = cookieOptions.TicketDataFormat.Protect(
+                new AuthenticationTicket(principal, legacyProperties, IdentityConstants.ApplicationScheme));
+            legacyCookieHeader = $"{cookieOptions.Cookie.Name}={protectedLegacy}";
+        });
+
+        using var client = fixture.CreateSitesClient(handleCookies: false);
+
+        foreach (var cookieHeader in new[] { directSignInCookieHeader!, legacyCookieHeader! })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"/{slug}/admin");
+            request.Headers.Add("Cookie", cookieHeader);
+            using var response = await client.SendAsync(request, Ct);
+
+            Assert.Equal(HttpStatusCode.Found, response.StatusCode);
+            Assert.NotNull(response.Headers.Location);
+            Assert.Contains($"/{slug}/Login", response.Headers.Location.ToString(), StringComparison.OrdinalIgnoreCase);
+
+            var setCookies = response.Headers.TryGetValues("Set-Cookie", out var rawCookies)
+                ? rawCookies.ToArray()
+                : [];
+            Assert.Contains(setCookies, header =>
+                SiteSsoTests.ExtractCookieName(header).StartsWith("orchauth_", StringComparison.OrdinalIgnoreCase)
+                && header.Contains("expires=Thu, 01 Jan 1970", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    private static string ExtractCookiePair(string setCookieHeader)
+    {
+        var semicolon = setCookieHeader.IndexOf(';');
+        return (semicolon >= 0 ? setCookieHeader[..semicolon] : setCookieHeader).Trim();
+    }
+
+    private static string ExtractCookieValue(string setCookieHeader)
+    {
+        var pair = ExtractCookiePair(setCookieHeader);
+        var equals = pair.IndexOf('=');
+        return equals >= 0 ? Uri.UnescapeDataString(pair[(equals + 1)..]) : string.Empty;
     }
 }
 
@@ -1097,7 +1385,11 @@ internal sealed class StubOidcIdp : IDisposable
         _signingKey = new RsaSecurityKey(_rsa) { KeyId = KeyId };
     }
 
-    public (string Code, string State) IssueAuthorizationCode(Uri authorizeRedirectUri, StubOidcUser user)
+    public (string Code, string State) IssueAuthorizationCode(
+        Uri authorizeRedirectUri,
+        StubOidcUser user,
+        bool omitAccessToken = false,
+        string? rawAccessToken = null)
     {
         var query = QueryHelpers.ParseQuery(authorizeRedirectUri.Query);
         var state = query["state"].ToString();
@@ -1106,7 +1398,7 @@ internal sealed class StubOidcIdp : IDisposable
         var redirectUri = query["redirect_uri"].ToString();
 
         var code = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-        _codes[code] = new IssuedCode(user, nonce, codeChallenge, redirectUri);
+        _codes[code] = new IssuedCode(user, nonce, codeChallenge, redirectUri, omitAccessToken, rawAccessToken);
         return (code, state);
     }
 
@@ -1204,7 +1496,17 @@ internal sealed class StubOidcIdp : IDisposable
                 },
             });
 
-            var accessToken = handler.CreateToken(new SecurityTokenDescriptor
+            if (issued.OmitAccessToken)
+            {
+                return JsonResponse(new
+                {
+                    token_type = "Bearer",
+                    expires_in = 300,
+                    id_token = idToken,
+                });
+            }
+
+            var accessToken = issued.RawAccessToken ?? handler.CreateToken(new SecurityTokenDescriptor
             {
                 Issuer = DefaultAuthority,
                 Audience = _expectedClientId,
@@ -1243,13 +1545,30 @@ internal sealed class StubOidcIdp : IDisposable
 
     public void Dispose() => _rsa.Dispose();
 
-    private sealed record IssuedCode(StubOidcUser User, string Nonce, string CodeChallenge, string RedirectUri);
+    private sealed record IssuedCode(
+        StubOidcUser User,
+        string Nonce,
+        string CodeChallenge,
+        string RedirectUri,
+        bool OmitAccessToken,
+        string? RawAccessToken);
 
     private sealed class StubBackchannelHandler(StubOidcIdp idp) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
             idp.HandleBackchannelRequestAsync(request, cancellationToken);
     }
+}
+
+internal sealed class ControllableTimeProvider(DateTimeOffset initialUtcNow) : TimeProvider
+{
+    private long _utcTicks = initialUtcNow.ToUniversalTime().Ticks;
+
+    public override DateTimeOffset GetUtcNow() =>
+        new(Interlocked.Read(ref _utcTicks), TimeSpan.Zero);
+
+    public void Advance(TimeSpan delta) =>
+        Interlocked.Add(ref _utcTicks, delta.Ticks);
 }
 
 internal sealed class CapturingLoggerProvider : ILoggerProvider

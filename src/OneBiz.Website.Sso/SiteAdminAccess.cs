@@ -8,14 +8,31 @@ namespace OneBiz.Website.Sso;
 internal sealed class SiteAdminAccessDeniedException(string reason)
     : Exception($"Access denied: {reason}");
 
+internal sealed class SiteAdminProtocolFailureException(string reason)
+    : Exception($"Sign-in protocol failure: {reason}");
+
+internal enum SiteAdminAccessOutcome
+{
+    Allowed,
+    Denied,
+    ProtocolFailure,
+}
+
 internal readonly record struct SiteAdminAccessDecision(
-    bool Allowed,
+    SiteAdminAccessOutcome Outcome,
     string? FailureReason,
     string? Subject)
 {
-    public static SiteAdminAccessDecision Allow(string? subject) => new(true, null, subject);
+    public bool Allowed => Outcome == SiteAdminAccessOutcome.Allowed;
 
-    public static SiteAdminAccessDecision Deny(string reason, string? subject) => new(false, reason, subject);
+    public static SiteAdminAccessDecision Allow(string? subject) =>
+        new(SiteAdminAccessOutcome.Allowed, null, subject);
+
+    public static SiteAdminAccessDecision Deny(string reason, string? subject) =>
+        new(SiteAdminAccessOutcome.Denied, reason, subject);
+
+    public static SiteAdminAccessDecision ProtocolFailure(string reason, string? subject) =>
+        new(SiteAdminAccessOutcome.ProtocolFailure, reason, subject);
 }
 
 /// <summary>
@@ -40,12 +57,24 @@ internal static class SiteAdminAccess
 
         if (string.IsNullOrWhiteSpace(siteSlug))
         {
-            return SiteAdminAccessDecision.Deny("missing_site_slug", subject);
+            return SiteAdminAccessDecision.ProtocolFailure("missing_site_slug", subject);
         }
 
         if (string.IsNullOrWhiteSpace(accessToken))
         {
-            return SiteAdminAccessDecision.Deny("missing_access_token", subject);
+            return SiteAdminAccessDecision.ProtocolFailure("missing_access_token", subject);
+        }
+
+        JsonWebToken token;
+        try
+        {
+            // The access token was received directly from the IdP token endpoint over the TLS back channel
+            // during the authorization code exchange, so reading its claims does not need a second signature check.
+            token = TokenHandler.ReadJsonWebToken(accessToken);
+        }
+        catch (Exception exception) when (exception is ArgumentException or SecurityTokenException or JsonException or FormatException)
+        {
+            return SiteAdminAccessDecision.ProtocolFailure("invalid_access_token", subject);
         }
 
         var email = idTokenPrincipal?.FindFirst("email")?.Value;
@@ -58,18 +87,6 @@ internal static class SiteAdminAccess
         if (!string.Equals(emailVerified, "true", StringComparison.OrdinalIgnoreCase))
         {
             return SiteAdminAccessDecision.Deny("email_not_verified", subject);
-        }
-
-        JsonWebToken token;
-        try
-        {
-            // The access token was received directly from the IdP token endpoint over the TLS back channel
-            // during the authorization code exchange, so reading its claims does not need a second signature check.
-            token = TokenHandler.ReadJsonWebToken(accessToken);
-        }
-        catch (Exception exception) when (exception is ArgumentException or SecurityTokenException or JsonException or FormatException)
-        {
-            return SiteAdminAccessDecision.Deny("invalid_access_token", subject);
         }
 
         if (!HasOrganizationMembership(token, siteSlug))

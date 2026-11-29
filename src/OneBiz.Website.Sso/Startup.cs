@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Http;
@@ -59,6 +60,9 @@ public sealed class Startup(
 
         // Enforce SSO-only sign-in and bounded non-persistent admin sessions on every site tenant,
         // independent of Orchard's LoginSettings.DisableLocalLogin setting or OIDC configuration state.
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddOptions<SecurityStampValidatorOptions>()
+            .Configure<TimeProvider>((options, timeProvider) => options.TimeProvider ??= timeProvider);
         services.Replace(ServiceDescriptor.Scoped<SignInManager<IUser>, SiteSignInManager>());
         services.AddSingleton<IPostConfigureOptions<CookieAuthenticationOptions>, SiteCookieAuthenticationPostConfigure>();
 
@@ -135,15 +139,26 @@ public sealed class Startup(
                     if (!decision.Allowed)
                     {
                         var reason = decision.FailureReason ?? "denied";
-                        var eventLogger = context.HttpContext.RequestServices
-                            .GetRequiredService<ILogger<Startup>>();
-                        SiteSsoLog.AccessDenied(
-                            eventLogger,
-                            siteSlug,
-                            decision.Subject ?? "(missing)",
-                            reason);
-                        context.Fail(new SiteAdminAccessDeniedException(reason));
+                        if (decision.Outcome == SiteAdminAccessOutcome.Denied)
+                        {
+                            var eventLogger = context.HttpContext.RequestServices
+                                .GetRequiredService<ILogger<Startup>>();
+                            SiteSsoLog.AccessDenied(
+                                eventLogger,
+                                siteSlug,
+                                decision.Subject ?? "(missing)",
+                                reason);
+                            context.Fail(new SiteAdminAccessDeniedException(reason));
+                            return;
+                        }
+
+                        context.Fail(new SiteAdminProtocolFailureException(reason));
+                        return;
                     }
+
+                    var clock = context.HttpContext.RequestServices.GetService<TimeProvider>() ?? TimeProvider.System;
+                    context.Properties ??= new AuthenticationProperties();
+                    SiteSsoSession.WriteTimestamp(context.Properties, clock.GetUtcNow());
                 };
 
                 options.Events.OnRemoteFailure = async context =>
