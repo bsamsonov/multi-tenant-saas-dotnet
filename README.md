@@ -158,6 +158,17 @@ gateway as `Shell__Root`; reload the page after an edit. The gateway creates the
   Billing) links to client routes (`/crm`, `/website`, ...) handled in the shell without a router package. A module the
   plan lacks stays linked and carries a badge with the cheapest plan that has it ("Available on Growth"); its page offers
   "Upgrade to Growth" (`POST /api/platform/subscription`, tenant admins only) and opens at once on success.
+- **Tenant switcher.** A user of several tenants (Keycloak organizations) gets a "Tenant" select in the top bar. A choice posts
+  `POST /bff/tenant`, then reloads `/bff/user`; the shell shows the tenant that reload returned, remounts the pages and
+  leaves a customer profile for the customers list. Every `/api/` call carries the slug it was started for
+  (`X-OneBiz-Tenant`); a `409` tenant-mismatch (another tab switched) reloads the session once, however many calls were
+  refused, and shows "The tenant was switched in another tab. You are now working in {slug}." Nothing is retried, and an
+  answer started for one tenant is never stored once the session shows another. The switcher and plan changes exclude each other while pending.
+- **Order link from the owner email.** `/open/{slug}/orders/{orderId}` (validated: slug as on the platform, order id
+  `[A-Za-z0-9_-]{1,64}`) opens the order in the commerce admin. In the order's tenant it opens at once; in another tenant of
+  the user it asks first ("Switch to {slug} and open the order"), switches only after the click and navigates only if the
+  reloaded session shows that tenant; for a tenant the user does not belong to it offers "Sign in again". An anonymous
+  visitor signs in and comes back to the same path.
 - **Pages.** An open module shows its page: the dashboard (plan, customers, commission and sales cards, each loading on its
   own; the sales card is a teaser with a link to Reports on a plan without `reports`), Customers (`/crm`: segment filter,
   25 per page) with the customer profile (`/crm/{id}`), Reports and Billing (a month picker, empty means the current UTC
@@ -180,7 +191,10 @@ npm run dev     # Vite dev server, no BFF
 
 1. The browser talks only to the gateway. It holds one `__Host-onebiz` cookie with a random session id.
 2. Login is OIDC Authorization Code + PKCE (and PAR) against Keycloak. Tokens never reach the browser:
-   the session (claims, tokens, selected tenant) is stored in Redis, encrypted with ASP.NET Core Data Protection.
+   the session (claims, tokens) is stored in Redis, encrypted with ASP.NET Core Data Protection. The selected tenant is
+   stored apart from the ticket (`onebiz:session-tenant:{id}`, keyed by a random id fixed at login), so a request that
+   renews its old copy of the ticket can never undo a tenant switch, and a switch (`POST /bff/tenant`) never rewrites
+   the tokens.
 3. Close to expiry the gateway refreshes the access token with the refresh token on the next request.
    If the refreshed token no longer lists the selected tenant, the gateway clears the selection.
 4. `/api/platform/**` is proxied by YARP. The gateway drops the browser's `Cookie`, `Authorization` and
@@ -188,6 +202,11 @@ npm run dev     # Vite dev server, no BFF
 5. The platform validates the JWT (issuer, audience `onebiz-platform`, signature) and accepts `X-Tenant-Id`
    only if the tenant is in the token's `organization` claim. Otherwise `403`.
 6. Cookie-authenticated calls must send `X-CSRF: 1`; logout requires the session id (`sid`).
+   The session cookie is shared by every tab, so the shell also sends `X-OneBiz-Tenant: <slug>` on every `/api/` call: when it
+   differs from the session's selected tenant (another tab switched), the gateway answers `409`
+   (`https://onebiz.dev/problems/tenant-mismatch`, with `expectedTenant` and `currentTenant`) before any plan lookup,
+   rate-limit permit or proxying. Calls without the header (curl, scripts, signup) are unchanged; the header never reaches
+   the upstream services.
 7. Inside the platform the tenant reaches PostgreSQL: an EF Core interceptor sets `app.tenant_id` on every
    connection, row-level security policies filter tenant-owned tables, and the API connects as `onebiz_app`,
    a role that is neither the table owner nor a superuser and has no DDL rights. EF Core query filters are a
@@ -415,7 +434,9 @@ PostgreSQL outbox in the same projection transaction, routed to Wolverine's dura
 written at signup from the verified `email` claim or seeded in dev, avoiding Keycloak calls on the hot path) and the order under RLS,
 then sends a plain-text email over SMTP to MailPit with MailKit (`Notifications:From` and `Notifications:AppBaseUrl`).
 SMTP failures retry with cooldown before moving to the error queue; delivery is at-least-once, and a deterministic
-`Message-Id` (`<order-{orderId}.{tenantSlug}@onebiz.test>`) lets mail clients collapse duplicates.
+`Message-Id` (`<order-{orderId}.{tenantSlug}@onebiz.test>`) lets mail clients collapse duplicates. The mail's order link is
+`{Notifications:AppBaseUrl}/open/{tenantSlug}/orders/{orderId}`, a shell route that switches to the order's tenant after a
+membership check and a click (see "Shell (React)").
 
 The owner dashboard reads `GET /api/reports/summary?period=YYYY-MM` (tenant admins; `/api/platform/reports/summary` through the BFF),
 a Pro-plan module (`reports`) enforced at the gateway with the same upgrade response as other gated modules. For one UTC calendar month
