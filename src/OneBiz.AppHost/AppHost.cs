@@ -4,6 +4,12 @@ var builder = DistributedApplication.CreateBuilder(args);
 
 const string Realm = "onebiz";
 
+// Every tenant website has its own browser origin https://{slug}.{SitesDomain}:{SitesPort}/ (own cookies, own scripts' origin).
+// *.localhost resolves to loopback and the .NET dev certificate has the SAN *.dev.localhost, so no hosts file or extra certificate is needed.
+const string SitesDomain = "dev.localhost";
+const int SitesPort = 7010;
+var sitesOriginTemplate = "https://{slug}." + SitesDomain + ":" + SitesPort;
+
 // Infrastructure
 var postgres = builder.AddPostgres("postgres")
     .WithDataVolume()
@@ -126,10 +132,13 @@ var platform = builder.AddDotnetProject("platform", "../OneBiz.Platform/OneBiz.P
     .WithEnvironment("Jwt__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
     .WithEnvironment("Keycloak__Provisioner__AdminUrl", keycloakUrl)
     .WithEnvironment("Keycloak__Provisioner__Realm", Realm)
-    .WithEnvironment("Keycloak__Provisioner__ClientSecret", provisionerClientSecret);
+    .WithEnvironment("Keycloak__Provisioner__ClientSecret", provisionerClientSecret)
+    // The platform registers https://{slug}.dev.localhost:7010/signin-oidc on the Keycloak client of the sites for every running site.
+    .WithEnvironment("Website__SitesOrigin", sitesOriginTemplate);
 
 // Website: one Orchard Core host, one Orchard tenant per platform tenant (Bridge model).
-// The Default tenant is host-only (prefix "host") and stays internal; public sites are served on the gateway's separate sites origin (https://localhost:7010/{slug}/).
+// The Default tenant is host-only (prefix "host") and stays internal; each site is a tenant bound to its own host
+// ({slug}.dev.localhost) and is served by the gateway's sites listener (port 7010) selected by the Host header.
 // Dedicated password generator so Orchard Core's default ASP.NET Identity password policy stays intact for all tenants.
 var websiteAdminPassword = builder.AddParameter(
     "website-admin-password",
@@ -161,6 +170,7 @@ var website = builder.AddDotnetProject("website", "../OneBiz.Website/OneBiz.Webs
     .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__DatabaseTablePrefix", "oc_host")
     .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__RecipeName", "SaaS")
     .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__RequestUrlPrefix", "host")
+    .WithEnvironment("OneBiz__Sites__Domain", SitesDomain)
     .WithEnvironment("OneBiz__Provisioning__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
     .WithEnvironment("OneBiz__SiteSso__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
     .WithEnvironment("OneBiz__SiteSso__ClientId", "onebiz-sites")
@@ -182,7 +192,7 @@ var gateway = builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gate
         options => options.LaunchProfileName = "https")
     // Separate origin for tenant-controlled Orchard HTML so tenant scripts are not same-origin with BFF /api/** or /bff/**.
     // Declared before WithExternalHttpEndpoints() so Aspire marks "sites" external alongside the launch-profile endpoints.
-    .WithHttpsEndpoint(port: 7010, name: "sites")
+    .WithHttpsEndpoint(port: SitesPort, name: "sites")
     .WithExternalHttpEndpoints()
     .WithReference(platform).WaitFor(platform)
     .WithReference(website)
@@ -192,6 +202,7 @@ var gateway = builder.AddDotnetProject("gateway", "../OneBiz.Gateway/OneBiz.Gate
     .WithEnvironment("Oidc__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
     .WithEnvironment("Oidc__ClientSecret", gatewayClientSecret);
 gateway.WithEnvironment("Website__PublicOrigin", gateway.GetEndpoint("sites", KnownNetworkIdentifiers.LocalhostNetwork));
+gateway.WithEnvironment("Website__SitesDomain", SitesDomain);
 // Aspire proxies the public port 7010 to a generated Kestrel port, so the gateway selects the sites pipeline by the
 // endpoint's target port (the port its listener actually binds), not by the public one.
 gateway.WithEnvironment("Website__ListenerPort",
@@ -212,8 +223,7 @@ keycloak
     .WithEnvironment("ONEBIZ_SITE_PROVISIONER_CLIENT_SECRET", siteProvisionerClientSecret)
     .WithEnvironment("ONEBIZ_SITES_CLIENT_SECRET", sitesClientSecret)
     .WithEnvironment("ONEBIZ_GATEWAY_URL", gateway.GetEndpoint("https", KnownNetworkIdentifiers.LocalhostNetwork))
-    .WithEnvironment("ONEBIZ_GATEWAY_BACKCHANNEL_URL", gateway.GetEndpoint("http"))
-    .WithEnvironment("ONEBIZ_SITES_ORIGIN", gateway.GetEndpoint("sites", KnownNetworkIdentifiers.LocalhostNetwork));
+    .WithEnvironment("ONEBIZ_GATEWAY_BACKCHANNEL_URL", gateway.GetEndpoint("http"));
 
 builder.Build().Run();
 

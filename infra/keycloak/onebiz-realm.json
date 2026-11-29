@@ -109,11 +109,10 @@
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
-      "redirectUris": ["${ONEBIZ_SITES_ORIGIN}/*"],
+      "redirectUris": [],
       "webOrigins": [],
       "attributes": {
-        "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "${ONEBIZ_SITES_ORIGIN}/*"
+        "pkce.code.challenge.method": "S256"
       },
       "frontchannelLogout": false,
       "defaultClientScopes": ["basic", "profile", "email", "roles"],
@@ -126,7 +125,7 @@
       "enabled": true,
       "serviceAccountClientId": "onebiz-provisioner",
       "clientRoles": {
-        "realm-management": ["manage-realm", "manage-users"]
+        "realm-management": ["manage-realm", "manage-users", "manage-clients"]
       }
     },
     {
