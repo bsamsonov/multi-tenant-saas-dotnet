@@ -129,7 +129,7 @@ local queue and MailKit SMTP, and store each tenant's owner address in a dedicat
   - Body: store name, order `#{displayId}`, total and upper-case currency formatted with invariant culture to two
     decimal places (`{Total:F2} {CURRENCY}`), customer email or `"guest"` when absent, UTC `placed_at`
     (`yyyy-MM-dd'T'HH:mm:ss'Z'`), and an order link
-    `{Notifications:AppBaseUrl}/apps/commerce/app/orders/{id}` (URL-escaped order ID).
+    `{Notifications:AppBaseUrl}/open/{tenantSlug}/orders/{id}` (both segments URL-escaped).
 
 **Verification**
 
@@ -161,7 +161,8 @@ local queue and MailKit SMTP, and store each tenant's owner address in a dedicat
   `{Notifications:AppBaseUrl}/apps/commerce/app/orders/{id}` resolves against whichever store is currently selected in
   the browser's gateway session: a user who belongs to several tenants and has another tenant selected lands in the
   wrong store (order not found). A deep link that switches tenants after a membership check belongs to the shell
-  (phase 6); the email names the store so the owner knows which tenant to select.
+  (phase 6); the email names the store so the owner knows which tenant to select. Update (phase 6): the link now opens a
+  shell route that switches to the order's tenant after a membership check and a confirmation click.
 - **Possible duplicate emails (accepted risk).** At-least-once delivery—including replays after a crash between SMTP
   acceptance and queue acknowledgment, or a post-commit retry after a lost database acknowledgment—can deliver the same
   notification more than once. The deterministic `Message-Id` lets mail clients collapse duplicates.

@@ -82,7 +82,8 @@ internal sealed partial class OrderPlacedNotificationService(
         var customer = string.IsNullOrWhiteSpace(order.Email) ? "guest" : order.Email;
         var placedAt = order.PlacedAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         var baseUrl = options.Value.AppBaseUrl.TrimEnd('/');
-        var orderUrl = $"{baseUrl}/apps/commerce/app/orders/{Uri.EscapeDataString(message.OrderId)}";
+        // A shell route, not the Medusa admin itself: it switches to the order's tenant after a membership check and a click.
+        var orderUrl = $"{baseUrl}/open/{Uri.EscapeDataString(message.TenantSlug)}/orders/{Uri.EscapeDataString(message.OrderId)}";
         var messageId = $"<order-{message.OrderId}.{message.TenantSlug}@onebiz.test>";
 
         var body = string.Create(CultureInfo.InvariantCulture,

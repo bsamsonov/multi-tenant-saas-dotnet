@@ -55,7 +55,7 @@ public sealed class OrderNotificationTests : IClassFixture<PlatformApiFactory>, 
         Assert.Contains("12.50 EUR", mail.TextBody, StringComparison.Ordinal);
         Assert.Contains("ann@example.test", mail.TextBody, StringComparison.Ordinal);
         Assert.Contains("2026-11-28T15:30:00Z", mail.TextBody, StringComparison.Ordinal);
-        Assert.Contains($"https://localhost:7008/apps/commerce/app/orders/{orderId}", mail.TextBody, StringComparison.Ordinal);
+        Assert.Contains($"https://localhost:7008/open/bakery-a/orders/{orderId}", mail.TextBody, StringComparison.Ordinal);
     }
 
     [Fact]
