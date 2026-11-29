@@ -505,7 +505,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
     }
 
     [Fact]
-    public async Task ShellStillOnAUrlPrefixResolvesItsSlugFromThePrefixForTheAccessRuleUntilItIsMoved()
+    public async Task ShellStillOnAUrlPrefixIsNotServedUntilItIsMovedAndThenSignsInOnItsHost()
     {
         const string slug = "sso-prefix-fallback";
         const string shellName = "sso_prefix_fallback";
@@ -520,11 +520,10 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         settings[SiteHosts.SlugSettingKey] = null;
         await shellHost.UpdateShellSettingsAsync(settings);
 
+        // A shell reachable only by its prefix is not served on any host until its migration PUT (two such shells would share an origin).
         using var client = fixture.CreateSitesClient(handleCookies: true);
-        var (authorizeUri, _) = await StartAdminChallengeAsync(client, pathBase: $"/{slug}");
-        Assert.Equal(
-            $"{SiteSsoFixture.SitesOrigin}/{slug}/signin-oidc",
-            QueryHelpers.ParseQuery(authorizeUri.Query)["redirect_uri"].ToString());
+        using var legacyAdmin = await client.GetAsync($"/{slug}/admin", Ct);
+        Assert.Equal(HttpStatusCode.NotFound, legacyAdmin.StatusCode);
 
         var member = new StubOidcUser(
             Subject: "77777777-7777-4777-8777-777777777777",
@@ -533,12 +532,6 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             EmailVerified: true,
             Organizations: [slug],
             RealmRoles: ["tenant-admin"]);
-        var (code, state) = fixture.Idp.IssueAuthorizationCode(authorizeUri, member);
-        using var signin = await PostOidcCallbackAsync(client, code, state, pathBase: $"/{slug}");
-        Assert.Equal(HttpStatusCode.Found, signin.StatusCode);
-        using var callback = await client.GetAsync(signin.Headers.Location!, Ct);
-        Assert.Equal(HttpStatusCode.Found, callback.StatusCode);
-        Assert.Equal($"/{slug}/admin", callback.Headers.Location!.ToString());
 
         // The next PUT moves the shell to its host; from then on the stored slug applies and the prefix is gone.
         await fixture.ProvisionSiteAsync(slug, "SSO Prefix Fallback", Ct);

@@ -177,8 +177,8 @@ public sealed class SiteHostTests(SiteProvisioningFixture fixture) : IClassFixtu
         await shellHost.UpdateShellSettingsAsync(settings);
 
         using var anonymous = fixture.CreateAnonymousClient();
-        var legacy = await GetBodyAsync(anonymous, $"https://localhost:7010/{slug}/kept-page");
-        Assert.Equal(HttpStatusCode.OK, legacy.Status);
+        // A prefix-only shell is no longer served on any host: it would share an origin with other such shells.
+        Assert.Equal(HttpStatusCode.NotFound, (await GetBodyAsync(anonymous, $"https://localhost:7010/{slug}/kept-page")).Status);
         Assert.Equal(HttpStatusCode.NotFound, (await GetBodyAsync(anonymous, Url(slug, "/kept-page"))).Status);
 
         // The next provisioning PUT moves the shell.
@@ -215,6 +215,47 @@ public sealed class SiteHostTests(SiteProvisioningFixture fixture) : IClassFixtu
         await PutAsync(slug, "Host Legacy", enabled: true);
         Assert.True(shellHost.TryGetSettings(shellName, out var again));
         Assert.Equal($"{slug}.dev.localhost", again.RequestUrlHost);
+    }
+
+    [Fact]
+    public async Task PrefixOnlyShellsAreNotServedOnAnyHostWhileAMigratedShellIsServedOnItsHost()
+    {
+        const string legacyA = "host-prefix-a";
+        const string legacyB = "host-prefix-b";
+        const string migrated = "host-prefix-ok";
+        await PutAsync(legacyA, "Prefix A", enabled: true);
+        await PutAsync(legacyB, "Prefix B", enabled: true);
+        await PutAsync(migrated, "Prefix Migrated", enabled: true);
+        var shellHost = fixture.Factory.Services.GetRequiredService<IShellHost>();
+        foreach (var slug in new[] { legacyA, legacyB })
+        {
+            Assert.True(shellHost.TryGetSettings(slug.Replace('-', '_'), out var settings));
+            settings.RequestUrlHost = string.Empty;
+            settings.RequestUrlPrefix = slug;
+            settings[SiteHosts.SlugSettingKey] = null;
+            await shellHost.UpdateShellSettingsAsync(settings);
+            Assert.True(settings.IsRunning());
+        }
+
+        using var anonymous = fixture.CreateAnonymousClient();
+
+        // Two running prefix shells on one unclaimed host would be two tenants on one origin.
+        foreach (var url in new[]
+        {
+            $"https://unused.dev.localhost:7010/{legacyA}/",
+            $"https://unused.dev.localhost:7010/{legacyB}/",
+            $"https://{migrated}.dev.localhost:7010/{legacyA}/",
+            $"https://localhost:7010/{legacyA}/",
+            $"https://localhost:7010/{legacyB}/",
+        })
+        {
+            using var response = await anonymous.GetAsync(url, Ct);
+            Assert.True(response.StatusCode == HttpStatusCode.NotFound, $"{url} answered {(int)response.StatusCode}.");
+        }
+
+        var served = await GetBodyAsync(anonymous, Url(migrated, "/"));
+        Assert.Equal(HttpStatusCode.OK, served.Status);
+        Assert.Contains("Prefix Migrated", served.Body, StringComparison.Ordinal);
     }
 
     [Fact]

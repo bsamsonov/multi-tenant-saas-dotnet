@@ -66,7 +66,9 @@ app.UseStaticFiles();
 // Return 404 when no Orchard Core tenant matches the request prefix (Orchard's container middleware
 // otherwise terminates unmatched requests with the default 200 status when the Default tenant has a prefix),
 // or when a matched non-Default shell is not Running (uninitialized, initializing, or disabled) so Orchard's
-// interactive setup wizard is never publicly routable. Keep the Default tenant's own behavior unchanged.
+// interactive setup wizard is never publicly routable. A non-Default shell is also served only on its own host: a shell
+// matched only by its URL prefix (not yet moved to its host) would put two sites on one browser origin.
+// Keep the Default tenant's own behavior unchanged.
 app.Use(async (context, next) =>
 {
     var shellHost = context.RequestServices.GetRequiredService<IShellHost>();
@@ -74,7 +76,7 @@ app.Use(async (context, next) =>
 
     var runningShellTable = context.RequestServices.GetRequiredService<IRunningShellTable>();
     var matchedShell = runningShellTable.Match(context.Request.Host, context.Request.Path, fallbackToDefault: false);
-    if (matchedShell is null || (!matchedShell.IsDefaultShell() && !matchedShell.IsRunning()))
+    if (matchedShell is null || !SiteShellAccess.IsServable(matchedShell, context.Request.Host))
     {
         context.Response.StatusCode = StatusCodes.Status404NotFound;
         return;
