@@ -29,7 +29,9 @@ internal static partial class SignupEndpoints
 
     /// <summary>Names that would collide with routes, hostnames or the product itself if a tenant took them.</summary>
     private static readonly FrozenSet<string> ReservedSlugs =
-        FrozenSet.Create(StringComparer.Ordinal, "admin", "api", "app", "apps", "bff", "www", "platform", "onebiz");
+        FrozenSet.Create(
+            StringComparer.Ordinal,
+            "admin", "alive", "api", "app", "apps", "bff", "health", "host", "onebiz", "platform", "sites", "www");
 
     public static IEndpointRouteBuilder MapSignupEndpoints(this IEndpointRouteBuilder routes)
     {

@@ -37,6 +37,10 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
         (string?)null,
         "admin",
         "bff",
+        "host",
+        "sites",
+        "health",
+        "alive",
     };
 
     public static TheoryData<string?> InvalidNames => new()
