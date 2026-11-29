@@ -41,6 +41,9 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
         "sites",
         "health",
         "alive",
+        "signin-oidc",
+        "signout-oidc",
+        "signout-callback-oidc",
     };
 
     public static TheoryData<string?> InvalidNames => new()

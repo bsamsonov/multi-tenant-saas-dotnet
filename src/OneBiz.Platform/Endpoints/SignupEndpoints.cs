@@ -28,10 +28,7 @@ internal static partial class SignupEndpoints
     private const string LogCategory = "OneBiz.Platform.Signup";
 
     /// <summary>Names that would collide with routes, hostnames or the product itself if a tenant took them.</summary>
-    private static readonly FrozenSet<string> ReservedSlugs =
-        FrozenSet.Create(
-            StringComparer.Ordinal,
-            "admin", "alive", "api", "app", "apps", "bff", "health", "host", "onebiz", "platform", "sites", "www");
+    private static readonly FrozenSet<string> ReservedSlugs = ReservedTenantSlugs.All;
 
     public static IEndpointRouteBuilder MapSignupEndpoints(this IEndpointRouteBuilder routes)
     {
