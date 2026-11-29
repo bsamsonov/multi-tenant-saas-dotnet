@@ -279,8 +279,10 @@ at most 100 characters, otherwise `404` without calling the store; unknown produ
 `404`; store down `503`). Store data is HTML-encoded and only absolute `http(s)` thumbnails are used. A missing or broken
 store never breaks a page: the widget shows "This store is not connected yet." or "Products are temporarily unavailable.".
 Successful results are cached in memory per tenant, store URL and key hash for `OneBiz:Storefront:CacheDuration` (default
-60 seconds); failures are not cached, and changed commerce settings use new cache entries. Each store call is bounded by
-`OneBiz:Storefront:RequestTimeout` (default 5 seconds); `TransientRetryHandler` retries a GET twice (after 100 and 300 ms,
+60 seconds, a `TimeSpan` such as `00:01:00`, at most 1 day); failures are not cached, and changed commerce settings use new cache entries. Each store call is bounded by
+`OneBiz:Storefront:RequestTimeout` (default 5 seconds, a `TimeSpan` such as `00:00:05`, from 1 second to 5 minutes; values
+outside the range fall back to the default); a successful response body is read inside each attempt, so a stalled body is
+retried too; `TransientRetryHandler` retries a GET twice (after 100 and 300 ms,
 2 seconds per attempt) on network errors, 408, 429 and 5xx. The host's standard resilience handler is not applied inside
 tenant containers (its pipeline registry belongs to the host), only service discovery is.
 
