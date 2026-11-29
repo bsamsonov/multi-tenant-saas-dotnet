@@ -83,25 +83,27 @@ internal static class BffAuthentication
                     return Task.CompletedTask;
                 };
 
-                options.Events.OnTicketReceived = context =>
+                options.Events.OnTicketReceived = async context =>
                 {
                     if (context.Properties is null)
                     {
-                        return Task.CompletedTask;
+                        return;
                     }
 
                     // The immutable id keys the selection apart from the ticket (SessionTenantStore); every renewal of
-                    // the ticket writes the same value back. The ticket store moves the initial selection out of the ticket.
-                    TenantSelection.SetSessionId(context.Properties, TenantSelection.NewSessionId());
+                    // the ticket writes the same value back. The id is fresh, so nobody else knows it and the write below
+                    // cannot race a switch. It is done here, not in the ticket store: for a re-login on a request that
+                    // still carries the old cookie the cookie handler renews instead of storing a new ticket.
+                    var sessionId = TenantSelection.NewSessionId();
+                    TenantSelection.SetSessionId(context.Properties, sessionId);
 
                     // Start in the first tenant the user belongs to. The tenant switcher changes it later.
                     var tenants = TenantClaims.Tenants(context.Principal);
                     if (tenants.Count > 0)
                     {
-                        TenantSelection.Set(context.Properties, tenants[0]);
+                        await context.HttpContext.RequestServices.GetRequiredService<SessionTenantStore>()
+                            .SetAsync(sessionId, tenants[0], context.HttpContext.RequestAborted);
                     }
-
-                    return Task.CompletedTask;
                 };
             });
 

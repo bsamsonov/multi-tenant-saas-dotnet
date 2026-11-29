@@ -19,6 +19,7 @@ public sealed class DistributedCacheTicketStoreTests
     public async Task TheStoredTicketCarriesTheSessionIdButNoSelection()
     {
         var fixture = new Fixture();
+        await fixture.Tenants.SetAsync(SessionId, "bakery-a", Ct);
         var key = await fixture.Store.StoreAsync(Ticket("bakery-a"));
 
         var stored = fixture.ReadStoredTicket(key);
@@ -30,10 +31,20 @@ public sealed class DistributedCacheTicketStoreTests
     }
 
     [Fact]
+    public async Task StoringATicketNeverWritesASelection()
+    {
+        var fixture = new Fixture();
+
+        await fixture.Store.StoreAsync(Ticket("bakery-a"));
+
+        Assert.Null(await fixture.Tenants.GetAsync(SessionId, Ct));
+    }
+
+    [Fact]
     public async Task RetrieveOverlaysTheStoredSelection()
     {
         var fixture = new Fixture();
-        var key = await fixture.Store.StoreAsync(Ticket("bakery-a"));
+        var key = await fixture.Store.StoreAsync(Ticket(null));
         await fixture.Tenants.SetAsync(SessionId, "bakery-b", Ct);
 
         var ticket = await fixture.Store.RetrieveAsync(key);
@@ -45,7 +56,8 @@ public sealed class DistributedCacheTicketStoreTests
     public async Task ALateRenewalWithAnOldSnapshotNeverUndoesASwitch()
     {
         var fixture = new Fixture();
-        var key = await fixture.Store.StoreAsync(Ticket("bakery-a"));
+        await fixture.Tenants.SetAsync(SessionId, "bakery-a", Ct);
+        var key = await fixture.Store.StoreAsync(Ticket(null));
 
         // Request 1 loads its snapshot (bakery-a) and renews it later; request 2 switches in between.
         var snapshot = await fixture.Store.RetrieveAsync(key);
@@ -61,7 +73,8 @@ public sealed class DistributedCacheTicketStoreTests
     public async Task ARenewalDoesNotChangeTheCallersProperties()
     {
         var fixture = new Fixture();
-        var key = await fixture.Store.StoreAsync(Ticket("bakery-a"));
+        await fixture.Tenants.SetAsync(SessionId, "bakery-a", Ct);
+        var key = await fixture.Store.StoreAsync(Ticket(null));
         var snapshot = await fixture.Store.RetrieveAsync(key);
 
         await fixture.Store.RenewAsync(key, snapshot!);
@@ -74,7 +87,8 @@ public sealed class DistributedCacheTicketStoreTests
     public async Task ARenewalNeverRecreatesASelection()
     {
         var fixture = new Fixture();
-        var key = await fixture.Store.StoreAsync(Ticket("bakery-a"));
+        await fixture.Tenants.SetAsync(SessionId, "bakery-a", Ct);
+        var key = await fixture.Store.StoreAsync(Ticket(null));
         var snapshot = await fixture.Store.RetrieveAsync(key);
         await fixture.Tenants.RemoveAsync(SessionId, Ct);
 
@@ -85,20 +99,17 @@ public sealed class DistributedCacheTicketStoreTests
     }
 
     [Fact]
-    public async Task ATicketWithoutASessionIdHasNoSelection()
+    public async Task ATicketWithoutASessionIdIsNotRetrieved()
     {
         var fixture = new Fixture();
         var key = await fixture.Store.StoreAsync(Ticket("bakery-a", withSessionId: false));
         await fixture.Tenants.SetAsync(SessionId, "bakery-b", Ct);
 
-        var ticket = await fixture.Store.RetrieveAsync(key);
-
-        Assert.Null(TenantSelection.Get(ticket!.Properties));
-        Assert.Null(TenantSelection.GetSessionId(ticket.Properties));
+        Assert.Null(await fixture.Store.RetrieveAsync(key));
     }
 
     [Fact]
-    public async Task ANewSessionWithoutASelectionWritesNone()
+    public async Task ASessionWithoutASelectionHasNone()
     {
         var fixture = new Fixture();
         var key = await fixture.Store.StoreAsync(Ticket(null));
@@ -111,7 +122,8 @@ public sealed class DistributedCacheTicketStoreTests
     public async Task RemoveClearsTheSelection()
     {
         var fixture = new Fixture();
-        var key = await fixture.Store.StoreAsync(Ticket("bakery-a"));
+        await fixture.Tenants.SetAsync(SessionId, "bakery-a", Ct);
+        var key = await fixture.Store.StoreAsync(Ticket(null));
 
         await fixture.Store.RemoveAsync(key);
 
@@ -123,7 +135,8 @@ public sealed class DistributedCacheTicketStoreTests
     public async Task RemoveBySessionIdClearsTheSelection()
     {
         var fixture = new Fixture();
-        var key = await fixture.Store.StoreAsync(Ticket("bakery-a"));
+        await fixture.Tenants.SetAsync(SessionId, "bakery-a", Ct);
+        var key = await fixture.Store.StoreAsync(Ticket(null));
 
         Assert.True(await fixture.Store.RemoveBySessionIdAsync("keycloak-sid", Ct));
 

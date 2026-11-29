@@ -14,10 +14,10 @@ namespace OneBiz.Gateway.Auth;
 /// A second entry maps the Keycloak session id (<c>sid</c>) to the key, so a back-channel logout
 /// from Keycloak can find and delete the session without the browser.
 /// <para>
-/// The selected tenant is not part of the stored ticket. This store owns the overlay: it writes the initial selection of
-/// a new session to <see cref="SessionTenantStore"/>, never writes the selection on a renewal, and puts the stored
+/// The selected tenant is not part of the stored ticket. This store owns the overlay: it never writes the selection (the
+/// initial one is written to <see cref="SessionTenantStore"/> at login, see <c>OnTicketReceived</c>) and puts the stored
 /// selection back into the properties when it loads a ticket. A request that renews an old snapshot therefore cannot undo
-/// a tenant switch, and a switch cannot undo a token refresh.
+/// a tenant switch, and a switch cannot undo a token refresh. A ticket without a session id is not loaded.
 /// </para>
 /// </summary>
 internal sealed class DistributedCacheTicketStore(
@@ -32,17 +32,11 @@ internal sealed class DistributedCacheTicketStore(
 
     public async Task<string> StoreAsync(AuthenticationTicket ticket)
     {
+        // Never writes the selection: the initial one is written at login (OnTicketReceived), where the new session id
+        // is born. The cookie handler may call RenewAsync instead of StoreAsync for a re-login on a request that still
+        // carries the old cookie, so this store cannot be the place that seeds the selection.
         var key = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         await WriteAsync(key, ticket).ConfigureAwait(false);
-
-        // Only a new session writes the selection (the initial one); renewals never do. A session without an id
-        // (an old-format ticket) has no selection.
-        if (TenantSelection.GetSessionId(ticket.Properties) is { } sessionId
-            && TenantSelection.Get(ticket.Properties) is { Length: > 0 } tenant)
-        {
-            await tenants.SetAsync(sessionId, tenant).ConfigureAwait(false);
-        }
-
         return key;
     }
 
@@ -75,9 +69,14 @@ internal sealed class DistributedCacheTicketStore(
             return null;
         }
 
-        // Overlay the selection. A ticket without a session id (old format) has none.
-        var sessionId = TenantSelection.GetSessionId(ticket.Properties);
-        var tenant = sessionId is null ? null : await tenants.GetAsync(sessionId).ConfigureAwait(false);
+        // A ticket without a session id (old format, from before the selection moved out of the ticket) has no selection
+        // and could never get one: treat it as no session, so the user logs in again and gets an id.
+        if (TenantSelection.GetSessionId(ticket.Properties) is not { } sessionId)
+        {
+            return null;
+        }
+
+        var tenant = await tenants.GetAsync(sessionId).ConfigureAwait(false);
         if (tenant is { Length: > 0 })
         {
             TenantSelection.Set(ticket.Properties, tenant);

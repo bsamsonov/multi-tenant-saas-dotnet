@@ -121,6 +121,39 @@ public sealed class TenantSwitchTests
         Assert.Equal(0, gateway.Cache.Writes("onebiz:session-tenant:"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALoginOnARequestThatStillCarriesTheOldCookieStartsInTheFirstTenantOfTheNewLogin(bool oldTicketIsGone)
+    {
+        await using var gateway = await SessionGateway.CreateAsync();
+        using var client = gateway.CreateClient();
+        var oldCookie = await SessionGateway.LoginAsync(client, "bakery-a", "bakery-b");
+        if (oldTicketIsGone)
+        {
+            // The session expired or was ended elsewhere while the browser kept its cookie.
+            Assert.True(await gateway.RemoveSessionAsync("keycloak-sid"));
+        }
+
+        // The cookie handler renews the ticket under the old key on such a request (it does not store a new one).
+        var newCookie = await SessionGateway.ReLoginAsync(client, oldCookie, "bakery-b");
+
+        var user = await SessionGateway.GetUserAsync(client, newCookie);
+        Assert.Equal("bakery-b", user.GetProperty("tenant").GetString());
+    }
+
+    [Fact]
+    public async Task ASessionWithoutAnIdIsNotAuthenticated()
+    {
+        await using var gateway = await SessionGateway.CreateAsync();
+        using var client = gateway.CreateClient();
+        var cookie = await SessionGateway.LoginAsync(client, withSessionId: false, "bakery-a");
+
+        using var response = await SessionGateway.SendAsync(client, HttpMethod.Get, "/bff/user", cookie);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
     [Fact]
     public async Task SwitchWithoutASessionIsUnauthorized()
     {
@@ -225,9 +258,17 @@ public sealed class TenantSwitchTests
 
         public static Task<string> LoginAsync(HttpClient client, params string[] tenants) => LoginAsync(client, true, tenants);
 
-        public static async Task<string> LoginAsync(HttpClient client, bool withSessionId, params string[] tenants)
+        public static Task<string> LoginAsync(HttpClient client, bool withSessionId, params string[] tenants) =>
+            LoginAsync(client, existingCookie: null, withSessionId, tenants);
+
+        /// <summary>A login on a request that carries the cookie of an earlier session.</summary>
+        public static Task<string> ReLoginAsync(HttpClient client, string existingCookie, params string[] tenants) =>
+            LoginAsync(client, existingCookie, true, tenants);
+
+        private static async Task<string> LoginAsync(HttpClient client, string? existingCookie, bool withSessionId, string[] tenants)
         {
-            using var response = await client.GetAsync($"/test/login?tenants={string.Join(',', tenants)}&id={(withSessionId ? 1 : 0)}", Ct);
+            using var response = await SendAsync(client, HttpMethod.Get,
+                $"/test/login?tenants={string.Join(',', tenants)}&id={(withSessionId ? 1 : 0)}", existingCookie);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var setCookie = Assert.Single(response.Headers.GetValues("Set-Cookie"));
             return setCookie[..setCookie.IndexOf(';', StringComparison.Ordinal)];
@@ -258,6 +299,11 @@ public sealed class TenantSwitchTests
 
         public static Task<HttpResponseMessage> StartSlowRequestAsync(HttpClient client, string cookie) =>
             Task.Run(() => SendAsync(client, HttpMethod.Get, "/test/slow", cookie), Ct);
+
+        /// <summary>Deletes the stored ticket and selection of a Keycloak session, as a back-channel logout or an expiry would.</summary>
+        public Task<bool> RemoveSessionAsync(string keycloakSessionId) =>
+            _factory.Services.GetRequiredService<DistributedCacheTicketStore>()
+                .RemoveBySessionIdAsync(keycloakSessionId, Ct);
 
         public void ReleaseSlowRequest() => _release.TrySetResult();
 

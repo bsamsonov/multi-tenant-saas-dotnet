@@ -98,6 +98,37 @@ public sealed class CommerceProxyTests
     }
 
     [Fact]
+    public async Task TheTenantPreconditionHeaderNeverReachesTheStoreOnANonApiRoute()
+    {
+        await using var storeA = await StartFakeStoreAsync("bakery-a");
+        using var invoker = new HttpMessageInvoker(storeA.GetTestServer().CreateHandler());
+        var session = CreateSession("bakery-a", ["bakery-a", "bakery-b"]);
+        var source = new StubEntitlementSource
+        {
+            Stores = { ["bakery-a"] = new CommerceStore(new Uri("http://medusa-bakery-a"), "pk_bakery_a") },
+        };
+        var resolver = new StubDestinationResolver
+        {
+            Destinations = { ["http://medusa-bakery-a"] = new Uri("http://store-a.test") },
+        };
+
+        await using var host = await StartGatewayAsync(session, source, resolver, invoker);
+        using var client = host.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+        // The header is only checked under /api/, but it must not travel on any other proxied route either.
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/apps/commerce/store/products");
+        request.Headers.Add("X-CSRF", "1");
+        request.Headers.Add("X-OneBiz-Tenant", "bakery-b");
+
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(Ct), cancellationToken: Ct);
+        Assert.Equal("bakery-a", json.RootElement.GetProperty("store").GetString());
+        Assert.False(json.RootElement.GetProperty("hasPreconditionHeader").GetBoolean());
+    }
+
+    [Fact]
     public async Task SwitchingTenantsRoutesToTheOtherTenantsStore()
     {
         await using var storeA = await StartFakeStoreAsync("bakery-a");
@@ -460,6 +491,7 @@ public sealed class CommerceProxyTests
                 hasAuthorization = http.Request.Headers.ContainsKey("Authorization"),
                 hasCsrf = http.Request.Headers.ContainsKey("X-CSRF"),
                 hasTenantHeader = http.Request.Headers.ContainsKey("X-Tenant-Id"),
+                hasPreconditionHeader = http.Request.Headers.ContainsKey("X-OneBiz-Tenant"),
                 body,
             }, http.RequestAborted);
         });

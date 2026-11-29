@@ -20,15 +20,22 @@ internal sealed class TenantPreconditionMiddleware(RequestDelegate next)
 
     public async Task InvokeAsync(HttpContext http)
     {
-        // Only API calls are checked. /bff/* is not: /bff/user is how a tab recovers and /bff/tenant is the switch itself.
-        if (!http.Request.Path.StartsWithSegments(BffPaths.Api) || !http.Request.Headers.TryGetValue(HeaderName, out var values))
+        if (!http.Request.Headers.TryGetValue(HeaderName, out var values))
         {
             await next(http);
             return;
         }
 
-        // The header never reaches Platform, Medusa or Orchard, whatever the outcome.
+        // The header never reaches Platform, Medusa, Orchard or any other proxied route, whatever the outcome and
+        // whatever the path: it is removed here on every request of the app listener, but checked only under /api/.
         http.Request.Headers.Remove(HeaderName);
+
+        // Only API calls are checked. /bff/* is not: /bff/user is how a tab recovers and /bff/tenant is the switch itself.
+        if (!http.Request.Path.StartsWithSegments(BffPaths.Api))
+        {
+            await next(http);
+            return;
+        }
 
         // An anonymous call keeps its 401 from the authorization step; it never gets a 409.
         if (http.User.Identity?.IsAuthenticated != true)
