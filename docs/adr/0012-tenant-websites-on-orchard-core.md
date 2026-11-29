@@ -159,6 +159,9 @@ origin through `OneBiz.Gateway`, and patch vulnerable transitive dependencies wi
 - **Closed-source ImageSharp pinning interpretation (accepted risk).** Whether a transitively pinned
   `SixLabors.ImageSharp` still qualifies as "installed indirectly" under the Six Labors Split License 1.0 for a
   closed-source commercial distribution remains open for the phase 7 licence register.
+- **Process-local auto-setup lock limits startup bootstrap to one replica (accepted risk).** Orchard Core's default
+  `IDistributedLock` is process-local, so `DefaultTenantAutoSetupService` is safe for a single website replica only;
+  running multiple replicas requires a shared distributed lock (`OrchardCore.Redis.Lock`) or a one-off bootstrap job.
 
 ## Alternatives considered
 
