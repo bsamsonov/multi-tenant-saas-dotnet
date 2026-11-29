@@ -88,7 +88,7 @@ identity, tenants, plans and module entitlements, billing, integration events, i
 | [Keycloak](https://www.keycloak.org/) | Apache-2.0 | Identity, SSO | Organizations feature maps to tenants inside a single realm |
 | [YARP](https://github.com/dotnet/yarp) | MIT | Gateway / BFF | Reverse proxy as an ASP.NET Core library, so auth and entitlements stay in C# |
 
-Considered and rejected (license or fit): nopCommerce (GPLv3 plus mandatory "Powered by" notice),
+Considered and rejected (license or fit): nopCommerce (nopCommerce Public License: AGPLv3 plus a mandatory "powered by nopCommerce" link on every screen),
 Smartstore and GrandNode (copyleft), Twenty CRM and Lago (AGPL-3.0 network clause), Odoo (too heavy for a prototype).
 Details: `docs/oss-license-register.md` *(planned)*.
 
