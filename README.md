@@ -132,14 +132,36 @@ Schema changes: `dotnet tool restore`, then
 
 ### Shell (React)
 
-The AppHost runs `npm install` in `web/shell` and starts the Vite dev server on `http://localhost:5173`. The shell is a
-static layout for now; the gateway will serve it in a later step. To work on it without the AppHost:
+The gateway serves the shell's production build on the app origin, `https://localhost:7008`, next to the BFF. The AppHost
+runs `npm install` and then `vite build --watch` in `web/shell` and passes the output directory (`web/shell/dist`) to the
+gateway as `Shell__Root`; reload the page after an edit. The gateway creates the directory if it is missing and answers
+`503` ("Shell is not built yet.") for pages until the first build finishes. Without `Shell:Root` the gateway serves no shell.
+
+- **Headers and caching.** Every shell response (HTML and assets) carries a strict Content-Security-Policy
+  (`script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'` and so on, no inline scripts or styles),
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and `X-Frame-Options: DENY`. `index.html` is `no-cache`;
+  the fingerprinted files under `/assets/` are `immutable` for a year. Proxied responses (Medusa admin, store, platform API)
+  and BFF endpoints do not get these headers.
+- **Client routes.** A browser navigation (`Accept: text/html`, GET or HEAD) to a path without a file extension that is not
+  `/api`, `/bff`, `/apps`, `/sites`, `/signin-oidc`, `/signout-callback-oidc`, `/health`, `/alive` or `/assets` gets
+  `index.html`. Everything else keeps its normal 404, 401 or 403, and unknown files are never answered with the index.
+- **Session.** The shell calls only `/bff` and `/api` with `fetch` (same origin, `X-CSRF: 1`). `GET /bff/user` at start shows
+  the user, the current tenant and the "Sign out" link; a 401 there means "not signed in" and shows a "Sign in" link (no
+  automatic redirect on the first visit). A 401 from any later call means the server session expired: the shell navigates to
+  `/bff/login?returnUrl=...` once, and Keycloak's SSO session usually completes the login without a prompt. If the
+  previous attempt was less than 30 seconds ago (`sessionStorage` key `onebiz.relogin`), it stops and shows "Your session has
+  ended. Sign in again." instead of looping.
+- **Plan limits.** A `403` problem of type `https://onebiz.dev/problems/module-not-in-plan` becomes a `ModuleNotInPlanError`
+  (`module`, `currentPlan`, `upgradeTo`, `upgradeUrl`) for the upgrade prompts of the next steps.
+
+To work on the layout without the AppHost and the BFF (`npm run dev` has no backend, so the session stays anonymous):
 
 ```bash
 cd web/shell
 npm ci          # install exact versions from package-lock.json
 npm test        # Vitest
 npm run build   # type check and production build into dist/
+npm run dev     # Vite dev server, no BFF
 ```
 
 ### How a request is authenticated
@@ -447,6 +469,7 @@ docs/adr/                  architecture decision records
 - [ ] **5. Website builder:** Orchard Core tenants, storefront module that pulls products from Medusa.
 - [ ] **6. React shell:** app switcher, upgrade prompts.
   - [x] **6.1 Shell skeleton:** Vite + React + TypeScript, Vitest, Aspire resource.
+  - [x] **6.2 Shell through the BFF:** served by the gateway on the app origin, CSP, session bootstrap, quiet re-login.
 - [ ] **7. CI, supply chain:** build/test, Trivy, SBOM, license report, threat model.
 
 ## What is real, what is mocked
