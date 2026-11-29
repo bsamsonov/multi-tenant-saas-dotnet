@@ -524,6 +524,10 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
     {
         using var warmup = _factory.CreateClient();
         var handlers = _factory.Services.GetRequiredService<HandlerGraph>();
+        // Wolverine applies Configure(HandlerChain) when it compiles a chain, which happens lazily on the first message.
+        // Compile both chains here so the test does not depend on other tests having sent these messages first.
+        Assert.NotNull(handlers.HandlerFor<SubscriptionChanged>());
+        Assert.NotNull(handlers.HandlerFor<TenantCreated>());
 
         var chains = new[]
         {
