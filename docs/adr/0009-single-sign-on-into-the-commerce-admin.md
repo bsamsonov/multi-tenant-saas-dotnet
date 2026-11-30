@@ -1,7 +1,7 @@
 # ADR-009: Single sign-on into the commerce admin
 
 - **Status:** accepted
-- **Date:** 2026-11-28
+- **Date:** 2026-11-28, amended 2026-11-30 (the role is granted per organization, see Amendment)
 
 ## Context
 
@@ -26,11 +26,10 @@ provisioning on each Medusa store.
   ([ADR-004](0004-entitlements-and-rate-limits-at-the-gateway.md)) and `commerce-admin`
   (`CommerceAdminRequirement` / `CommerceAdminHandler` in `src/OneBiz.Gateway/Commerce/CommerceAdminAuthorization.cs`).
 - `CommerceAdminHandler` verifies an authenticated server-side BFF session (`__Host-onebiz` cookie backed by Redis), a
-  selected tenant stored in session properties (`TenantSelection.Get`, never a browser header), membership in that
-  tenant from the access token's `organization` claim (`TenantClaims.HasMembership`), and the `tenant-admin` realm role
-  from `realm_access.roles` (`RealmRoles.HasRole`). Both membership and role are read from the access token rather than
-  the cookie principal so removals take effect on token refresh.
-- Authenticated callers without the `tenant-admin` role or tenant membership receive `403 application/problem+json`
+  selected tenant stored in session properties (`TenantSelection.Get`, never a browser header), and the
+  `tenant-admin` role that the access token's `organization` claim grants in that tenant (`TenantClaims.HasRole`, see Amendment; the role implies the membership). It is
+  read from the access token rather than the cookie principal so removals take effect on token refresh.
+- Authenticated callers without the `tenant-admin` role in the selected tenant receive `403 application/problem+json`
   with title `"Tenant admin role required"` (`ModuleAuthorizationResultHandler`). Unauthenticated requests follow
   `BffPaths.IsApiCall`: `/apps/commerce/admin/**` returns `401` (fetch calls), whereas `/apps/commerce/app` and
   `/apps/commerce/app/**` are browser navigations and redirect (`302`) to Keycloak login.
@@ -166,7 +165,7 @@ provisioning on each Medusa store.
 **Verification**
 
 - Gateway tests (`tests/OneBiz.Gateway.Tests/CommerceAdminProxyTests.cs`, `MedusaAdminTokenSourceTests.cs`, and
-  `RealmRolesTests.cs`) cover bearer injection, browser header and `Set-Cookie` stripping, `401` cache eviction,
+  `TenantRoleClaimsTests.cs`) cover bearer injection, browser header and `Set-Cookie` stripping, `401` cache eviction,
   same-origin checks on unsafe methods, anonymous `401` vs `302`, `tenant-admin` and organization membership
   enforcement, missing-store `404` / missing-secret `503` / SSO failure `502`, dot-segment rejection, token caching
   with parallel coalescing, and local `/apps/commerce/auth/**` handling.
@@ -177,14 +176,38 @@ provisioning on each Medusa store.
   without `tenant-admin`) receives `403`; a foreign `Origin` `POST` receives `403`; and no `connect.sid` cookie reaches
   the browser.
 
+## Amendment (2026-11-30): `tenant-admin` per organization
+
+The original decision checked two independent facts: the realm role in the top-level `realm_access` and the membership in
+the selected tenant. A `tenant-admin` of one tenant who was a plain member of another was admin of both. That risk is
+closed, in this ADR and in every other place that uses the role:
+
+- **Source of the role.** Each Keycloak organization has a group `admins` with the realm role `tenant-admin`. The mapper
+  *Organization Group Membership* with *Add group role mappings* on the clients `onebiz-gateway` and `onebiz-sites` puts
+  the role into the access token under `organization.<alias>.realm_access.roles`. The mapper sits on the clients because a
+  `clientScopes` section in the realm file replaces all built-in scopes. The ID token and userinfo keep the array of aliases.
+- **One parser, three decision points.** `TenantRoles.HasRole` (`src/OneBiz.Contracts/TenantRoles.cs`) accepts the role only
+  from the exact organization. `CommerceAdminHandler` checks the session tenant, the platform's `TenantAdminFilter` the
+  tenant that `TenantResolutionFilter` resolved (the one RLS uses), `SiteAdminAccess` the site slug. `isTenantAdmin` of
+  `GET /bff/user` follows the selected tenant. The role implies the membership.
+- **The top-level `realm_access` is never read.** A direct realm role grants nothing, and neither do organization group
+  roles that a Keycloak version may repeat there. Negative tests hold this.
+- **Signup** creates the group, maps the role and adds the creator (`KeycloakOrganizations.AddAdminAsync`); a failure in any
+  step deletes the organization.
+- **Rejected:** realm groups per organization (a second copy of the structure, security by group naming), roles in the
+  platform database (a runtime dependency and cache for the gateway and the sites, two sources of truth), a custom claim from
+  user attributes (authorization data detached from the life cycle of the organization).
+- **Limits.** A role change takes effect at the next token refresh in the gateway and at the next sign-in on a site. The
+  token grows with the number of organizations. A new tenant reaches its creator with a new login.
+
 ## Consequences
 
 - **One login and one authorization model in .NET.** Tenant admins reach their store dashboard with no second login, no
   Keycloak client or redirect URI per store, and no Enterprise-licensed Medusa modules.
 - **Immediate revocation.** Revoking the OneBiz session (RP-initiated or back-channel logout) cuts off Medusa admin
   access immediately because the Medusa JWT never leaves the gateway.
-- **Every JIT user is a full store admin.** MIT-licensed Medusa has no RBAC, so access must stay restricted to the
-  `tenant-admin` realm role in the gateway.
+- **Every JIT user is a full store admin.** MIT-licensed Medusa has no RBAC, so access must stay restricted in the gateway
+  to the `tenant-admin` role of the selected tenant.
 - **No Medusa user deprovisioning.** Users removed from a tenant or demoted from `tenant-admin` remain in Medusa's
   database; the records are stale but unusable without gateway access.
 - **Shared-secret trust boundary.** Each store trusts any caller presenting its `ONEBIZ_SSO_SECRET` to mint admin

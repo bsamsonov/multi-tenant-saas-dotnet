@@ -111,7 +111,7 @@ projection transaction, snapshotting the historical plan rate onto an append-onl
 
 - `BillingEndpoints` (`src/OneBiz.Platform/Endpoints/BillingEndpoints.cs`) exposes
   `GET /api/billing/statement?period=YYYY-MM` inside the tenant-scoped API group (`TenantResolutionFilter`) with the
-  `tenant-admin` authorization policy (`RealmRoles.TenantAdmin`), reachable from browsers through the gateway's
+  `tenant-admin` role in that tenant (`TenantAdminFilter`), reachable from browsers through the gateway's
   `/api/platform/{**rest}` proxy at `/api/platform/billing/statement`.
 - Omitting `period` defaults to the current UTC calendar month (`TimeProvider`). An invalid `period` (anything other
   than `YYYY-MM` with year `>= 1` and month `01`–`12`) returns `400 Bad Request` (`application/problem+json` validation

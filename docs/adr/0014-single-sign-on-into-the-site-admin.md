@@ -108,9 +108,10 @@ password authentication in code, bounds the admin session cookie, and is converg
 - Entry requires all of: a non-empty `siteSlug` and `accessToken`, a non-empty `email` with `email_verified` equal to
   `"true"` (case-insensitive) in the ID token, membership in the Keycloak organization whose alias equals `siteSlug`
   (`StringComparer.Ordinal`, supporting string, object-keyed, and array shapes of the `organization` claim), and the
-  `tenant-admin` realm role in `realm_access.roles` (`SiteAdminAccess.TenantAdminRole`). This matches the rule enforced
+  `tenant-admin` role granted in that same organization (`organization.<slug>.realm_access.roles`, `TenantRoles.HasRole`;
+  amended 2026-11-30, see [ADR-009](0009-single-sign-on-into-the-commerce-admin.md)). This matches the rule enforced
   for the commerce admin (`CommerceAdminHandler` / `commerce-admin` in
-  [ADR-009](0009-single-sign-on-into-the-commerce-admin.md)) and the platform's `tenant-admin` policy.
+  [ADR-009](0009-single-sign-on-into-the-commerce-admin.md)) and the platform's `TenantAdminFilter`.
 - Denied logins log `SiteSsoLog.AccessDenied` and call `context.Fail(new SiteAdminAccessDeniedException(reason))`.
   `OnRemoteFailure` intercepts the failure: a `SiteAdminAccessDeniedException` (directly or as `InnerException`) returns
   `403 Forbidden` with an access-denied HTML page and creates no Orchard user; any other remote failure (such as a
@@ -221,9 +222,9 @@ password authentication in code, bounds the admin session cookie, and is converg
   membership or `tenant-admin` role takes effect at the next sign-in, at most `OneBiz:SiteSso:SessionLifetime` (default
   30 minutes) later. There is no back-channel logout from Keycloak into Orchard, and signing out in Orchard clears only
   the local Orchard session while leaving the Keycloak session active so the next visit signs in silently.
-- **Realm-wide `tenant-admin` role (accepted risk).** As in [ADR-009](0009-single-sign-on-into-the-commerce-admin.md),
-  `tenant-admin` is global across the realm rather than per organization: an owner who belongs to two tenants is
-  `Administrator` on both sites.
+- **`tenant-admin` per organization (amended 2026-11-30).** The role was realm-wide and an accepted risk; it is now granted
+  by the organization whose alias equals the site slug, so an admin of one tenant who is a plain member of another gets no
+  access to the other site.
 - **Single Keycloak client with wildcard redirect URI (accepted risk).** All sites share `onebiz-sites` with
   `${ONEBIZ_SITES_ORIGIN}/*`; enforcing per-site redirect URIs would require Keycloak Admin API calls in site
   provisioning.

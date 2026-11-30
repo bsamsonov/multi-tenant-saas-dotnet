@@ -111,7 +111,7 @@ database or tenant UUIDs.
   catalog guard test `EveryTenantOwnedTableHasForcedRowLevelSecurity` in `tests/OneBiz.IsolationTests` verifies all
   four tables automatically.
 - `CommerceEndpoints` exposes `GET /api/commerce/orders` and `GET /api/commerce/customers`, returning the newest 50
-  rows for the active tenant. Both endpoints require the `tenant-admin` role (`RealmRoles.TenantAdmin`) because
+  rows for the active tenant. Both endpoints require the `tenant-admin` role in the active tenant (`TenantAdminFilter`) because
   customer emails are personal data, and are reached from browsers through the gateway's `/api/platform/{**rest}`
   proxy at `/api/platform/commerce/orders` and `/api/platform/commerce/customers`.
 
