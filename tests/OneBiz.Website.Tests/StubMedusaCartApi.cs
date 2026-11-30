@@ -87,6 +87,15 @@ internal sealed partial class StubMedusaStore
         new("so_expresscourier001", "Express courier", 7.5m),
     ];
 
+    /// <summary>Tax rate on the (tax-exclusive) shipping price, for example 0.2 turns 3.00 into 3.60 in the cart's shipping total.</summary>
+    public decimal ShippingTaxRate { get; set; }
+
+    /// <summary>A promotion that takes this much off the shipping price (before tax).</summary>
+    public decimal ShippingDiscount { get; set; }
+
+    /// <summary>Countries for which the store lists no shipping option (no service zone).</summary>
+    public HashSet<string> OptionlessCountries { get; } = new(StringComparer.Ordinal);
+
     /// <summary>Medusa refuses a second payment collection for a cart.</summary>
     public int PaymentCollectionsCreated { get; private set; }
 
@@ -101,11 +110,11 @@ internal sealed partial class StubMedusaStore
         Calls.Where(c => c.Method == method && c.PathAndQuery.Contains(pathContains, StringComparison.Ordinal)).ToList();
 
     /// <summary>Answers calls whose path contains <paramref name="pathContains"/> with <paramref name="status"/> for the next <paramref name="times"/> calls.</summary>
-    public void FailNext(string method, string pathContains, int status, int times = 1)
+    public void FailNext(string method, string pathContains, int status, int times = 1, string? code = null)
     {
         lock (_gate)
         {
-            _failures.Add(new StubFailure(method, pathContains, status, times));
+            _failures.Add(new StubFailure(method, pathContains, status, times) { Code = code });
         }
     }
 
@@ -130,6 +139,7 @@ internal sealed partial class StubMedusaStore
         context.Request.Body.Position = 0;
         var path = context.Request.Path + context.Request.QueryString.Value;
         _calls.Enqueue(new StubCall(context.Request.Method, path, body));
+        string? failureCode = null;
 
         lock (_gate)
         {
@@ -142,6 +152,12 @@ internal sealed partial class StubMedusaStore
 
             rule.Remaining--;
             context.Response.StatusCode = rule.Status;
+            failureCode = rule.Code;
+        }
+
+        if (failureCode is not null)
+        {
+            await context.Response.WriteAsJsonAsync(new { code = failureCode, type = "not_allowed", message = "Simulated failure" });
         }
 
         return true;
@@ -240,6 +256,11 @@ internal sealed partial class StubMedusaStore
                     return Error(404, "not_found", "Line item not found");
                 }
 
+                if (cart.OrderId is not null)
+                {
+                    return Error(400, "not_allowed", "Cart is already completed");
+                }
+
                 if (quantity < 1)
                 {
                     return Error(400, "invalid_data", "Quantity must be at least 1");
@@ -305,10 +326,12 @@ internal sealed partial class StubMedusaStore
         app.MapGet("/store/shipping-options", (HttpContext context) =>
         {
             var id = context.Request.Query["cart_id"].ToString();
-            return Carts.ContainsKey(id)
+            return Carts.TryGetValue(id, out var optionCart)
                 ? Results.Json(new
                 {
-                    shipping_options = ShippingOptions.Select(o => new
+                    shipping_options = (OptionlessCountries.Contains(GetString(optionCart.ShippingAddress ?? default, "country_code") ?? string.Empty)
+                        ? Array.Empty<StubShippingOption>()
+                        : ShippingOptions).Select(o => new
                     {
                         id = o.Id,
                         name = o.Name,
@@ -429,7 +452,7 @@ internal sealed partial class StubMedusaStore
     private object CartJson(StubCart cart, bool _)
     {
         var subtotal = cart.Subtotal(this);
-        var shipping = cart.ShippingMethod?.Amount ?? 0m;
+        var (shipping, shippingTax) = ShippingOf(cart);
         return new
         {
             id = cart.Id,
@@ -438,12 +461,25 @@ internal sealed partial class StubMedusaStore
             email = cart.Email,
             item_subtotal = subtotal,
             shipping_total = shipping,
-            tax_total = 0m,
+            tax_total = shippingTax,
             total = subtotal + shipping,
+            shipping_methods = cart.ShippingMethod is null
+                ? []
+                : new[] { new { id = "casm_" + cart.Id[5..15], shipping_option_id = cart.ShippingMethod.Id } },
             completed_at = cart.OrderId is null ? null : "2026-11-30T10:00:00Z",
             payment_collection = cart.PaymentCollectionId is null ? null : new { id = cart.PaymentCollectionId },
             items = ItemsJson(cart),
         };
+    }
+
+    /// <summary>The cart's shipping total (price less promotion, plus tax on it, like Medusa) and the tax part of it.</summary>
+    public decimal OrderTotalFor(StubOrder order) => order.Cart.Subtotal(this) + ShippingOf(order.Cart).Total;
+
+    private (decimal Total, decimal Tax) ShippingOf(StubCart cart)
+    {
+        var price = Math.Max((cart.ShippingMethod?.Amount ?? 0m) - (cart.ShippingMethod is null ? 0m : ShippingDiscount), 0m);
+        var tax = Math.Round(price * ShippingTaxRate, 2);
+        return (price + tax, tax);
     }
 
     private static object[] ItemsJson(StubCart cart) =>
@@ -465,7 +501,7 @@ internal sealed partial class StubMedusaStore
     {
         var cart = order.Cart;
         var subtotal = cart.Subtotal(this);
-        var shipping = cart.ShippingMethod?.Amount ?? 0m;
+        var (shipping, shippingTax) = ShippingOf(cart);
         return new
         {
             id = order.Id,
@@ -474,7 +510,7 @@ internal sealed partial class StubMedusaStore
             currency_code = "eur",
             item_subtotal = subtotal,
             shipping_total = shipping,
-            tax_total = 0m,
+            tax_total = shippingTax,
             total = subtotal + shipping,
             shipping_address = cart.ShippingAddress,
             items = ItemsJson(cart),
@@ -490,5 +526,7 @@ internal sealed partial class StubMedusaStore
         public int Status { get; } = status;
 
         public int Remaining { get; set; } = remaining;
+
+        public string? Code { get; init; }
     }
 }

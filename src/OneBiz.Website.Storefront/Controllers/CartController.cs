@@ -20,6 +20,8 @@ public sealed class CartController(CartService cart) : Controller
                 return NotFound();
             case CartLoadStatus.Unavailable:
                 return Unavailable();
+            case CartLoadStatus.Recovered:
+                return ToConfirmation();
             default:
                 return View("Index", new CartPageViewModel { Cart = load.Cart, Message = CartMessages.Resolve(m) });
         }
@@ -69,6 +71,7 @@ public sealed class CartController(CartService cart) : Controller
     {
         CartChange.NotConfigured => NotFound(),
         CartChange.Unavailable => Unavailable(),
+        CartChange.Recovered => ToConfirmation(),
         _ => Back(CartMessages.CodeFor(change, successCode)),
     };
 
@@ -77,6 +80,14 @@ public sealed class CartController(CartService cart) : Controller
     {
         Response.StatusCode = StatusCodes.Status303SeeOther;
         Response.Headers.Location = Url.Content("~/cart") + "?" + CartMessages.QueryName + "=" + code;
+        return new EmptyResult();
+    }
+
+    // The cart was completed earlier (its answer was lost): the visitor goes to the order, nothing is added or changed.
+    private EmptyResult ToConfirmation()
+    {
+        Response.StatusCode = StatusCodes.Status303SeeOther;
+        Response.Headers.Location = Url.Content("~/checkout/confirmation");
         return new EmptyResult();
     }
 

@@ -5,8 +5,11 @@ public enum CartLoadStatus
     NotConfigured,
     Unavailable,
 
-    /// <summary>No cart: no cookie, an unreadable cookie, or a cart that is gone or already completed (the cookies are cleared).</summary>
+    /// <summary>No cart: no cookie, an unreadable cookie, or a cart that is gone (the cookies are cleared).</summary>
     Empty,
+
+    /// <summary>The cart was already completed: its order was found again, the order cookie is set and the cart cookies are cleared.</summary>
+    Recovered,
 
     Loaded,
 }
@@ -20,6 +23,9 @@ public enum CartChange
     Unavailable,
     OutOfStock,
     Invalid,
+
+    /// <summary>The cart was already completed: nothing was changed and the visitor's order was recovered (see <see cref="CartLoadStatus.Recovered"/>).</summary>
+    Recovered,
 }
 
 /// <summary>
@@ -34,7 +40,8 @@ public sealed class CartService(StorefrontCatalog catalog, MedusaCartClient clie
 
     /// <param name="keepCompleted">
     /// When true a completed cart is returned as it is (checkout needs it to find the order of a double submit); otherwise it is
-    /// forgotten like a missing cart.
+    /// recovered: completing it again returns its order, which is remembered in the order cookie (the visitor may have lost the answer
+    /// of the checkout) and the cart cookies are cleared.
     /// </param>
     public async Task<CartLoad> LoadAsync(CancellationToken cancellationToken, bool keepCompleted = false)
     {
@@ -59,6 +66,7 @@ public sealed class CartService(StorefrontCatalog catalog, MedusaCartClient clie
             case CartCallStatus.Success when keepCompleted:
                 return new CartLoad(CartLoadStatus.Loaded, result.Value);
             case CartCallStatus.Success:
+                return await RecoverOrderAsync(connection, id, cancellationToken);
             case CartCallStatus.NotFound:
             case CartCallStatus.Rejected:
                 cookies.ClearCart();
@@ -66,6 +74,27 @@ public sealed class CartService(StorefrontCatalog catalog, MedusaCartClient clie
             default:
                 return new CartLoad(CartLoadStatus.Unavailable);
         }
+    }
+
+    // The cart is completed, so its order exists: completing again returns it. While the store cannot say, the cart cookie stays, so
+    // the next try can still find the order.
+    private async Task<CartLoad> RecoverOrderAsync(StoreConnection connection, string cartId, CancellationToken cancellationToken)
+    {
+        var completed = await client.CompleteAsync(connection, cartId, cancellationToken);
+        if (completed.Status == CartCallStatus.Success && completed.Value!.OrderId is { } orderId)
+        {
+            cookies.SetOrder(orderId);
+            cookies.ClearCart();
+            return new CartLoad(CartLoadStatus.Recovered);
+        }
+
+        if (completed.Status is CartCallStatus.Unavailable or CartCallStatus.NotConfigured)
+        {
+            return new CartLoad(CartLoadStatus.Unavailable);
+        }
+
+        cookies.ClearCart();
+        return new CartLoad(CartLoadStatus.Empty);
     }
 
     public async Task<CartChange> AddAsync(string variantId, int quantity, CancellationToken cancellationToken)
@@ -94,11 +123,15 @@ public sealed class CartService(StorefrontCatalog catalog, MedusaCartClient clie
                     return added.Status == CartCallStatus.NotFound ? CartChange.Invalid : Map(added);
                 }
 
+                if (state.Status == CartLoadStatus.Recovered)
+                {
+                    return CartChange.Recovered;
+                }
+
                 if (state.Status == CartLoadStatus.Unavailable)
                 {
                     return CartChange.Unavailable;
                 }
-
             }
             else
             {
@@ -150,11 +183,22 @@ public sealed class CartService(StorefrontCatalog catalog, MedusaCartClient clie
         var result = quantity == 0
             ? await client.RemoveItemAsync(connection, id, itemId, cancellationToken)
             : await client.UpdateItemAsync(connection, id, itemId, quantity, cancellationToken);
-        if (result.Status == CartCallStatus.NotFound)
+        if (result.Status is CartCallStatus.NotFound or CartCallStatus.Rejected)
         {
-            // Either the cart or the line is gone: reload to find out (a gone cart clears the cookies).
+            // Either the cart or the line is gone, or the cart is completed: reload to find out (a gone cart clears the cookies, a
+            // completed one is recovered).
             var state = await LoadAsync(cancellationToken);
-            return state.Status == CartLoadStatus.Unavailable ? CartChange.Unavailable : CartChange.Invalid;
+            switch (state.Status)
+            {
+                case CartLoadStatus.Unavailable:
+                    return CartChange.Unavailable;
+                case CartLoadStatus.Recovered:
+                    return CartChange.Recovered;
+                case CartLoadStatus.Loaded when result.Status == CartCallStatus.Rejected:
+                    return Map(result);
+                default:
+                    return CartChange.Invalid;
+            }
         }
 
         return Map(result);

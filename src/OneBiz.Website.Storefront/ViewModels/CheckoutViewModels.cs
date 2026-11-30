@@ -39,7 +39,8 @@ public class CheckoutForm
     [StringLength(2, MinimumLength = 2, ErrorMessage = "Choose your country.")]
     public string? CountryCode { get; set; }
 
-    [Required(ErrorMessage = "Choose a delivery option.")]
+    // Not required here: an address for which the store lists no delivery option must be submittable (the controller asks for an
+    // option once the address is saved and options are listed).
     [StringLength(StoreIds.MaxLength, ErrorMessage = "Choose a delivery option.")]
     public string? ShippingOptionId { get; set; }
 
@@ -73,6 +74,9 @@ public class CheckoutPageViewModel
 
     /// <summary>A general message for a failed step (never store text).</summary>
     public string? FormError { get; init; }
+
+    /// <summary>The delivery price included in <see cref="DisplayTotal"/>, or null without a selected option.</summary>
+    public decimal? DisplayShipping { get; init; }
 
     /// <summary>The total including the selected delivery option.</summary>
     public decimal DisplayTotal { get; init; }

@@ -6,17 +6,18 @@ using OrchardCore.Environment.Shell;
 namespace OneBiz.Website.Storefront;
 
 /// <summary>
-/// The three cookies of the shop: <c>onebiz-cart</c> (the protected cart id), <c>onebiz-cart-count</c> (digits, display only,
-/// so the header counter costs no store call) and <c>onebiz-order</c> (the protected id of the order just placed, valid for one
-/// hour). All are host-only, HttpOnly, Secure, SameSite=Lax. The protectors are the tenant's own, with a purpose per cookie, so
+/// The three cookies of the shop: <c>__Host-onebiz-shop-cart</c> (the protected cart id), <c>__Host-onebiz-shop-count</c> (digits,
+/// display only, so the header counter costs no store call) and <c>__Host-onebiz-shop-order</c> (the protected id of the order just
+/// placed, valid for one hour). All are HttpOnly, Secure, SameSite=Lax, Path=/ without Domain, and carry the <c>__Host-</c> prefix,
+/// so a browser refuses to store them from a sibling site of the same parent domain and a planted cookie of another name is ignored. The protectors are the tenant's own, with a purpose per cookie, so
 /// another site's cookie value does not unprotect here. None of these names starts with <c>.AspNetCore.</c> (the gateway strips
 /// those), and the antiforgery cookie of a tenant has a different name.
 /// </summary>
 public sealed class ShopCookies
 {
-    public const string CartCookie = "onebiz-cart";
-    public const string CartCountCookie = "onebiz-cart-count";
-    public const string OrderCookie = "onebiz-order";
+    public const string CartCookie = "__Host-onebiz-shop-cart";
+    public const string CartCountCookie = "__Host-onebiz-shop-count";
+    public const string OrderCookie = "__Host-onebiz-shop-order";
     public const int MaxCount = 9999;
 
     public static readonly TimeSpan CartLifetime = TimeSpan.FromDays(30);

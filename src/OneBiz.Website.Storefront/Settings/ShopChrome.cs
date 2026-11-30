@@ -86,10 +86,17 @@ public sealed class ShopChrome(
         }
         catch (OperationCanceledException)
         {
-            cache.Set(downKey, true, FailureMemory);
+            // Only the budget running out says the store is slow; a visitor who aborts the request says nothing about the store.
+            if (RemembersOutage(accessor.HttpContext?.RequestAborted ?? CancellationToken.None))
+            {
+                cache.Set(downKey, true, FailureMemory);
+            }
+
             return [];
         }
     }
+
+    internal static bool RemembersOutage(CancellationToken requestAborted) => !requestAborted.IsCancellationRequested;
 
     private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

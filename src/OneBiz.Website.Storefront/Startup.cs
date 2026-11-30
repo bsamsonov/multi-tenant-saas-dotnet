@@ -43,8 +43,9 @@ public sealed class Startup(IConfiguration configuration, ShellSettings shellSet
         services.AddScoped<StorefrontCatalog>();
 
         // Cart and checkout writes use their own client: writes are never retried (the retry handler only repeats GETs).
-        services.AddHttpClient<MedusaCartClient>((provider, client) =>
-                client.Timeout = provider.GetRequiredService<IOptions<StorefrontOptions>>().Value.EffectiveRequestTimeout)
+        // The client itself has no overall timeout: MedusaCartClient bounds every call with its own budget (the order-placing
+        // call has a longer one than the rest).
+        services.AddHttpClient<MedusaCartClient>(client => client.Timeout = Timeout.InfiniteTimeSpan)
             .AddHttpMessageHandler(() => new TransientRetryHandler())
             .AddServiceDiscovery();
         services.AddScoped<ShopCookies>();

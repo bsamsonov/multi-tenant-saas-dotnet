@@ -19,6 +19,8 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
     public const string PayOnDeliveryProvider = "pp_system_default";
 
     private const string StepFailed = "We could not place your order. Nothing was charged. Please try again in a moment.";
+    private const string NotConfirmed = "We could not confirm your order yet. Please do not order again: press Place order once more to check.";
+    private const string NoOptionsForAddress = "We have no delivery option for this address. Please check the country or try another address.";
     private const string DetailsRejected = "The store did not accept these details. Please check the address and country.";
     private const string TotalChanged = "The total has changed. Please review it and place your order again.";
     private const string NoPayment = "No payment method is available right now. Please try again later.";
@@ -125,6 +127,8 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
                 return RedirectToCart(CartMessages.Gone);
             case CartCallStatus.Success:
                 break;
+            case CartCallStatus.InsufficientInventory:
+                return RedirectToCart(CartMessages.OutOfStock);
             default:
                 return await RenderAsync(
                     connection,
@@ -146,7 +150,13 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
         var chosen = options.Value!.FirstOrDefault(o => string.Equals(o.Id, form.ShippingOptionId, StringComparison.Ordinal));
         if (chosen is null)
         {
-            errors[nameof(CheckoutForm.ShippingOptionId)] = "That delivery option is not available for your address. Please choose another.";
+            // The address is saved by now. Without any option the visitor can change the address (country) and submit again; with
+            // options the form comes back to choose one.
+            errors[nameof(CheckoutForm.ShippingOptionId)] = options.Value!.Count == 0
+                ? NoOptionsForAddress
+                : string.IsNullOrEmpty(form.ShippingOptionId)
+                    ? "Choose a delivery option."
+                    : "That delivery option is not available for your address. Please choose another.";
             return await RenderAsync(connection, updated.Value!, form, errors, null, cancellationToken, StatusCodes.Status422UnprocessableEntity);
         }
 
@@ -240,6 +250,12 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
             return Unavailable();
         }
 
+        if (form is not null && completed.Status == CartCallStatus.Unavailable)
+        {
+            // The order may exist although the answer did not come: never say that nothing was placed.
+            return await RenderAsync(connection, cart, form, null, NotConfirmed, cancellationToken, StatusCodes.Status503ServiceUnavailable);
+        }
+
         if (completed.Status == CartCallStatus.NotFound || form is null)
         {
             // The cart is gone (or was completed without an order we can find): the visitor starts again from the cart.
@@ -264,6 +280,12 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
         {
             cookies.ClearCart();
             return RedirectToCart(CartMessages.Gone);
+        }
+
+        if (status == CartCallStatus.InsufficientInventory)
+        {
+            // The stock ran out after the item was added: the cart page shows it, the cart cookie stays.
+            return RedirectToCart(CartMessages.OutOfStock);
         }
 
         return await RenderAsync(connection, cart, form, null, StepFailed, cancellationToken, StatusCodes.Status503ServiceUnavailable);
@@ -322,7 +344,10 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
         }
 
         var selected = optionList.FirstOrDefault(o => o.Id == form.ShippingOptionId);
-        var total = cart.Total - cart.ShippingTotal + (selected?.Amount ?? 0m);
+        // When the selected option is the cart's shipping method the cart's own total already has its price, tax and discounts;
+        // only another option is estimated from its list price.
+        var onCart = selected is not null && string.Equals(selected.Id, cart.ShippingOptionId, StringComparison.Ordinal);
+        var total = onCart ? cart.Total : cart.Total - cart.ShippingTotal + (selected?.Amount ?? 0m);
         form.ExpectedTotal = total.ToString("0.00", CultureInfo.InvariantCulture);
         form.ExpectedOptionId = selected?.Id;
 
@@ -338,6 +363,7 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
             Errors = errors ?? new Dictionary<string, string>(),
             FormError = providerMissing && formError is null ? NoPayment : formError,
             DisplayTotal = total,
+            DisplayShipping = onCart ? cart.ShippingTotal : selected?.Amount,
         });
     }
 

@@ -111,6 +111,7 @@ internal sealed partial class StubMedusaStore : IAsyncDisposable
                 return Results.Json(new { message = "Pricing context is required" }, statusCode: StatusCodes.Status400BadRequest);
             }
 
+            var requested = context.Request.Query["fields"].ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var limit = int.TryParse(context.Request.Query["limit"], out var parsedLimit) ? parsedLimit : 50;
             var products = Products
                 .Where(p => handle.Length == 0 || p.Handle == handle)
@@ -124,13 +125,33 @@ internal sealed partial class StubMedusaStore : IAsyncDisposable
                     thumbnail = p.Thumbnail,
                     categories = p.Categories.Select(c => new { id = "pcat_" + c, name = CategoryName(c), handle = c }),
                     images = p.Thumbnail is null ? [] : new[] { new { url = p.Thumbnail } },
-                    variants = p.EffectiveVariants.Select((v, index) => new
+                    variants = p.EffectiveVariants.Select((v, index) =>
                     {
-                        id = VariantId(p, index),
-                        title = v.Title,
-                        calculated_price = regionId == RegionId
-                            ? new { calculated_amount = v.Price, currency_code = "eur" }
-                            : null,
+                        // Like Medusa, the inventory fields are only present when they are asked for.
+                        var variant = new Dictionary<string, object?>
+                        {
+                            ["id"] = VariantId(p, index),
+                            ["title"] = v.Title,
+                            ["calculated_price"] = regionId == RegionId
+                                ? new { calculated_amount = v.Price, currency_code = "eur" }
+                                : null,
+                        };
+                        if (requested.Contains("variants.inventory_quantity"))
+                        {
+                            variant["inventory_quantity"] = v.Stock;
+                        }
+
+                        if (requested.Contains("variants.manage_inventory"))
+                        {
+                            variant["manage_inventory"] = true;
+                        }
+
+                        if (requested.Contains("variants.allow_backorder"))
+                        {
+                            variant["allow_backorder"] = false;
+                        }
+
+                        return variant;
                     }),
                 });
             return Results.Json(new { products, count = products.Count() });
@@ -163,7 +184,10 @@ internal sealed record StubProduct(string Handle, string Title, decimal Price, s
     public StubVariant[] EffectiveVariants => Variants ?? [new StubVariant("Default", Price)];
 }
 
-internal sealed record StubVariant(string Title, decimal Price, int Stock = 100);
+internal sealed record StubVariant(string Title, decimal Price, int Stock = 100)
+{
+    public int Stock { get; set; } = Stock;
+}
 
 public sealed class StorefrontFixture : IAsyncLifetime
 {

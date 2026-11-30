@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using OneBiz.Website.Storefront;
 
 namespace OneBiz.Website.Tests;
@@ -345,6 +346,76 @@ public sealed class MedusaCartClientTests
     }
 
     [Fact]
+    public async Task TheCartIsReadWithItsShippingMethodAndTheOptionOfTheMethodIsParsed()
+    {
+        var (client, handler, _) = Create();
+        handler.Respond = _ => RecordingHandler.Json(
+            CartJson(extra: ""","shipping_methods":[{"id":"casm_01TESTMETHOD0001","shipping_option_id":"so_01TESTOPTION000001"}]"""));
+
+        var result = await client.GetCartAsync(Connection, CartId, Ct);
+
+        Assert.Equal("so_01TESTOPTION000001", result.Value!.ShippingOptionId);
+        var fields = QueryHelpers.ParseQuery(Assert.Single(handler.Requests).Uri.Query)["fields"].ToString();
+        Assert.Contains("shipping_methods.shipping_option_id", fields, StringComparison.Ordinal);
+        handler.Respond = _ => RecordingHandler.Json(CartJson());
+        Assert.Null((await client.GetCartAsync(Connection, CartId, Ct)).Value!.ShippingOptionId);
+    }
+
+    private sealed class SlowHandler(TimeSpan delay) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(delay, cancellationToken);
+            return RecordingHandler.Json(
+                request.RequestUri!.AbsolutePath.EndsWith("/complete", StringComparison.Ordinal)
+                    ? """{"type":"order","order":{"id":"order_01TESTORDER000001"}}"""
+                    : CartJson());
+        }
+    }
+
+    [Fact]
+    public async Task OnlyTheOrderPlacingCallGetsTheLongBudgetAndTheHttpClientDoesNotCutItShort()
+    {
+        var options = Options.Create(new StorefrontOptions { RequestTimeout = TimeSpan.FromSeconds(1), CompleteTimeout = TimeSpan.FromSeconds(10) });
+        using var http = new HttpClient(new SlowHandler(TimeSpan.FromMilliseconds(1500))) { Timeout = Timeout.InfiniteTimeSpan };
+        var client = new MedusaCartClient(http, LoggerFactory.Create(_ => { }).CreateLogger<MedusaCartClient>(), options);
+
+        var read = await client.GetCartAsync(Connection, CartId, Ct);
+        var completed = await client.CompleteAsync(Connection, CartId, Ct);
+
+        Assert.Equal(CartCallStatus.Unavailable, read.Status);
+        Assert.Equal(CartCallStatus.Success, completed.Status);
+        Assert.Equal("order_01TESTORDER000001", completed.Value!.OrderId);
+    }
+
+    [Fact]
+    public async Task AVisitorsOwnAbortStaysAnAbortWhileTheBudgetRunningOutIsUnavailable()
+    {
+        var options = Options.Create(new StorefrontOptions { RequestTimeout = TimeSpan.FromSeconds(5) });
+        using var http = new HttpClient(new SlowHandler(TimeSpan.FromSeconds(30))) { Timeout = Timeout.InfiniteTimeSpan };
+        var client = new MedusaCartClient(http, LoggerFactory.Create(_ => { }).CreateLogger<MedusaCartClient>(), options);
+        using var aborted = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        aborted.CancelAfter(TimeSpan.FromMilliseconds(100));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetCartAsync(Connection, CartId, aborted.Token));
+    }
+
+    [Theory]
+    [InlineData("00:00:20", 20)]
+    [InlineData("00:00:00", 20)]
+    [InlineData("00:00:00.5", 20)]
+    [InlineData("00:06:00", 20)]
+    [InlineData("00:01:30", 90)]
+    [InlineData("00:05:00", 300)]
+    public void CompleteTimeoutOutsideTheSupportedRangeFallsBackToTheDefault(string value, int expectedSeconds)
+    {
+        var options = new StorefrontOptions { CompleteTimeout = TimeSpan.Parse(value, System.Globalization.CultureInfo.InvariantCulture) };
+
+        Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), options.EffectiveCompleteTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(20), new StorefrontOptions().EffectiveCompleteTimeout);
+    }
+
+    [Fact]
     public async Task NoWriteIsRetriedButTheTenantRetryHandlerStillRetriesReads()
     {
         // The client is wired the way the module wires it: the retry handler in front of the transport.
@@ -398,7 +469,11 @@ public sealed class MedusaStoreClientCatalogTests
         Assert.Equal(["https://cdn.test/1.jpg"], product.ImageUrls);
         Assert.Equal("https://cdn.test/1.jpg", product.PhotoUrl);
         var fields = QueryHelpers.ParseQuery(handler.Requests[1].RequestUri!.Query)["fields"].ToString();
-        foreach (var wanted in new[] { "*categories", "*images", "variants.id", "variants.title", "variants.calculated_price" })
+        foreach (var wanted in new[]
+        {
+            "*categories", "*images", "variants.id", "variants.title", "variants.calculated_price",
+            "variants.inventory_quantity", "variants.manage_inventory", "variants.allow_backorder",
+        })
         {
             Assert.Contains(wanted, fields, StringComparison.Ordinal);
         }

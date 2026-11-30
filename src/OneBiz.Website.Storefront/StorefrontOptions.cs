@@ -27,6 +27,16 @@ public sealed class StorefrontOptions
     /// </summary>
     public TimeSpan RequestTimeout { get; set; } = DefaultRequestTimeout;
 
+    public static readonly TimeSpan DefaultCompleteTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>
+    /// Budget of the one store call that places the order (<c>complete</c>), which creates the order and can take longer than
+    /// other calls (a <see cref="TimeSpan"/> such as <c>00:00:20</c>). Values outside 1 second .. 5 minutes fall back to the default.
+    /// </summary>
+    public TimeSpan CompleteTimeout { get; set; } = DefaultCompleteTimeout;
+
+    public TimeSpan EffectiveCompleteTimeout => CompleteTimeout >= MinRequestTimeout && CompleteTimeout <= MaxRequestTimeout ? CompleteTimeout : DefaultCompleteTimeout;
+
     public TimeSpan EffectiveRequestTimeout => RequestTimeout >= MinRequestTimeout && RequestTimeout <= MaxRequestTimeout ? RequestTimeout : DefaultRequestTimeout;
 
     public TimeSpan EffectiveCacheDuration => CacheDuration > TimeSpan.Zero && CacheDuration <= MaxCacheDuration ? CacheDuration : DefaultCacheDuration;

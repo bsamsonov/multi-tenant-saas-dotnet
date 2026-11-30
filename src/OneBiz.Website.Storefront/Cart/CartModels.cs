@@ -13,6 +13,7 @@ public sealed record StoreCartItem(
     public decimal LineTotal => UnitPrice * Quantity;
 }
 
+/// <param name="ShippingOptionId">The option of the cart's shipping method, when the cart has one and the store was asked for it.</param>
 public sealed record StoreCart(
     string Id,
     string? RegionId,
@@ -24,7 +25,8 @@ public sealed record StoreCart(
     bool Completed,
     string? PaymentCollectionId,
     string? Email,
-    IReadOnlyList<StoreCartItem> Items)
+    IReadOnlyList<StoreCartItem> Items,
+    string? ShippingOptionId = null)
 {
     public int ItemCount => Items.Sum(i => i.Quantity);
 

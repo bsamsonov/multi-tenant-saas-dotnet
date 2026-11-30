@@ -12,7 +12,7 @@ public sealed class MedusaStoreClient(HttpClient httpClient, ILogger<MedusaStore
     public const int MaxLimit = 50;
     public const string PublishableKeyHeader = "x-publishable-api-key";
 
-    private const string ProductFields = "id,title,handle,description,thumbnail,*categories,*images,variants.id,variants.title";
+    private const string ProductFields = "id,title,handle,description,thumbnail,*categories,*images,variants.id,variants.title,variants.inventory_quantity,variants.manage_inventory,variants.allow_backorder";
 
     // Medusa rejects calculated prices without a pricing context, so they are requested only together with a region.
     private const string PriceField = ",variants.calculated_price";

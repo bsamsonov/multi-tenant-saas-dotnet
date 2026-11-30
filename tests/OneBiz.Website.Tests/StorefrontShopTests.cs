@@ -269,7 +269,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         Assert.Contains("<span class=\"shop-cart-count\" aria-hidden=\"true\">2</span>", home.Body, StringComparison.Ordinal);
 
         // Both cookies: host-only, HttpOnly, Secure, SameSite=Lax, Path=/, 30 days; the counter is digits only.
-        foreach (var name in new[] { "onebiz-cart", "onebiz-cart-count" })
+        foreach (var name in new[] { "__Host-onebiz-shop-cart", "__Host-onebiz-shop-count" })
         {
             var line = added.SetCookie(name)!;
             Assert.NotNull(line);
@@ -281,8 +281,8 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
             Assert.DoesNotContain("domain=", line, StringComparison.OrdinalIgnoreCase);
         }
 
-        Assert.Matches("^[0-9]+$", browser.Cookies["onebiz-cart-count"]);
-        Assert.DoesNotContain(Store.LatestCart.Id, browser.Cookies["onebiz-cart"], StringComparison.Ordinal);
+        Assert.Matches("^[0-9]+$", browser.Cookies["__Host-onebiz-shop-count"]);
+        Assert.DoesNotContain(Store.LatestCart.Id, browser.Cookies["__Host-onebiz-shop-cart"], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -324,7 +324,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         Assert.Equal("/cart?m=removed", zero.Location);
         Assert.Equal("/cart?m=removed", removed.Location);
         Assert.Contains("Your cart is empty.", empty.Body, StringComparison.Ordinal);
-        Assert.Equal("0", browser.Cookies["onebiz-cart-count"]);
+        Assert.Equal("0", browser.Cookies["__Host-onebiz-shop-count"]);
     }
 
     [Theory]
@@ -367,7 +367,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
     public async Task ATamperedOrUnprotectedCartCookieIsNoCartAndNoStoreCartCallIsMade(string cookie)
     {
         using var browser = await OpenAsync();
-        browser.Cookies["onebiz-cart"] = cookie;
+        browser.Cookies["__Host-onebiz-shop-cart"] = cookie;
         Store.ResetRecording();
 
         var cart = await browser.GetAsync("/cart");
@@ -383,8 +383,8 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         using var first = await OpenAsync();
         using var second = await OpenAsync(Other);
         await AddAsync(first, "sourdough-loaf");
-        second.Cookies["onebiz-cart"] = first.Cookies["onebiz-cart"];
-        second.Cookies["onebiz-cart-count"] = "1";
+        second.Cookies["__Host-onebiz-shop-cart"] = first.Cookies["__Host-onebiz-shop-cart"];
+        second.Cookies["__Host-onebiz-shop-count"] = "1";
         var cartId = Store.LatestCart.Id;
         Store.ResetRecording();
 
@@ -405,7 +405,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         using var second = await OpenAsync(Other);
         await AddAsync(first, "sourdough-loaf");
         Assert.Equal(HttpStatusCode.SeeOther, (await CheckoutAsync(first)).Status);
-        second.Cookies["onebiz-order"] = first.Cookies["onebiz-order"];
+        second.Cookies["__Host-onebiz-shop-order"] = first.Cookies["__Host-onebiz-shop-order"];
 
         var replay = await second.GetAsync("/checkout/confirmation");
         var own = await first.GetAsync("/checkout/confirmation");
@@ -415,25 +415,154 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
     }
 
     [Fact]
-    public async Task AnUnknownOrCompletedCartIsForgottenAndTheCookiesAreCleared()
+    public async Task AnUnknownCartIsForgottenAndTheCookiesAreCleared()
     {
-        using var unknown = await OpenAsync();
-        using var completed = await OpenAsync();
-        await AddAsync(unknown, "sourdough-loaf");
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
         Store.Carts.TryRemove(Store.LatestCart.Id, out _);
-        await AddAsync(completed, "sourdough-loaf");
-        Store.LatestCart.OrderId = "order_01TESTORDER000001";
 
-        var gone = await unknown.GetAsync("/cart");
-        var done = await completed.GetAsync("/cart");
+        var response = await browser.GetAsync("/cart");
 
-        foreach (var (response, browser) in new[] { (gone, unknown), (done, completed) })
-        {
-            Assert.Equal(HttpStatusCode.OK, response.Status);
-            Assert.Contains("Your cart is empty.", response.Body, StringComparison.Ordinal);
-            Assert.DoesNotContain("onebiz-cart", browser.Cookies.Keys);
-            Assert.StartsWith("onebiz-cart=;", response.SetCookie("onebiz-cart")!, StringComparison.Ordinal);
-        }
+        Assert.Equal(HttpStatusCode.OK, response.Status);
+        Assert.Contains("Your cart is empty.", response.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+        Assert.DoesNotContain("__Host-onebiz-shop-order", browser.Cookies.Keys);
+        // Deleting a __Host- cookie needs the same attributes as setting it, or the browser keeps it.
+        var line = response.SetCookie("__Host-onebiz-shop-cart")!;
+        Assert.StartsWith("__Host-onebiz-shop-cart=;", line, StringComparison.Ordinal);
+        Assert.Contains("secure", line, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("path=/", line, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("domain=", line, StringComparison.OrdinalIgnoreCase);
+        var count = response.SetCookie("__Host-onebiz-shop-count")!;
+        Assert.Contains("secure", count, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("domain=", count, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("onebiz-cart")]
+    [InlineData("onebiz-shop-cart")]
+    [InlineData("__Host-onebiz-cart")]
+    public async Task ACartCookieUnderAnOtherNameThanTheHostPrefixedOneIsIgnored(string name)
+    {
+        using var first = await OpenAsync();
+        using var second = await OpenAsync();
+        await AddAsync(first, "sourdough-loaf");
+        second.Cookies[name] = first.Cookies["__Host-onebiz-shop-cart"];
+        Store.ResetRecording();
+
+        var cart = await second.GetAsync("/cart");
+
+        Assert.Contains("Your cart is empty.", cart.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(Store.Calls, c => c.PathAndQuery.Contains("/store/carts", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnOrderCookieUnderTheOldNameIsIgnored()
+    {
+        using var first = await OpenAsync();
+        using var second = await OpenAsync();
+        await AddAsync(first, "sourdough-loaf");
+        Assert.Equal(HttpStatusCode.SeeOther, (await CheckoutAsync(first)).Status);
+        second.Cookies["onebiz-order"] = first.Cookies["__Host-onebiz-shop-order"];
+
+        var replay = await second.GetAsync("/checkout/confirmation");
+
+        Assert.Equal("/", replay.Location);
+    }
+
+    // The checkout whose answer is lost: the order exists, the visitor is back with the cart cookie.
+    private async Task<(ShopBrowser Browser, StubCart Cart)> LostAnswerAsync()
+    {
+        var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        var cart = Store.LatestCart;
+        Store.AmbiguousCompleteFailures = 1;
+        var failed = await CheckoutAsync(browser);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.Status);
+        Assert.NotNull(cart.OrderId);
+        return (browser, cart);
+    }
+
+    [Fact]
+    public async Task OpeningTheCartAfterALostCompleteAnswerRecoversTheOrderInsteadOfForgettingIt()
+    {
+        var (browser, cart) = await LostAnswerAsync();
+        using var _ = browser;
+        var orders = Store.Orders.Count;
+
+        var opened = await browser.GetAsync("/cart");
+
+        Assert.Equal(HttpStatusCode.SeeOther, opened.Status);
+        Assert.Equal("/checkout/confirmation", opened.Location);
+        Assert.Contains("__Host-onebiz-shop-order", browser.Cookies.Keys);
+        Assert.DoesNotContain("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+        Assert.DoesNotContain("__Host-onebiz-shop-count", browser.Cookies.Keys);
+        var confirmation = await browser.GetAsync("/checkout/confirmation");
+        Assert.Equal(HttpStatusCode.OK, confirmation.Status);
+        Assert.Contains($"#{Store.Orders[cart.OrderId!].DisplayId}", confirmation.Body, StringComparison.Ordinal);
+        Assert.Equal(orders, Store.Orders.Count);
+    }
+
+    [Fact]
+    public async Task AddingOrChangingAnItemOnACompletedCartRecoversTheOrderAndChangesNothing()
+    {
+        var (browser, cart) = await LostAnswerAsync();
+        using var _ = browser;
+        var carts = Store.Carts.Count;
+        var lineId = cart.Lines.Single().Id;
+        var cartCookie = browser.Cookies["__Host-onebiz-shop-cart"];
+
+        var added = await AddAsync(browser, "country-rye");
+
+        Assert.Equal(HttpStatusCode.SeeOther, added.Status);
+        Assert.Equal("/checkout/confirmation", added.Location);
+        Assert.Contains("__Host-onebiz-shop-order", browser.Cookies.Keys);
+        Assert.DoesNotContain("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+        Assert.Equal(carts, Store.Carts.Count);
+        Assert.Equal(1, cart.Lines.Single().Quantity);
+
+        // The same for a change of quantity, from a browser that still has the cart cookie.
+        browser.Cookies["__Host-onebiz-shop-cart"] = cartCookie;
+        var changed = await browser.PostWithTokenAsync("/products/sourdough-loaf", $"/cart/items/{lineId}", ("quantity", "3"));
+
+        Assert.Equal(HttpStatusCode.SeeOther, changed.Status);
+        Assert.Equal("/checkout/confirmation", changed.Location);
+        Assert.Equal(1, cart.Lines.Single().Quantity);
+        Assert.DoesNotContain("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+    }
+
+    [Fact]
+    public async Task WhenTheStoreCannotSayWhetherACompletedCartHasAnOrderTheCartCookieStaysAndAddingIs503()
+    {
+        var (browser, cart) = await LostAnswerAsync();
+        using var _ = browser;
+        Store.FailNext("POST", "/complete", 500, times: 2);
+
+        var added = await AddAsync(browser, "country-rye");
+        var opened = await browser.GetAsync("/cart");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, added.Status);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, opened.Status);
+        Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+        Assert.DoesNotContain("__Host-onebiz-shop-order", browser.Cookies.Keys);
+
+        // The store is back: the next try finds the order.
+        Assert.Equal("/checkout/confirmation", (await browser.GetAsync("/cart")).Location);
+        Assert.Single(Store.Orders.Values, o => o.Cart.Id == cart.Id);
+    }
+
+    [Fact]
+    public async Task WhenTheStoreAnswersNotFoundWhileRecoveringACompletedCartAddingStartsANewCart()
+    {
+        var (browser, cart) = await LostAnswerAsync();
+        using var _ = browser;
+        Store.FailNext("POST", "/complete", 404);
+
+        var added = await AddAsync(browser, "country-rye");
+
+        Assert.Equal("/cart?m=added", added.Location);
+        Assert.NotEqual(cart.Id, Store.LatestCart.Id);
+        Assert.Contains("Country rye", (await browser.GetAsync("/cart")).Body, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -521,11 +650,11 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
     {
         using var browser = await OpenAsync();
         await AddAsync(browser, "sourdough-loaf");
-        var cookie = browser.Cookies["onebiz-cart"];
+        var cookie = browser.Cookies["__Host-onebiz-shop-cart"];
         Store.FailNext("POST", "/line-items", 500);
 
         var failed = await AddAsync(browser, "country-rye");
-        Assert.Equal(cookie, browser.Cookies["onebiz-cart"]);
+        Assert.Equal(cookie, browser.Cookies["__Host-onebiz-shop-cart"]);
         var recovered = await browser.GetAsync("/cart");
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.Status);
@@ -543,7 +672,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
     public async Task AMalformedCounterCookieShowsNoCounterAndIsNeverEchoed(string value)
     {
         using var browser = await OpenAsync();
-        browser.Cookies["onebiz-cart-count"] = value;
+        browser.Cookies["__Host-onebiz-shop-count"] = value;
 
         var page = await browser.GetAsync("/products");
 
@@ -577,12 +706,12 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         Assert.Equal("/checkout/confirmation", placed.Location);
         Assert.Equal(
             [
-                "GET /store/carts/{cart}?fields=%2Bpayment_collection.id",
+                "GET /store/carts/{cart}?fields=%2Bpayment_collection.id%2C%2Bshipping_methods.shipping_option_id",
                 "GET /store/regions?limit=1",
                 "POST /store/carts/{cart}",
                 "GET /store/shipping-options?cart_id={cart}",
                 "POST /store/carts/{cart}/shipping-methods",
-                "GET /store/carts/{cart}?fields=%2Bpayment_collection.id",
+                "GET /store/carts/{cart}?fields=%2Bpayment_collection.id%2C%2Bshipping_methods.shipping_option_id",
                 "GET /store/payment-providers?region_id=" + StubMedusaStore.RegionId,
                 "POST /store/payment-collections",
                 "POST /store/payment-collections/{collection}/payment-sessions",
@@ -591,9 +720,9 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
             Store.Calls.Select(c => Normalize(c, cart)).Select(c => c.Replace(cart.PaymentCollectionId ?? "-", "{collection}", StringComparison.Ordinal)));
 
         // The cart is gone from the browser, the order cookie is set and the order exists once.
-        Assert.DoesNotContain("onebiz-cart", browser.Cookies.Keys);
-        Assert.DoesNotContain("onebiz-cart-count", browser.Cookies.Keys);
-        var orderCookie = placed.SetCookie("onebiz-order")!;
+        Assert.DoesNotContain("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+        Assert.DoesNotContain("__Host-onebiz-shop-count", browser.Cookies.Keys);
+        var orderCookie = placed.SetCookie("__Host-onebiz-shop-order")!;
         Assert.Contains("max-age=3600", orderCookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("httponly", orderCookie, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("secure", orderCookie, StringComparison.OrdinalIgnoreCase);
@@ -707,7 +836,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         Assert.Contains("not available for your address", response.Body, StringComparison.Ordinal);
         Assert.Empty(Store.CallsTo("POST", "/shipping-methods"));
         Assert.Empty(Store.CallsTo("POST", "/complete"));
-        Assert.Contains("onebiz-cart", browser.Cookies.Keys);
+        Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
     }
 
     [Fact]
@@ -775,10 +904,11 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         var failed = await CheckoutAsync(browser);
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.Status);
-        Assert.Contains("We could not place your order. Nothing was charged.", failed.Body, StringComparison.Ordinal);
+        // A 500 on complete is ambiguous: the order may exist, so the page must not claim that nothing happened.
+        Assert.Contains("We could not confirm your order yet.", failed.Body, StringComparison.Ordinal);
         Assert.Contains("value=\"ana@example.test\"", failed.Body, StringComparison.Ordinal);
-        Assert.Contains("onebiz-cart", browser.Cookies.Keys);
-        Assert.DoesNotContain("onebiz-order", browser.Cookies.Keys);
+        Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+        Assert.DoesNotContain("__Host-onebiz-shop-order", browser.Cookies.Keys);
         Assert.Equal(ordersBefore, Store.Orders.Count);
 
         var retried = await PostCheckoutAsync(browser, failed.Body);
@@ -800,29 +930,32 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         using var other = await OpenAsync();
         await AddAsync(browser, "sourdough-loaf");
         var cart = Store.LatestCart;
-        var cartCookie = browser.Cookies["onebiz-cart"];
+        var cartCookie = browser.Cookies["__Host-onebiz-shop-cart"];
         var ordersBefore = Store.Orders.Count;
         Store.AmbiguousCompleteFailures = 1;
 
         var failed = await CheckoutAsync(browser);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.Status);
-        Assert.Contains("onebiz-cart", browser.Cookies.Keys);
+        Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
         Assert.Equal(ordersBefore + 1, Store.Orders.Count);
+        Assert.Contains("We could not confirm your order yet. Please do not order again: press Place order once more to check.", failed.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("Nothing was charged", failed.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("could not place your order", failed.Body, StringComparison.Ordinal);
 
         // The same form again: the store refuses changes to the completed cart, completing it returns the order that exists.
         var again = await PostCheckoutAsync(browser, failed.Body);
         Assert.Equal(HttpStatusCode.SeeOther, again.Status);
         Assert.Equal("/checkout/confirmation", again.Location);
         Assert.Equal(ordersBefore + 1, Store.Orders.Count);
-        Assert.DoesNotContain("onebiz-cart", browser.Cookies.Keys);
+        Assert.DoesNotContain("__Host-onebiz-shop-cart", browser.Cookies.Keys);
         Assert.Equal(HttpStatusCode.OK, (await browser.GetAsync("/checkout/confirmation")).Status);
 
         // Opening the checkout with a cart that is already an order also leads to that order.
-        other.Cookies["onebiz-cart"] = cartCookie;
+        other.Cookies["__Host-onebiz-shop-cart"] = cartCookie;
         var opened = await other.GetAsync("/checkout");
         Assert.Equal(HttpStatusCode.SeeOther, opened.Status);
         Assert.Equal("/checkout/confirmation", opened.Location);
-        Assert.DoesNotContain("onebiz-cart", other.Cookies.Keys);
+        Assert.DoesNotContain("__Host-onebiz-shop-cart", other.Cookies.Keys);
         Assert.Equal(HttpStatusCode.OK, (await other.GetAsync("/checkout/confirmation")).Status);
         Assert.Single(Store.Orders.Values, o => o.Cart.Id == cart.Id);
     }
@@ -838,7 +971,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
 
         var down = await browser.GetAsync("/checkout");
         Assert.Equal(HttpStatusCode.ServiceUnavailable, down.Status);
-        Assert.Contains("onebiz-cart", browser.Cookies.Keys);
+        Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
 
         Assert.Equal("/checkout/confirmation", (await browser.GetAsync("/checkout")).Location);
     }
@@ -873,7 +1006,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.Status);
         Assert.Contains("Nothing was charged.", failed.Body, StringComparison.Ordinal);
         Assert.Empty(Store.CallsTo("POST", $"/store/carts/{Store.LatestCart.Id}/complete"));
-        Assert.Contains("onebiz-cart", browser.Cookies.Keys);
+        Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
     }
 
     [Fact]
@@ -913,7 +1046,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
     {
         using var browser = await OpenAsync();
         await AddAsync(browser, "sourdough-loaf");
-        var oldCartCookie = browser.Cookies["onebiz-cart"];
+        var oldCartCookie = browser.Cookies["__Host-onebiz-shop-cart"];
         var page = await browser.GetAsync("/checkout");
         var token = ShopBrowser.ExtractToken(page.Body)!;
         Assert.Equal(HttpStatusCode.SeeOther, (await CheckoutAsync(browser)).Status);
@@ -925,7 +1058,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         Assert.Equal("/checkout/confirmation", second.Location);
 
         // The old cart cookie is still valid for this site: the cart is completed, so completing it again returns the same order.
-        browser.Cookies["onebiz-cart"] = oldCartCookie;
+        browser.Cookies["__Host-onebiz-shop-cart"] = oldCartCookie;
         var third = await browser.PostAsync("/checkout", ValidDetails.Select(d => KeyValuePair.Create(d.Name, d.Value)).Append(KeyValuePair.Create("__RequestVerificationToken", token)));
         Assert.Equal(HttpStatusCode.SeeOther, third.Status);
         Assert.Equal("/checkout/confirmation", third.Location);
@@ -941,9 +1074,9 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         var order = Store.Orders.Values.MaxBy(o => o.DisplayId)!;
         using var anonymous = new ShopBrowser(fixture.CreateSiteClient(Main));
         using var plain = new ShopBrowser(fixture.CreateSiteClient(Main));
-        plain.Cookies["onebiz-order"] = order.Id;
+        plain.Cookies["__Host-onebiz-shop-order"] = order.Id;
         using var garbage = new ShopBrowser(fixture.CreateSiteClient(Main));
-        garbage.Cookies["onebiz-order"] = "CfDJ8garbagegarbagegarbage";
+        garbage.Cookies["__Host-onebiz-shop-order"] = "CfDJ8garbagegarbagegarbage";
         var withId = await anonymous.GetAsync($"/checkout/confirmation?order={order.Id}");
 
         var results = new[] { await anonymous.GetAsync("/checkout/confirmation"), await plain.GetAsync("/checkout/confirmation"), await garbage.GetAsync("/checkout/confirmation"), withId };
@@ -967,7 +1100,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         var back = await browser.GetAsync("/checkout");
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, down.Status);
-        Assert.Contains("onebiz-cart", browser.Cookies.Keys);
+        Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
         Assert.Equal(HttpStatusCode.OK, back.Status);
     }
 
@@ -998,5 +1131,175 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         Assert.Contains("class=\"shop-footer\"", home.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("https://fonts.", home.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("cdn.jsdelivr", home.Body, StringComparison.Ordinal);
+    }
+
+    // ---- review fixes ----
+
+    private static string Money(decimal amount) => amount.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+
+    [Theory]
+    [InlineData(0.2, 0, "9.60")]
+    [InlineData(0, 3, "6.00")]
+    [InlineData(0.2, 1, "8.40")]
+    public async Task ATaxedOrDiscountedShippingPriceNeverLocksTheCheckoutAndTheShownTotalIsTheOrdersTotal(double rate, double discount, string expected)
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        Store.ShippingTaxRate = (decimal)rate;
+        Store.ShippingDiscount = (decimal)discount;
+        try
+        {
+            var page = await browser.GetAsync("/checkout");
+            // The option is not on the cart yet, so the first total is an estimate from the list price.
+            Assert.Equal("9.00", Hidden(page.Body, "ExpectedTotal"));
+
+            var first = await PostCheckoutAsync(browser, page.Body);
+            var conflicts = 0;
+            var last = first;
+            while (last.Status == HttpStatusCode.Conflict && conflicts < 3)
+            {
+                conflicts++;
+                // The redisplay shows the cart's own total, which is what the next submit is checked against.
+                Assert.Equal(expected, Hidden(last.Body, "ExpectedTotal"));
+                Assert.Contains(expected + " EUR", Text(last.Body), StringComparison.Ordinal);
+                last = await PostCheckoutAsync(browser, last.Body);
+            }
+
+            Assert.True(conflicts <= 1, "at most one 409");
+            Assert.Equal(HttpStatusCode.SeeOther, last.Status);
+            var confirmation = await browser.GetAsync("/checkout/confirmation");
+            Assert.Contains(expected + " EUR", confirmation.Body, StringComparison.Ordinal);
+            Assert.Equal(Money(Store.LatestCart.Subtotal(Store) + ShippingOfLatest()), expected);
+        }
+        finally
+        {
+            Store.ShippingTaxRate = 0m;
+            Store.ShippingDiscount = 0m;
+        }
+    }
+
+    private decimal ShippingOfLatest()
+    {
+        var order = Store.Orders.Values.Single(o => o.Cart.Id == Store.LatestCart.Id);
+        return Store.OrderTotalFor(order) - order.Cart.Subtotal(Store);
+    }
+
+    [Fact]
+    public async Task ReopeningTheCheckoutWhenTheOptionIsOnTheCartShowsTheCartsTotalNotAnEstimate()
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        Store.ShippingTaxRate = 0.2m;
+        try
+        {
+            var conflict = await CheckoutAsync(browser);
+            Assert.Equal(HttpStatusCode.Conflict, conflict.Status);
+
+            var reopened = await browser.GetAsync("/checkout");
+
+            Assert.Equal("9.60", Hidden(reopened.Body, "ExpectedTotal"));
+            Assert.Equal(HttpStatusCode.SeeOther, (await PostCheckoutAsync(browser, reopened.Body)).Status);
+        }
+        finally
+        {
+            Store.ShippingTaxRate = 0m;
+        }
+    }
+
+    private static bool SubmitIsDisabled(string html) =>
+        Regex.IsMatch(html, "<button type=\"submit\"[^>]*disabled");
+
+    [Fact]
+    public async Task AnAddressWithoutDeliveryOptionsCanBeSavedAndChangedAndDoesNotLockTheVisitor()
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        Store.OptionlessCountries.Add("de");
+        try
+        {
+            var page = await browser.GetAsync("/checkout");
+
+            // Germany has no option: submitting without one saves the address and says so at the delivery section.
+            var saved = await PostCheckoutAsync(browser, page.Body, null, "", ("CountryCode", "de"));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, saved.Status);
+            Assert.Contains("We have no delivery option for this address.", saved.Body, StringComparison.Ordinal);
+            Assert.False(SubmitIsDisabled(saved.Body));
+            Assert.Equal("de", Store.LatestCart.ShippingAddress!.Value.GetProperty("country_code").GetString());
+            Assert.Empty(Store.CallsTo("POST", "/shipping-methods"));
+            Assert.Empty(Store.CallsTo("POST", "/complete"));
+
+            // Reloading lists the options of the saved address (none) and the form can still be submitted.
+            var reloaded = await browser.GetAsync("/checkout");
+            Assert.Contains("No delivery options are available right now.", reloaded.Body, StringComparison.Ordinal);
+            Assert.False(SubmitIsDisabled(reloaded.Body));
+
+            // Changing the country recovers: the address is saved again and the options are listed to choose from.
+            var changed = await PostCheckoutAsync(browser, reloaded.Body, null, "", ("CountryCode", "al"));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, changed.Status);
+            Assert.Contains("Choose a delivery option.", changed.Body, StringComparison.Ordinal);
+            Assert.Contains("Standard courier", changed.Body, StringComparison.Ordinal);
+
+            var placed = await PostCheckoutAsync(browser, changed.Body);
+            Assert.Equal(HttpStatusCode.SeeOther, placed.Status);
+        }
+        finally
+        {
+            Store.OptionlessCountries.Clear();
+        }
+    }
+
+    [Fact]
+    public async Task ASoldOutVariantIsShownAsSoldOutBecauseTheInventoryFieldsAreRequested()
+    {
+        Store.Products.Single(p => p.Handle == "last-cake").EffectiveVariants[0].Stock = 0;
+        try
+        {
+            Store.ResetRecording();
+            // The catalog is cached per site, so a site of its own reads the store afresh.
+            using var fresh = await OpenAsync("shop-soldout");
+            var page = await fresh.GetAsync("/products/last-cake");
+            var list = await fresh.GetAsync("/products");
+
+            Assert.Contains("<p class=\"shop-muted\">Sold out</p>", page.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain("name=\"variantId\"", page.Body, StringComparison.Ordinal);
+            Assert.Contains("<span class=\"shop-muted\">Sold out</span>", list.Body, StringComparison.Ordinal);
+            var fields = Store.Requests.Where(r => r.StartsWith("/store/products", StringComparison.Ordinal)).ToArray();
+            Assert.NotEmpty(fields);
+            Assert.All(fields, r => Assert.Contains("variants.inventory_quantity", Uri.UnescapeDataString(r), StringComparison.Ordinal));
+        }
+        finally
+        {
+            Store.Products.Single(p => p.Handle == "last-cake").EffectiveVariants[0].Stock = 2;
+        }
+    }
+
+    [Theory]
+    [InlineData("/complete")]
+    [InlineData("/shipping-methods")]
+    [InlineData("/payment-sessions")]
+    public async Task InsufficientStockDuringCheckoutSendsTheVisitorToTheCartWithTheStockMessageAndKeepsTheCart(string step)
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        Store.FailNext("POST", step, 400, code: "insufficient_inventory");
+
+        var response = await CheckoutAsync(browser);
+
+        Assert.Equal(HttpStatusCode.Found, response.Status);
+        Assert.Equal("/cart?m=stock", response.Location);
+        Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+        var cart = await browser.GetAsync(response.Location!);
+        Assert.Contains("Sorry, we do not have that many in stock.", cart.Body, StringComparison.Ordinal);
+        Assert.Contains("Sourdough loaf", cart.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AVisitorsOwnAbortIsNotRememberedAsTheStoreBeingDown()
+    {
+        using var aborted = new CancellationTokenSource();
+        aborted.Cancel();
+
+        Assert.True(ShopChrome.RemembersOutage(CancellationToken.None));
+        Assert.False(ShopChrome.RemembersOutage(aborted.Token));
     }
 }

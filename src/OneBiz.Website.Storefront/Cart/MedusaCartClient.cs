@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace OneBiz.Website.Storefront;
 
@@ -11,9 +12,12 @@ namespace OneBiz.Website.Storefront;
 /// catalog client and its writes are never retried (a retried POST could add an item twice). Failures are statuses, never
 /// exceptions. Ids that become URL segments must pass <see cref="StoreIds"/>; callers validate, this client checks again.
 /// </summary>
-public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<MedusaCartClient> logger)
+public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<MedusaCartClient> logger, IOptions<StorefrontOptions>? options = null)
 {
-    private const string CartFields = "+payment_collection.id";
+    private const string CartFields = "+payment_collection.id,+shipping_methods.shipping_option_id";
+
+    private readonly TimeSpan _callBudget = options?.Value.EffectiveRequestTimeout ?? StorefrontOptions.DefaultRequestTimeout;
+    private readonly TimeSpan _completeBudget = options?.Value.EffectiveCompleteTimeout ?? StorefrontOptions.DefaultCompleteTimeout;
 
     public Task<CartCall<StoreRegion>> GetRegionAsync(StoreConnection connection, CancellationToken cancellationToken) =>
         CallAsync(connection, HttpMethod.Get, "store/regions?limit=1", null, ParseRegion, cancellationToken);
@@ -200,7 +204,8 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
                 $"store/carts/{StoreIds.Escape(cartId)}/complete",
                 new { },
                 ParseComplete,
-                cancellationToken);
+                cancellationToken,
+                _completeBudget);
 
     public Task<CartCall<StoreOrder>> GetOrderAsync(StoreConnection connection, string orderId, CancellationToken cancellationToken) =>
         !StoreIds.IsValid(orderId)
@@ -215,7 +220,8 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
         string pathAndQuery,
         object? body,
         Func<string, T> parse,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeSpan? budget = null)
     {
         if (string.IsNullOrWhiteSpace(connection.BaseUrl) || string.IsNullOrWhiteSpace(connection.PublishableKey))
         {
@@ -237,10 +243,14 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
             request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
         }
 
+        // The overall budget of this call (the HttpClient has none of its own): the visitor's abort stays an abort, the budget
+        // running out is "unavailable".
+        using var callCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        callCts.CancelAfter(budget ?? _callBudget);
         try
         {
-            using var response = await httpClient.SendAsync(request, cancellationToken);
-            var text = await response.Content.ReadAsStringAsync(cancellationToken);
+            using var response = await httpClient.SendAsync(request, callCts.Token);
+            var text = await response.Content.ReadAsStringAsync(callCts.Token);
             if (response.IsSuccessStatusCode)
             {
                 try
@@ -351,6 +361,18 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
         var subtotal = GetDecimal(cart, "item_subtotal") ?? items.Sum(i => i.LineTotal);
         var shipping = GetDecimal(cart, "shipping_total") ?? 0m;
         var tax = GetDecimal(cart, "tax_total") ?? 0m;
+        string? shippingOptionId = null;
+        if (cart.TryGetProperty("shipping_methods", out var methods) && methods.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var method in methods.EnumerateArray())
+            {
+                if (GetString(method, "shipping_option_id") is { } optionId && StoreIds.IsValid(optionId))
+                {
+                    shippingOptionId = optionId;
+                }
+            }
+        }
+
         var paymentCollection = cart.TryGetProperty("payment_collection", out var collection) && collection.ValueKind == JsonValueKind.Object
             ? GetString(collection, "id")
             : null;
@@ -365,7 +387,8 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
             cart.TryGetProperty("completed_at", out var completed) && completed.ValueKind != JsonValueKind.Null,
             StoreIds.IsValid(paymentCollection) ? paymentCollection : null,
             GetString(cart, "email"),
-            items);
+            items,
+            shippingOptionId);
     }
 
     private static List<StoreCartItem> ParseItems(JsonElement owner)

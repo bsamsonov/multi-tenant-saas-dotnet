@@ -430,19 +430,28 @@ optional script only submits the sort form). Pages: `/products` (all products, `
 unknown category `404`, `?sort=price-asc|price-desc|name`; the store is read once with up to 50 products), product pages with a variant
 select, quantity and "You may also like", `/cart`, `/checkout` and `/checkout/confirmation`. Cart and checkout talk to the store
 through `MedusaCartClient`, a typed client of its own whose writes are never retried (only GETs are, by `TransientRetryHandler`).
-The cart lives in the store, never in `IMemoryCache`; the browser holds three host-only, HttpOnly, Secure, SameSite=Lax cookies:
-`onebiz-cart` (the cart id protected with the site's own data protector, 30 days), `onebiz-cart-count` (digits, display only, so the
-header counter needs no store call) and `onebiz-order` (the order id, time-limited protector, 1 hour, read only by the confirmation
-page; no order id appears in any URL). A cookie that cannot be unprotected, does not hold a cart id, or belongs to another site is
-treated as no cart; a cart that is gone or already completed clears the cookies. Every POST (`/cart/items`, `/cart/items/{id}`,
+The cart lives in the store, never in `IMemoryCache`; the browser holds three HttpOnly, Secure, SameSite=Lax cookies with the `__Host-` prefix (Path=/, no Domain, so a sibling site
+of the same parent domain cannot plant them): `__Host-onebiz-shop-cart` (the cart id protected with the site's own data protector,
+30 days), `__Host-onebiz-shop-count` (digits, display only, so the header counter needs no store call) and `__Host-onebiz-shop-order`
+(the order id, time-limited protector, 1 hour, read only by the confirmation page; no order id appears in any URL). The gateway strips only its own session
+cookie (`__Host-onebiz`, `__Host-onebizC<digits>`) and the correlation, nonce and antiforgery cookies, so these names pass. A cookie that cannot be unprotected, does not hold a cart id, or belongs to another site is
+treated as no cart; a cart that is gone clears the cookies. A cart that is already completed (the answer of `complete` was lost)
+is recovered: `/cart`, adding an item or changing a quantity completes it again, sets the order cookie, clears the cart cookies and
+goes to `/checkout/confirmation` (the item is not added); while the store cannot answer, the page is `503` and the cart cookie stays. Every POST (`/cart/items`, `/cart/items/{id}`,
 `/cart/items/{id}/remove`, `/checkout`) validates the antiforgery token (Orchard's own cookie, named `__orchantiforgery_<hash>`,
 so the gateway does not strip it), ids used in store URLs are matched against a pattern, quantity is 1 to 99, and a bad request is
 a message from a fixed list (`?m=<code>`), never raw store text and never a `500`. Store down: `503` page, cart cookie kept.
 Checkout is one page (contact, delivery address with the region's countries, delivery option with prices, payment, order summary).
 The POST runs update cart, list shipping options again (the chosen one must be among those listed for the saved address), set the
-shipping method, compare the total the visitor saw with the store's total (`409` and "The total has changed" on a difference),
-payment collection (reused when it exists) and session, then `complete`. A failed step redisplays the form with a generic message
-and charges nothing; the cart cookie stays until the order exists, and completing a completed cart returns the same order, so a retry
+shipping method, compare the total the visitor saw with the store's total (`409` and "The total has changed" on a difference; the
+total shown is the cart's own whenever the chosen option is already the cart's shipping method, so shipping tax and promotions are
+included, and only another option is estimated from its list price),
+payment collection (reused when it exists) and session, then `complete`. An address for which no delivery option is listed can be submitted without one: it is saved, the options are listed
+again and the delivery section says so (changing the country recovers). A failed step redisplays the form with a generic message
+and charges nothing, except `complete` with an unknown outcome ("We could not confirm your order yet. Please do not order again"); insufficient stock goes to the
+cart with the stock message and the cart cookie stays. `complete` has its own budget, `OneBiz:Storefront:CompleteTimeout` (default
+20 seconds, a `TimeSpan`, from 1 second to 5 minutes; values outside the range fall back to the default); the cart client has no
+overall timeout and bounds every call itself (`RequestTimeout`, or `CompleteTimeout` for `complete`); the cart cookie stays until the order exists, and completing a completed cart returns the same order, so a retry
 or a double submit ends on one order. `pp_system_default` is labelled "Pay on delivery" (no card data is asked). Pages with cart or
 order data send `Cache-Control: no-store`.
 
