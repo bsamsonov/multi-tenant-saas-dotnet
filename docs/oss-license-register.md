@@ -2,7 +2,7 @@
 
 Scope: every open-source application, container image and key library that OneBiz runs or builds on, with its license,
 how we use it, and the risk for a **hosted SaaS offering** (we run the software for tenants; we do not ship it to them).
-State as of **2026-11-29**. Each license was checked at its primary source: the project's LICENSE file in its repository
+State as of **2026-11-30**. Each license was checked at its primary source: the project's LICENSE file in its repository
 (at the release tag where the link shows one, otherwise on the default branch) or the vendor's license page.
 
 This register covers direct dependencies and the transitive ones that carry a special license. The full transitive list
@@ -17,7 +17,7 @@ is not open source; **high** = an obligation or fee we cannot meet as built.
 | Name | Version / tag | License (SPDX) | How used | Delivery | Risk | Source |
 |---|---|---|---|---|---|---|
 | Medusa (`@medusajs/*` core) | 2.23.1 | MIT | own image, extended with our plugin code (`apps/medusa/src`) | separate container per tenant, over HTTP | low: MIT, keep notice | [LICENSE@v2.23.1](https://github.com/medusajs/medusa/blob/v2.23.1/LICENSE) |
-| Medusa Enterprise packages (`@medusajs/rbac`, `auth-oidc`, `audit`) | 2.23.1 | LicenseRef-Medusa-Enterprise (proprietary) | installed as dependencies of `@medusajs/medusa`, not configured or enabled | inside the Medusa image | medium: copies in the image need a commercial agreement, see finding 2 | [ENTERPRISE-LICENSE.md@v2.23.1](https://github.com/medusajs/medusa/blob/v2.23.1/ENTERPRISE-LICENSE.md) |
+| Medusa Enterprise packages (`@medusajs/rbac`, `auth-oidc`, `audit`) | 2.23.1 | LicenseRef-Medusa-Enterprise (proprietary) | not installed: replaced by an empty MIT stub (`apps/medusa/stubs/medusa-enterprise`), guarded by a check in the image build and CI | none (the stub only throws if loaded) | low while the check holds, see finding 2 | [ENTERPRISE-LICENSE.md@v2.23.1](https://github.com/medusajs/medusa/blob/v2.23.1/ENTERPRISE-LICENSE.md) |
 | Orchard Core | 3.0.1 | BSD-3-Clause | extended with our modules (`src/OneBiz.Website.*`), not a fork | in process (`OneBiz.Website`) | low: keep notice, no endorsement | [LICENSE@v3.0.1](https://github.com/OrchardCMS/OrchardCore/blob/v3.0.1/LICENSE) |
 | Keycloak | `quay.io/keycloak/keycloak:26.8` | Apache-2.0 | as is (realm import, admin REST API) | separate container | low | [LICENSE.txt](https://github.com/keycloak/keycloak/blob/main/LICENSE.txt) |
 | PostgreSQL | `docker.io/library/postgres:18.6` | PostgreSQL | as is | separate container | low | [postgresql.org/about/licence](https://www.postgresql.org/about/licence/) |
@@ -67,14 +67,27 @@ is not open source; **high** = an obligation or fee we cannot meet as built.
    fork, to stay on an OSI license. The switch is configuration only: override the image of the `AddRedis` resource
    (`WithImage("valkey/valkey")` + `WithImageTag(...)`) or use the Aspire Valkey hosting integration; StackExchange.Redis
    and our code stay unchanged. Re-run the integration tests after the switch.
-2. **Medusa: MIT core, proprietary Enterprise packages in the image.** `@medusajs/medusa` 2.23.1 lists
-   `@medusajs/rbac`, `@medusajs/auth-oidc` and `@medusajs/audit` as dependencies, so `npm ci` copies them into our image.
-   Their LICENSE says you may "use, reproduce, modify, distribute, or otherwise exploit this software only under a
-   separate, valid commercial agreement with MedusaJS, Inc."; enabling an Enterprise feature flag counts as a
-   representation that you hold one. We do not register these modules or set their flags (`apps/medusa/medusa-config.ts`)
-   and the platform provides RBAC and SSO itself. **Action:** keep them disabled, add a CI check that fails if one of them
-   is configured, and before production either remove them from the image (if Medusa allows it) or get written
-   confirmation from Medusa that unused installed copies are fine. Earlier MIT releases stay MIT.
+2. **Medusa: MIT core, proprietary Enterprise packages kept out of the image.** `@medusajs/medusa` 2.23.1 lists
+   `@medusajs/rbac`, `@medusajs/auth-oidc` and `@medusajs/audit` as dependencies, so a plain `npm ci` would copy them
+   into our image. Their license allows use "only under a separate, valid commercial agreement with MedusaJS, Inc.";
+   enabling an Enterprise feature flag counts as a representation that you hold one. What we did: `apps/medusa/package.json`
+   maps the three names to a local empty stub (`file:stubs/medusa-enterprise`, MIT) as direct dependencies and as npm
+   `overrides`, so npm never downloads the real packages. The stub throws when loaded. Medusa loads these packages only
+   when a license key covers the feature (`load-internal.js` of the modules SDK, `define-config.js`), so it runs
+   without them: `medusa build` (server and admin), `db:migrate` on an empty database, seed, start, the admin API and the
+   admin SPA were checked. ENTERPRISE-LICENSE.md lists exactly these three paths and says everything outside them stays
+   MIT, including the middleware, workflows, types, module links and dashboard pages that integrate with them, so the
+   MIT code that mentions them is not a problem. We do not register these modules or set their flags
+   (`apps/medusa/medusa-config.ts`), and the platform provides RBAC and SSO itself. The return of the packages is
+   prevented three ways: the lock file and `overrides` pin the three names to the stub, the stub throws, and
+   `apps/medusa/license-check/check-enterprise-packages.mjs` runs in the Docker build (both stages, in the same `RUN` as
+   `npm ci`) and in CI (job `medusa`). It fails on a lock entry other than the stub link, on any `@medusajs/*` package
+   with a license other than MIT (so a fourth Enterprise package is noticed), and on an installed real copy or a license
+   file naming the "Medusa Enterprise Edition". **Condition:** re-check on every Medusa upgrade (see
+   `apps/medusa/README.md`). Written confirmation from Medusa for unused copies is no longer needed before production,
+   because there are none. The SBOM and Trivy report still list the three names without a version, as links to
+   `@onebiz/medusa-enterprise-stub` (MIT), because `@medusajs/medusa` declares them. Images built before this change
+   still contain the packages (local development images only; none was published). Earlier MIT releases stay MIT.
 3. **SixLabors.ImageSharp: Apache-2.0 only under a condition.** Six Labors Split License 1.0: Apache-2.0 applies if
    "You are consuming the Work in for use in software licensed under an Open Source or Source Available license", or
    "as a Transitive Package Dependency" ("any Work in Object form that is installed indirectly by a third party dependency
@@ -97,7 +110,7 @@ is not open source; **high** = an obligation or fee we cannot meet as built.
    xunit, Vite, Vitest, TypeScript, jsdom and Testing Library never run in production or ship in an artifact (except
    build output). Their licenses are permissive anyway.
 7. **No AGPL / SSPL / BSL item is triggered by network use.** The non-OSI or conditional items are Redis (finding 1,
-   RSALv2 / SSPL / AGPL), the Medusa Enterprise packages (finding 2, proprietary) and ImageSharp (finding 3, Split
+   RSALv2 / SSPL / AGPL), the Medusa Enterprise packages (finding 2, proprietary, replaced by a stub) and ImageSharp (finding 3, Split
    License); no other component in the tables is AGPL, SSPL, BSL or source-available. Keep it that way: CI should fail the license report on
    new AGPL, SSPL, BUSL, Commons Clause or unknown licenses unless an entry here allows them.
 

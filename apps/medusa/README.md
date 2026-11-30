@@ -53,3 +53,21 @@ therefore also read at run time (the Dockerfile sets it from the build argument)
 development; a production store would use an object storage provider.
 
 Local build: `npm ci && JWT_SECRET=x COOKIE_SECRET=x MEDUSA_BACKEND_URL=https://localhost:7008/apps/commerce npx medusa build`.
+
+## Enterprise packages
+
+`@medusajs/medusa` depends on `@medusajs/rbac`, `@medusajs/auth-oidc` and `@medusajs/audit`, which are proprietary
+(Medusa Enterprise). We have no license for them, so they are not installed: `package.json` maps the three names to the
+empty MIT package in `stubs/medusa-enterprise` (as direct dependencies and as `overrides`), and the stub throws if
+anything loads it. Medusa loads these packages only for a licensed feature, so the store runs without them.
+
+`license-check/check-enterprise-packages.mjs` fails if the lock file or the installed `node_modules` contains a real copy,
+or if any `@medusajs/*` package in the lock has a license other than MIT. The Docker build runs it after each
+`npm ci` (`--require-installed`), CI runs it and its tests (`node --test license-check/*.test.mjs`). Run it locally with
+`node license-check/check-enterprise-packages.mjs`.
+
+To upgrade Medusa: change the `@medusajs/*` versions in `package.json`, run `npm install`, then
+`node --test license-check/*.test.mjs && node license-check/check-enterprise-packages.mjs`. If the check reports a new
+`@medusajs/*` package with a non-MIT license, read its license first; add it to the stub mapping only if it is
+Enterprise, and never edit the check to allow it without that review. Then update `docs/oss-license-register.md` and
+verify the store still builds and starts (`medusa build`, `db:migrate`).

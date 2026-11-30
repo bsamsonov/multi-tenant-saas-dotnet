@@ -557,7 +557,7 @@ NuGet lock files carry no license data, so .NET licenses are tracked in [docs/os
   internal network and the realm-wide `tenant-admin` role.
 - [docs/oss-license-register.md](docs/oss-license-register.md): license and risk of every open-source component for a
   hosted SaaS; notable items are Redis 8 (RSALv2 / SSPL / AGPL, Valkey as the drop-in), the Medusa Enterprise packages
-  that `@medusajs/medusa` installs (proprietary, not enabled) and the ImageSharp Split License conditions.
+  that `@medusajs/medusa` depends on (proprietary, replaced by an empty stub and guarded by a check) and the ImageSharp Split License conditions.
 
 ## Roadmap
 
