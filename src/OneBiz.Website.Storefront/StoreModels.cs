@@ -8,6 +8,16 @@ public sealed record Price(decimal Amount, string CurrencyCode)
     /// <summary>Invariant display text such as "6.00 EUR".</summary>
     public string Format() =>
         string.Create(CultureInfo.InvariantCulture, $"{Amount:0.00} {CurrencyCode.ToUpperInvariant()}");
+
+    /// <summary>Invariant display text such as "€6.00" for the currencies with a well-known symbol, otherwise "6.00 USD".</summary>
+    public string FormatShort() =>
+        CurrencyCode.ToUpperInvariant() switch
+        {
+            "EUR" => string.Create(CultureInfo.InvariantCulture, $"€{Amount:0.00}"),
+            "USD" => string.Create(CultureInfo.InvariantCulture, $"${Amount:0.00}"),
+            "GBP" => string.Create(CultureInfo.InvariantCulture, $"£{Amount:0.00}"),
+            _ => Format(),
+        };
 }
 
 public sealed record StoreProduct(
@@ -16,7 +26,37 @@ public sealed record StoreProduct(
     string Title,
     string? Description,
     string? ThumbnailUrl,
-    Price? Price);
+    Price? Price)
+{
+    public IReadOnlyList<StoreVariant> Variants { get; init; } = [];
+
+    public IReadOnlyList<StoreCategory> Categories { get; init; } = [];
+
+    public IReadOnlyList<string> ImageUrls { get; init; } = [];
+
+    /// <summary>The thumbnail, or the first image when the product has no thumbnail.</summary>
+    public string? PhotoUrl => ThumbnailUrl ?? (ImageUrls.Count > 0 ? ImageUrls[0] : null);
+
+    // The lists compare by content, so two products read from the same data are equal.
+    public bool Equals(StoreProduct? other) =>
+        other is not null
+        && Id == other.Id
+        && Handle == other.Handle
+        && Title == other.Title
+        && Description == other.Description
+        && ThumbnailUrl == other.ThumbnailUrl
+        && Equals(Price, other.Price)
+        && Variants.SequenceEqual(other.Variants)
+        && Categories.SequenceEqual(other.Categories)
+        && ImageUrls.SequenceEqual(other.ImageUrls);
+
+    public override int GetHashCode() => HashCode.Combine(Id, Handle, Title, Description, ThumbnailUrl, Price);
+}
+
+/// <summary>One purchasable variant. <see cref="InStock"/> is null when the store API does not say.</summary>
+public sealed record StoreVariant(string Id, string Title, Price? Price, bool? InStock);
+
+public sealed record StoreCategory(string Name, string Handle);
 
 public enum StoreResultStatus
 {

@@ -11,3 +11,9 @@
     <span asp-validation-for="Limit"></span>
     <span class="hint">@T["Between 1 and 50."]</span>
 </div>
+<div class="mb-3">
+    <label asp-for="Category" class="form-label">@T["Category"]</label>
+    <input asp-for="Category" class="form-control" maxlength="100" />
+    <span asp-validation-for="Category"></span>
+    <span class="hint">@T["Optional category handle, for example bread. Empty shows all products."]</span>
+</div>

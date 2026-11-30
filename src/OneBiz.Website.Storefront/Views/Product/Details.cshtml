@@ -1,20 +1,91 @@
+@inherits OrchardCore.DisplayManagement.Razor.RazorPage<TModel>
+@using OneBiz.Website.Storefront
+@using OneBiz.Website.Storefront.ViewModels
+@addTagHelper *, Microsoft.AspNetCore.Mvc.TagHelpers
+@addTagHelper *, OrchardCore.DisplayManagement
 @model ProductPageViewModel
 @{
     var product = Model.Product;
+    var category = product.Categories.Count > 0 ? product.Categories[0] : null;
+    var soldOut = product.Variants.Count > 0 && product.Variants.All(v => v.InStock == false);
 }
-<article class="onebiz-product-page">
-    <h1>@product.Title</h1>
-    @if (product.ThumbnailUrl != null)
+<article class="onebiz-product-page shop-page shop-product">
+    <nav class="shop-breadcrumb" aria-label="@T["Breadcrumb"]">
+        <ol>
+            <li><a href="@Href("~/")">@T["Home"]</a></li>
+            <li><a href="@Href("~/products")">@T["Shop"]</a></li>
+            @if (category != null)
+            {
+                <li><a href="@Href("~/products?category=" + Uri.EscapeDataString(category.Handle))">@category.Name</a></li>
+            }
+            <li aria-current="page">@product.Title</li>
+        </ol>
+    </nav>
+    <div class="shop-product-layout">
+        <div class="shop-product-media">
+            @if (product.PhotoUrl != null)
+            {
+                <img class="onebiz-product-image" src="@product.PhotoUrl" alt="@product.Title" width="800" height="600" />
+            }
+            else
+            {
+                <span class="shop-card-media-empty shop-product-noimage" aria-hidden="true"></span>
+            }
+        </div>
+        <div class="shop-product-info">
+            <h1>@product.Title</h1>
+            @if (product.Price != null)
+            {
+                <p class="shop-product-price">@if (ShopHtml.HasPriceRange(product)) { <span class="shop-from">@T["From"] </span> }@ShopHtml.Price(product.Price, "onebiz-product-price")</p>
+            }
+            @if (!string.IsNullOrWhiteSpace(product.Description))
+            {
+                <p class="onebiz-product-description">@product.Description</p>
+            }
+            @if (product.Variants.Count > 0 && !soldOut)
+            {
+                <form method="post" action="@Href("~/cart/items")" class="shop-buy">
+                    @Html.AntiForgeryToken()
+                    @if (product.Variants.Count > 1)
+                    {
+                        <div class="shop-field">
+                            <label for="shop-variant">@T["Option"]</label>
+                            <select id="shop-variant" name="variantId">
+                                @foreach (var variant in product.Variants)
+                                {
+                                    <option value="@variant.Id" disabled="@(variant.InStock == false)">@(string.IsNullOrWhiteSpace(variant.Title) ? product.Title : variant.Title)@(variant.Price != null ? " - " + ShopHtml.PriceText(variant.Price) : "")@(variant.InStock == false ? " (sold out)" : "")</option>
+                                }
+                            </select>
+                        </div>
+                    }
+                    else
+                    {
+                        <input type="hidden" name="variantId" value="@product.Variants[0].Id" />
+                    }
+                    <div class="shop-field shop-field-narrow">
+                        <label for="shop-quantity">@T["Quantity"]</label>
+                        <input id="shop-quantity" name="quantity" type="number" inputmode="numeric" min="1" max="99" value="1" required />
+                    </div>
+                    <button type="submit" class="shop-btn">@T["Add to cart"]</button>
+                </form>
+            }
+            else if (soldOut)
+            {
+                <p class="shop-muted">@T["Sold out"]</p>
+            }
+            <p class="shop-back"><a href="@Href("~/")">@T["Back to the shop"]</a></p>
+        </div>
+    </div>
+    @if (Model.Related.Count > 0)
     {
-        <img class="onebiz-product-image" src="@product.ThumbnailUrl" alt="@product.Title" width="320" />
+        <section class="shop-section shop-related" aria-labelledby="shop-related-title">
+            <h2 id="shop-related-title" class="shop-section-title">@T["You may also like"]</h2>
+            <ul class="onebiz-products shop-grid">
+                @foreach (var related in Model.Related)
+                {
+                    @await DisplayAsync(await New.ShopProductCard(Product: related))
+                }
+            </ul>
+        </section>
     }
-    @if (product.Price != null)
-    {
-        <p class="onebiz-product-price">@product.Price.Format()</p>
-    }
-    @if (!string.IsNullOrWhiteSpace(product.Description))
-    {
-        <p class="onebiz-product-description">@product.Description</p>
-    }
-    <p><a href="@Href("~/")">@T["Back to the shop"]</a></p>
 </article>

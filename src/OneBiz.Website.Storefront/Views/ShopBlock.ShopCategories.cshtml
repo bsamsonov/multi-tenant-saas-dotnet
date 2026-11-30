@@ -1,0 +1,28 @@
+@model ShopBlockViewModel
+@if (Model.Tiles.Count > 0)
+{
+    <section class="shop-section shop-categories">
+        @if (!string.IsNullOrWhiteSpace(Model.Title))
+        {
+            <h2 class="shop-section-title">@Model.Title</h2>
+        }
+        <ul class="shop-tiles">
+            @foreach (var tile in Model.Tiles)
+            {
+                <li class="shop-tile">
+                    <a href="@Href("~/products?category=" + Uri.EscapeDataString(tile.Category.Handle))">
+                        @if (tile.PhotoUrl != null)
+                        {
+                            <img src="@tile.PhotoUrl" alt="" loading="lazy" width="640" height="480" />
+                        }
+                        else
+                        {
+                            <span class="shop-tile-empty" aria-hidden="true"></span>
+                        }
+                        <span class="shop-tile-name">@tile.Category.Name</span>
+                    </a>
+                </li>
+            }
+        </ul>
+    </section>
+}

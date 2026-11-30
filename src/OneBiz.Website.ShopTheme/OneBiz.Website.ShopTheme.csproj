@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+
+  <PropertyGroup>
+    <!-- Razor views of the theme are compiled into the theme assembly. -->
+    <AddRazorSupportForMvc>true</AddRazorSupportForMvc>
+    <!-- Raises vulnerable transitive Orchard Core dependencies via Directory.Packages.props without direct references. -->
+    <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="OrchardCore.Theme.Targets" />
+    <PackageReference Include="OrchardCore.Application.Cms.Targets"
+                      IncludeAssets="compile"
+                      PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The layout reads the shop chrome (brand, categories, cart counter) from the storefront module. -->
+    <ProjectReference Include="..\OneBiz.Website.Storefront\OneBiz.Website.Storefront.csproj" />
+  </ItemGroup>
+
+</Project>

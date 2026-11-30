@@ -1,0 +1,69 @@
+@model ConfirmationViewModel
+@{
+    var order = Model.Order;
+    var address = order.ShippingAddress;
+}
+<div class="shop-page shop-confirmation">
+    <h1 class="shop-page-title">@T["Thank you for your order"]</h1>
+    <div class="shop-notice-box" role="status">
+        @if (order.DisplayId != null)
+        {
+            <p class="shop-order-number">@T["Order number"] <strong>#@order.DisplayId</strong></p>
+        }
+        <p>@T["We have received your order."]@if (!string.IsNullOrWhiteSpace(order.Email)) { <text> @T["If we have a question about it, we will write to"] <strong>@order.Email</strong>.</text> }</p>
+    </div>
+    <div class="shop-cart-layout">
+        <section aria-labelledby="shop-conf-items">
+            <h2 id="shop-conf-items">@T["Your items"]</h2>
+            <ul class="shop-lines">
+                @foreach (var item in order.Items)
+                {
+                    <li class="shop-line">
+                        @if (item.ThumbnailUrl != null)
+                        {
+                            <img class="shop-line-photo" src="@item.ThumbnailUrl" alt="" width="96" height="72" loading="lazy" />
+                        }
+                        <div class="shop-line-main">
+                            <span class="shop-line-title">@item.ProductTitle</span>
+                            <span class="shop-muted">@item.Quantity &times; @order.Money(item.UnitPrice).FormatShort()</span>
+                        </div>
+                        <div class="shop-line-total">@order.Money(item.LineTotal).FormatShort()</div>
+                    </li>
+                }
+            </ul>
+            <h2>@T["What happens next"]</h2>
+            <ol class="shop-steps">
+                <li>@T["We prepare your order."]</li>
+                <li>@T["We deliver it to your address, and you pay when it arrives."]</li>
+                <li>@T["Keep your phone close in case the courier needs to reach you."]</li>
+            </ol>
+        </section>
+        <aside class="shop-summary" aria-labelledby="shop-conf-summary">
+            <h2 id="shop-conf-summary">@T["Summary"]</h2>
+            <dl class="shop-totals">
+                <div><dt>@T["Subtotal"]</dt><dd>@order.Money(order.ItemSubtotal).FormatShort()</dd></div>
+                @if (order.ShippingTotal > 0)
+                {
+                    <div><dt>@T["Delivery"]</dt><dd>@order.Money(order.ShippingTotal).FormatShort()</dd></div>
+                }
+                @if (order.TaxTotal > 0)
+                {
+                    <div><dt>@T["Tax"]</dt><dd>@order.Money(order.TaxTotal).FormatShort()</dd></div>
+                }
+                <div class="shop-total-row"><dt>@T["Total"]</dt><dd>@ShopHtml.Price(order.Money(order.Total), "shop-money")</dd></div>
+            </dl>
+            @if (address != null)
+            {
+                <h3>@T["Delivery address"]</h3>
+                <address class="shop-address">
+                    @address.FirstName @address.LastName<br />
+                    @address.Address1<br />
+                    @address.PostalCode @address.City<br />
+                    @ShopHtml.CountryName(address.CountryCode)
+                    @if (!string.IsNullOrWhiteSpace(address.Phone)) { <br /><span>@address.Phone</span> }
+                </address>
+            }
+            <p><a class="shop-btn shop-btn-block" href="@Href("~/products")">@T["Continue shopping"]</a></p>
+        </aside>
+    </div>
+</div>

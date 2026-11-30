@@ -1,0 +1,120 @@
+@model CheckoutPageViewModel
+@{
+    var form = Model.Form;
+    var cart = Model.Cart;
+    Func<string, string?> err = key => Model.Errors.ContainsKey(key) ? Model.Errors[key] : null;
+}
+<div class="shop-page shop-checkout">
+    <h1 class="shop-page-title">@T["Checkout"]</h1>
+    <div class="shop-messages" role="alert" aria-live="assertive">
+        @if (!string.IsNullOrEmpty(Model.FormError))
+        {
+            <p class="shop-message shop-message-error">@Model.FormError</p>
+        }
+        else if (Model.Errors.Count > 0)
+        {
+            <p class="shop-message shop-message-error">@T["Please correct the fields marked below."]</p>
+        }
+    </div>
+    <form method="post" action="@Href("~/checkout")" class="shop-checkout-layout" novalidate>
+        @Html.AntiForgeryToken()
+        <input type="hidden" name="ExpectedTotal" value="@form.ExpectedTotal" />
+        <input type="hidden" name="ExpectedOptionId" value="@form.ExpectedOptionId" />
+        <div class="shop-checkout-main">
+            <fieldset class="shop-fieldset">
+                <legend>@T["Contact"]</legend>
+                @await DisplayAsync(await New.ShopField(Name: "Email", Label: T["Email"].Value, Value: form.Email, Type: "email", Autocomplete: "email", Error: err("Email"), MaxLength: 254))
+                <div class="shop-field-row">
+                    @await DisplayAsync(await New.ShopField(Name: "FirstName", Label: T["First name"].Value, Value: form.FirstName, Autocomplete: "given-name", Error: err("FirstName"), MaxLength: 80))
+                    @await DisplayAsync(await New.ShopField(Name: "LastName", Label: T["Last name"].Value, Value: form.LastName, Autocomplete: "family-name", Error: err("LastName"), MaxLength: 80))
+                </div>
+                @await DisplayAsync(await New.ShopField(Name: "Phone", Label: T["Phone"].Value, Value: form.Phone, Type: "tel", Autocomplete: "tel", Error: err("Phone"), MaxLength: 30))
+            </fieldset>
+
+            <fieldset class="shop-fieldset">
+                <legend>@T["Delivery address"]</legend>
+                @await DisplayAsync(await New.ShopField(Name: "Address1", Label: T["Street address"].Value, Value: form.Address1, Autocomplete: "address-line1", Error: err("Address1"), MaxLength: 200))
+                <div class="shop-field-row">
+                    @await DisplayAsync(await New.ShopField(Name: "City", Label: T["City"].Value, Value: form.City, Autocomplete: "address-level2", Error: err("City"), MaxLength: 100))
+                    @await DisplayAsync(await New.ShopField(Name: "PostalCode", Label: T["Postal code"].Value, Value: form.PostalCode, Autocomplete: "postal-code", Error: err("PostalCode"), MaxLength: 20))
+                </div>
+                <div class="shop-field@(err("CountryCode") != null ? " shop-field-invalid" : "")">
+                    <label for="f-countrycode">@T["Country"]</label>
+                    <select id="f-countrycode" name="CountryCode" required aria-required="true" aria-describedby="@(err("CountryCode") != null ? "f-countrycode-error" : null)">
+                        @foreach (var country in Model.Countries)
+                        {
+                            <option value="@country.Code" selected="@(country.Code == form.CountryCode)">@country.Name</option>
+                        }
+                    </select>
+                    @if (err("CountryCode") != null)
+                    {
+                        <p class="shop-error" id="f-countrycode-error">@err("CountryCode")</p>
+                    }
+                </div>
+            </fieldset>
+
+            <fieldset class="shop-fieldset">
+                <legend>@T["Delivery"]</legend>
+                @if (Model.Options.Count == 0)
+                {
+                    <p class="shop-empty">@T["No delivery options are available right now."]</p>
+                }
+                @foreach (var option in Model.Options)
+                {
+                    <label class="shop-choice">
+                        <input type="radio" name="ShippingOptionId" value="@option.Id" checked="@(option.Id == form.ShippingOptionId)" required />
+                        <span class="shop-choice-text"><strong>@option.Name</strong>@if (!string.IsNullOrWhiteSpace(option.Description)) { <span class="shop-muted"> @option.Description</span> }</span>
+                        <span class="shop-choice-price">@(option.Amount > 0 ? cart.Money(option.Amount).FormatShort() : T["Free"].Value)</span>
+                    </label>
+                }
+                @if (err("ShippingOptionId") != null)
+                {
+                    <p class="shop-error">@err("ShippingOptionId")</p>
+                }
+            </fieldset>
+
+            <fieldset class="shop-fieldset">
+                <legend>@T["Payment"]</legend>
+                @foreach (var provider in Model.Providers)
+                {
+                    var note = ShopHtml.PaymentNote(provider.Id);
+                    <label class="shop-choice">
+                        <input type="radio" name="PaymentProviderId" value="@provider.Id" checked="@(provider.Id == form.PaymentProviderId)" required />
+                        <span class="shop-choice-text"><strong>@ShopHtml.PaymentLabel(provider.Id)</strong>@if (note != null) { <span class="shop-muted"> @note</span> }</span>
+                    </label>
+                }
+                @if (err("PaymentProviderId") != null)
+                {
+                    <p class="shop-error">@err("PaymentProviderId")</p>
+                }
+            </fieldset>
+        </div>
+
+        <aside class="shop-summary" aria-labelledby="shop-summary-title">
+            <h2 id="shop-summary-title">@T["Order summary"]</h2>
+            <ul class="shop-summary-items">
+                @foreach (var item in cart.Items)
+                {
+                    <li><span>@item.Quantity &times; @item.ProductTitle</span><span>@cart.Money(item.LineTotal).FormatShort()</span></li>
+                }
+            </ul>
+            <dl class="shop-totals">
+                <div><dt>@T["Subtotal"]</dt><dd>@cart.Money(cart.ItemSubtotal).FormatShort()</dd></div>
+                @{
+                    var selected = Model.Options.FirstOrDefault(o => o.Id == form.ShippingOptionId);
+                }
+                @if (selected != null)
+                {
+                    <div><dt>@T["Delivery"]</dt><dd>@(selected.Amount > 0 ? cart.Money(selected.Amount).FormatShort() : T["Free"].Value)</dd></div>
+                }
+                @if (cart.TaxTotal > 0)
+                {
+                    <div><dt>@T["Tax"]</dt><dd>@cart.Money(cart.TaxTotal).FormatShort()</dd></div>
+                }
+                <div class="shop-total-row"><dt>@T["Total"]</dt><dd>@ShopHtml.Price(cart.Money(Model.DisplayTotal), "shop-money")</dd></div>
+            </dl>
+            <button type="submit" class="shop-btn shop-btn-block" disabled="@(Model.Providers.Count == 0 || Model.Options.Count == 0)">@T["Place order"]</button>
+            <p class="shop-center"><a href="@Href("~/cart")">@T["Back to the cart"]</a></p>
+        </aside>
+    </form>
+</div>

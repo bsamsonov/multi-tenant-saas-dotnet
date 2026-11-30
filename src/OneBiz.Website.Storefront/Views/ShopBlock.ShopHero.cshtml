@@ -1,0 +1,40 @@
+@model ShopBlockViewModel
+@{
+    var button = ShopBlocks.Link(Href, Model.ButtonUrl);
+    var secondary = ShopBlocks.Link(Href, Model.SecondaryButtonUrl);
+}
+<section class="shop-hero">
+    <div class="shop-hero-inner">
+        <div class="shop-hero-text">
+            @if (!string.IsNullOrWhiteSpace(Model.Eyebrow))
+            {
+                <p class="shop-eyebrow">@Model.Eyebrow</p>
+            }
+            @if (!string.IsNullOrWhiteSpace(Model.Title))
+            {
+                <h1 class="shop-hero-title">@Model.Title</h1>
+            }
+            @if (!string.IsNullOrWhiteSpace(Model.Text))
+            {
+                <p class="shop-lead">@Model.Text</p>
+            }
+            @if ((button != null && !string.IsNullOrWhiteSpace(Model.ButtonText)) || (secondary != null && !string.IsNullOrWhiteSpace(Model.SecondaryButtonText)))
+            {
+                <p class="shop-actions">
+                    @if (button != null && !string.IsNullOrWhiteSpace(Model.ButtonText))
+                    {
+                        <a class="shop-btn" href="@button">@Model.ButtonText</a>
+                    }
+                    @if (secondary != null && !string.IsNullOrWhiteSpace(Model.SecondaryButtonText))
+                    {
+                        <a class="shop-btn shop-btn-secondary" href="@secondary">@Model.SecondaryButtonText</a>
+                    }
+                </p>
+            }
+        </div>
+        @if (Model.ImageUrl != null)
+        {
+            <div class="shop-hero-media"><img src="@ShopBlocks.Link(Href, Model.ImageUrl)" alt="" width="960" height="720" /></div>
+        }
+    </div>
+</section>

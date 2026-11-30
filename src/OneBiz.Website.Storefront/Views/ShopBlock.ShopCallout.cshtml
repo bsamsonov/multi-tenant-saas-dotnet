@@ -1,0 +1,18 @@
+@model ShopBlockViewModel
+@{
+    var button = ShopBlocks.Link(Href, Model.ButtonUrl);
+}
+<section class="shop-section shop-callout">
+    @if (!string.IsNullOrWhiteSpace(Model.Title))
+    {
+        <h2>@Model.Title</h2>
+    }
+    @if (!string.IsNullOrWhiteSpace(Model.Text))
+    {
+        <p>@Model.Text</p>
+    }
+    @if (button != null && !string.IsNullOrWhiteSpace(Model.ButtonText))
+    {
+        <p><a class="shop-btn" href="@button">@Model.ButtonText</a></p>
+    }
+</section>

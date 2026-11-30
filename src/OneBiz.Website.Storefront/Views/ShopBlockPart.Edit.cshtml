@@ -1,0 +1,73 @@
+@model OneBiz.Website.Storefront.Drivers.ShopBlockEditViewModel
+@{
+    bool Has(string field) { return Model.Fields.Contains(field); }
+}
+@if (Has("Eyebrow"))
+{
+    <div class="mb-3">
+        <label asp-for="Eyebrow" class="form-label">@T["Eyebrow"]</label>
+        <input asp-for="Eyebrow" class="form-control" maxlength="200" />
+        <span asp-validation-for="Eyebrow"></span>
+    </div>
+}
+@if (Has("Title"))
+{
+    <div class="mb-3">
+        <label asp-for="Title" class="form-label">@T["Title"]</label>
+        <input asp-for="Title" class="form-control" maxlength="200" />
+        <span asp-validation-for="Title"></span>
+    </div>
+}
+@if (Has("Text"))
+{
+    <div class="mb-3">
+        <label asp-for="Text" class="form-label">@T["Text"]</label>
+        <textarea asp-for="Text" class="form-control" rows="4" maxlength="1000"></textarea>
+        <span asp-validation-for="Text"></span>
+    </div>
+}
+@if (Has("Items"))
+{
+    <div class="mb-3">
+        <label asp-for="Items" class="form-label">@T["Items"]</label>
+        <textarea asp-for="Items" class="form-control" rows="5" maxlength="2000"></textarea>
+        <span class="hint">@T["Up to four lines, each as: Title | Text"]</span>
+        <span asp-validation-for="Items"></span>
+    </div>
+}
+@if (Has("ImageUrl"))
+{
+    <div class="mb-3">
+        <label asp-for="ImageUrl" class="form-label">@T["Image address"]</label>
+        <input asp-for="ImageUrl" class="form-control" maxlength="500" />
+        <span class="hint">@T["A site-relative address (starting with /) or a full http(s) address."]</span>
+        <span asp-validation-for="ImageUrl"></span>
+    </div>
+}
+@if (Has("ButtonText"))
+{
+    <div class="mb-3">
+        <label asp-for="ButtonText" class="form-label">@T["Button text"]</label>
+        <input asp-for="ButtonText" class="form-control" maxlength="200" />
+        <span asp-validation-for="ButtonText"></span>
+    </div>
+    <div class="mb-3">
+        <label asp-for="ButtonUrl" class="form-label">@T["Button address"]</label>
+        <input asp-for="ButtonUrl" class="form-control" maxlength="500" />
+        <span class="hint">@T["A site-relative address (starting with /), a #anchor on the page, or a full http(s) address."]</span>
+        <span asp-validation-for="ButtonUrl"></span>
+    </div>
+}
+@if (Has("SecondaryButtonText"))
+{
+    <div class="mb-3">
+        <label asp-for="SecondaryButtonText" class="form-label">@T["Second button text"]</label>
+        <input asp-for="SecondaryButtonText" class="form-control" maxlength="200" />
+        <span asp-validation-for="SecondaryButtonText"></span>
+    </div>
+    <div class="mb-3">
+        <label asp-for="SecondaryButtonUrl" class="form-label">@T["Second button address"]</label>
+        <input asp-for="SecondaryButtonUrl" class="form-control" maxlength="500" />
+        <span asp-validation-for="SecondaryButtonUrl"></span>
+    </div>
+}

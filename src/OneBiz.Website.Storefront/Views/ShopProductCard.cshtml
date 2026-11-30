@@ -1,0 +1,54 @@
+@* Views stay C# 8 compatible: in Development Orchard compiles module views at runtime. *@
+@{
+    StoreProduct product = Model.Product;
+    var hasLink = StorefrontHandles.IsValid(product.Handle);
+    var href = hasLink ? Href("~/products/" + Uri.EscapeDataString(product.Handle)) : null;
+    StoreVariant? single = product.Variants.Count == 1 ? product.Variants[0] : null;
+    var soldOut = single != null && single.InStock == false;
+}
+<li class="onebiz-product shop-card">
+    @if (product.PhotoUrl != null)
+    {
+        if (hasLink)
+        {
+            <a class="shop-card-media" href="@href" tabindex="-1" aria-hidden="true"><img class="onebiz-product-thumbnail" src="@product.PhotoUrl" alt="" loading="lazy" width="640" height="480" /></a>
+        }
+        else
+        {
+            <span class="shop-card-media"><img class="onebiz-product-thumbnail" src="@product.PhotoUrl" alt="" loading="lazy" width="640" height="480" /></span>
+        }
+    }
+    else
+    {
+        <span class="shop-card-media shop-card-media-empty" aria-hidden="true"></span>
+    }
+    <div class="shop-card-body">
+        @if (hasLink)
+        {
+            <a class="onebiz-product-title" href="@href">@product.Title</a>
+        }
+        else
+        {
+            <span class="onebiz-product-title">@product.Title</span>
+        }
+        @if (ShopHtml.HasPriceRange(product)) { <span class="shop-from">@T["From"] </span> }
+        @ShopHtml.Price(product.Price, "onebiz-product-price")
+        @if (single != null && !soldOut)
+        {
+            <form method="post" action="@Href("~/cart/items")" class="shop-card-form">
+                @Html.AntiForgeryToken()
+                <input type="hidden" name="variantId" value="@single.Id" />
+                <input type="hidden" name="quantity" value="1" />
+                <button type="submit" class="shop-btn shop-btn-small">@T["Add to cart"]<span class="shop-visually-hidden"> - @product.Title</span></button>
+            </form>
+        }
+        else if (soldOut)
+        {
+            <span class="shop-muted">@T["Sold out"]</span>
+        }
+        else if (hasLink && product.Variants.Count > 1)
+        {
+            <a class="shop-btn shop-btn-small shop-btn-secondary" href="@href">@T["Choose options"]<span class="shop-visually-hidden"> - @product.Title</span></a>
+        }
+    </div>
+</li>

@@ -1,0 +1,22 @@
+@model ShopBlockViewModel
+@if (Model.Highlights.Count > 0)
+{
+    <section class="shop-section shop-highlights">
+        @if (!string.IsNullOrWhiteSpace(Model.Title))
+        {
+            <h2 class="shop-section-title">@Model.Title</h2>
+        }
+        <ul class="shop-highlight-list">
+            @foreach (var item in Model.Highlights)
+            {
+                <li class="shop-highlight">
+                    <h3>@item.Title</h3>
+                    @if (item.Text != null)
+                    {
+                        <p>@item.Text</p>
+                    }
+                </li>
+            }
+        </ul>
+    </section>
+}

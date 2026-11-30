@@ -1,0 +1,62 @@
+@model ProductListViewModel
+@{
+    var current = Model.SelectedCategory;
+}
+<div class="shop-page">
+    <nav class="shop-breadcrumb" aria-label="@T["Breadcrumb"]">
+        <ol>
+            <li><a href="@Href("~/")">@T["Home"]</a></li>
+            @if (current != null)
+            {
+                <li><a href="@Href("~/products")">@T["Shop"]</a></li>
+                <li aria-current="page">@current.Name</li>
+            }
+            else
+            {
+                <li aria-current="page">@T["Shop"]</li>
+            }
+        </ol>
+    </nav>
+    <h1 class="shop-page-title">@(current != null ? current.Name : T["Shop"].Value)</h1>
+
+    @if (Model.Categories.Count > 0)
+    {
+        <nav class="shop-chips" aria-label="@T["Categories"]">
+            <a class="shop-chip" href="@Href("~/products")" aria-current="@(current == null ? "page" : null)">@T["All"]</a>
+            @foreach (var category in Model.Categories)
+            {
+                var isCurrent = current != null && current.Handle == category.Handle;
+                <a class="shop-chip" href="@Href("~/products?category=" + Uri.EscapeDataString(category.Handle))" aria-current="@(isCurrent ? "page" : null)">@category.Name</a>
+            }
+        </nav>
+    }
+
+    <form method="get" action="@Href("~/products")" class="shop-sort">
+        @if (current != null)
+        {
+            <input type="hidden" name="category" value="@current.Handle" />
+        }
+        <label for="shop-sort">@T["Sort by"]</label>
+        <select id="shop-sort" name="sort">
+            <option value="" selected="@(Model.Sort == null)">@T["Featured"]</option>
+            <option value="price-asc" selected="@(Model.Sort == "price-asc")">@T["Price, low to high"]</option>
+            <option value="price-desc" selected="@(Model.Sort == "price-desc")">@T["Price, high to low"]</option>
+            <option value="name" selected="@(Model.Sort == "name")">@T["Name"]</option>
+        </select>
+        <button type="submit" class="shop-btn shop-btn-small shop-btn-secondary">@T["Apply"]</button>
+    </form>
+
+    @if (Model.Products.Count == 0)
+    {
+        <p class="shop-empty">@T["There is nothing here yet."] <a href="@Href("~/products")">@T["See all products"]</a></p>
+    }
+    else
+    {
+        <ul class="onebiz-products shop-grid">
+            @foreach (var product in Model.Products)
+            {
+                @await DisplayAsync(await New.ShopProductCard(Product: product))
+            }
+        </ul>
+    }
+</div>

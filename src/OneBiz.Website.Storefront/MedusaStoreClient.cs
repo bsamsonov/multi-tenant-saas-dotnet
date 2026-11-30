@@ -12,7 +12,7 @@ public sealed class MedusaStoreClient(HttpClient httpClient, ILogger<MedusaStore
     public const int MaxLimit = 50;
     public const string PublishableKeyHeader = "x-publishable-api-key";
 
-    private const string ProductFields = "id,title,handle,description,thumbnail";
+    private const string ProductFields = "id,title,handle,description,thumbnail,*categories,*images,variants.id,variants.title";
 
     // Medusa rejects calculated prices without a pricing context, so they are requested only together with a region.
     private const string PriceField = ",variants.calculated_price";
@@ -194,11 +194,98 @@ public sealed class MedusaStoreClient(HttpClient httpClient, ILogger<MedusaStore
                 title,
                 GetString(element, "description") is { Length: > 0 } description ? description : null,
                 GetAbsoluteHttpUrl(element, "thumbnail"),
-                GetLowestPrice(element)));
+                GetLowestPrice(element))
+            {
+                Variants = ParseVariants(element),
+                Categories = ParseCategories(element),
+                ImageUrls = ParseImageUrls(element),
+            });
         }
 
         return result;
     }
+
+    private static List<StoreVariant> ParseVariants(JsonElement product)
+    {
+        var result = new List<StoreVariant>();
+        if (!product.TryGetProperty("variants", out var variants) || variants.ValueKind != JsonValueKind.Array)
+        {
+            return result;
+        }
+
+        foreach (var variant in variants.EnumerateArray())
+        {
+            if (variant.ValueKind != JsonValueKind.Object || GetString(variant, "id") is not { Length: > 0 } id || !StoreIds.IsValid(id))
+            {
+                continue;
+            }
+
+            bool? inStock = null;
+            if (variant.TryGetProperty("inventory_quantity", out var quantity) && quantity.ValueKind == JsonValueKind.Number && quantity.TryGetInt64(out var count))
+            {
+                var backorder = variant.TryGetProperty("allow_backorder", out var allow) && allow.ValueKind == JsonValueKind.True;
+                var managed = !variant.TryGetProperty("manage_inventory", out var manage) || manage.ValueKind != JsonValueKind.False;
+                inStock = !managed || backorder || count > 0;
+            }
+
+            result.Add(new StoreVariant(id, GetString(variant, "title") ?? string.Empty, GetVariantPrice(variant), inStock));
+        }
+
+        // Cheapest first: the preselected option is then the one whose price the page shows. The sort is stable.
+        return [.. result.OrderBy(v => v.Price is null).ThenBy(v => v.Price?.Amount)];
+    }
+
+    private static List<StoreCategory> ParseCategories(JsonElement product)
+    {
+        var result = new List<StoreCategory>();
+        if (!product.TryGetProperty("categories", out var categories) || categories.ValueKind != JsonValueKind.Array)
+        {
+            return result;
+        }
+
+        foreach (var category in categories.EnumerateArray())
+        {
+            if (category.ValueKind == JsonValueKind.Object
+                && GetString(category, "name") is { Length: > 0 } name
+                && GetString(category, "handle") is { } handle
+                && StorefrontHandles.IsValid(handle)
+                && result.All(c => c.Handle != handle))
+            {
+                result.Add(new StoreCategory(name, handle));
+            }
+        }
+
+        return result;
+    }
+
+    private static List<string> ParseImageUrls(JsonElement product)
+    {
+        var result = new List<string>();
+        if (!product.TryGetProperty("images", out var images) || images.ValueKind != JsonValueKind.Array)
+        {
+            return result;
+        }
+
+        foreach (var image in images.EnumerateArray())
+        {
+            if (image.ValueKind == JsonValueKind.Object && GetAbsoluteHttpUrl(image, "url") is { } url)
+            {
+                result.Add(url);
+            }
+        }
+
+        return result;
+    }
+
+    private static Price? GetVariantPrice(JsonElement variant) =>
+        variant.TryGetProperty("calculated_price", out var calculated)
+        && calculated.ValueKind == JsonValueKind.Object
+        && calculated.TryGetProperty("calculated_amount", out var amountElement)
+        && amountElement.ValueKind == JsonValueKind.Number
+        && amountElement.TryGetDecimal(out var amount)
+        && GetString(calculated, "currency_code") is { Length: > 0 } currency
+            ? new Price(amount, currency)
+            : null;
 
     private static Price? GetLowestPrice(JsonElement product)
     {

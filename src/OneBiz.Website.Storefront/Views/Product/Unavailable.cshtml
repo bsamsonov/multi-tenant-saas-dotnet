@@ -1,5 +1,5 @@
 @model StoreMessageViewModel
-<article class="onebiz-product-page">
-    <p>@Model.Message</p>
-    <p><a href="@Href("~/")">@T["Back to the shop"]</a></p>
+<article class="onebiz-product-page shop-page shop-notice">
+    <p role="alert">@Model.Message</p>
+    <p><a class="shop-btn shop-btn-secondary" href="@Href("~/")">@T["Back to the shop"]</a></p>
 </article>

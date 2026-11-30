@@ -1,8 +1,15 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using OneBiz.Website.Provisioning;
 using OneBiz.Website.Storefront.Drivers;
+using OneBiz.Website.Storefront.Settings;
+using OrchardCore.DisplayManagement.Handlers;
+using OrchardCore.Navigation;
+using OrchardCore.Settings;
 using OrchardCore.ContentManagement;
 using OrchardCore.ContentManagement.Display.ContentDisplay;
 using OrchardCore.Data.Migration;
@@ -35,8 +42,35 @@ public sealed class Startup(IConfiguration configuration, ShellSettings shellSet
             .AddServiceDiscovery();
         services.AddScoped<StorefrontCatalog>();
 
+        // Cart and checkout writes use their own client: writes are never retried (the retry handler only repeats GETs).
+        services.AddHttpClient<MedusaCartClient>((provider, client) =>
+                client.Timeout = provider.GetRequiredService<IOptions<StorefrontOptions>>().Value.EffectiveRequestTimeout)
+            .AddHttpMessageHandler(() => new TransientRetryHandler())
+            .AddServiceDiscovery();
+        services.AddScoped<ShopCookies>();
+        services.AddScoped<CartService>();
+        services.AddScoped<ShopChrome>();
+        services.AddScoped<IDemoShopSeeder, DemoShopSeeder>();
+
+        services.AddScoped<IDisplayDriver<ISite>, ShopSettingsDisplayDriver>();
+        services.AddNavigationProvider<ShopAdminMenu>();
+
         services.AddContentPart<ProductGridPart>()
             .UseDisplayDriver<ProductGridPartDisplayDriver>();
+        services.AddContentPart<ShopBlockPart>()
+            .UseDisplayDriver<ShopBlockPartDisplayDriver>();
         services.AddDataMigration<Migrations>();
+    }
+
+    public override void Configure(IApplicationBuilder app, IEndpointRouteBuilder routes, IServiceProvider serviceProvider)
+    {
+        if (shellSettings.IsDefaultShell())
+        {
+            return;
+        }
+
+        // A bodiless error status (a 404 for an unknown address, a 400 for a missing antiforgery token) gets a page in the site
+        // theme; the status code stays the original one. Responses that already have a body are left alone.
+        app.UseMiddleware<ShopErrorPageMiddleware>(routes);
     }
 }

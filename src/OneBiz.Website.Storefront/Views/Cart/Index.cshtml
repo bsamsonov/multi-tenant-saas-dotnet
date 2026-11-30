@@ -1,0 +1,85 @@
+@model CartPageViewModel
+@{
+    var cart = Model.Cart;
+}
+<div class="shop-page shop-cart">
+    <h1 class="shop-page-title">@T["Your cart"]</h1>
+    <div class="shop-messages" role="status" aria-live="polite">
+        @if (!string.IsNullOrEmpty(Model.Message))
+        {
+            <p class="shop-message">@Model.Message</p>
+        }
+    </div>
+    @if (cart == null || cart.Items.Count == 0)
+    {
+        <div class="shop-empty-state">
+            <p class="shop-empty">@T["Your cart is empty."]</p>
+            <p><a class="shop-btn" href="@Href("~/products")">@T["Browse the shop"]</a></p>
+        </div>
+    }
+    else
+    {
+        <div class="shop-cart-layout">
+            <ul class="shop-lines">
+                @foreach (var item in cart.Items)
+                {
+                    <li class="shop-line">
+                        @if (item.ThumbnailUrl != null)
+                        {
+                            <img class="shop-line-photo" src="@item.ThumbnailUrl" alt="" width="96" height="72" loading="lazy" />
+                        }
+                        else
+                        {
+                            <span class="shop-line-photo shop-card-media-empty" aria-hidden="true"></span>
+                        }
+                        <div class="shop-line-main">
+                            @if (item.ProductHandle != null)
+                            {
+                                <a class="shop-line-title" href="@Href("~/products/" + Uri.EscapeDataString(item.ProductHandle))">@item.ProductTitle</a>
+                            }
+                            else
+                            {
+                                <span class="shop-line-title">@item.ProductTitle</span>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(item.VariantTitle) && item.VariantTitle != item.ProductTitle && item.VariantTitle != "Default" && item.VariantTitle != "Default variant")
+                            {
+                                <span class="shop-muted">@item.VariantTitle</span>
+                            }
+                            <span class="shop-muted">@cart.Money(item.UnitPrice).FormatShort() @T["each"]</span>
+                            <div class="shop-line-actions">
+                                <form method="post" action="@Href("~/cart/items/" + Uri.EscapeDataString(item.Id))" class="shop-qty-form">
+                                    @Html.AntiForgeryToken()
+                                    <label for="qty-@item.Id">@T["Quantity"]<span class="shop-visually-hidden"> - @item.ProductTitle</span></label>
+                                    <input id="qty-@item.Id" name="quantity" type="number" inputmode="numeric" min="0" max="99" value="@item.Quantity" required />
+                                    <button type="submit" class="shop-btn shop-btn-small shop-btn-secondary">@T["Update"]</button>
+                                </form>
+                                <form method="post" action="@Href("~/cart/items/" + Uri.EscapeDataString(item.Id) + "/remove")">
+                                    @Html.AntiForgeryToken()
+                                    <button type="submit" class="shop-link-button">@T["Remove"]<span class="shop-visually-hidden"> - @item.ProductTitle</span></button>
+                                </form>
+                            </div>
+                        </div>
+                        <div class="shop-line-total">@cart.Money(item.LineTotal).FormatShort()</div>
+                    </li>
+                }
+            </ul>
+            <aside class="shop-summary" aria-labelledby="shop-summary-title">
+                <h2 id="shop-summary-title">@T["Order summary"]</h2>
+                <dl class="shop-totals">
+                    <div><dt>@T["Subtotal"]</dt><dd>@ShopHtml.Price(cart.Money(cart.ItemSubtotal), "shop-money")</dd></div>
+                    @if (cart.ShippingTotal > 0)
+                    {
+                        <div><dt>@T["Delivery"]</dt><dd>@cart.Money(cart.ShippingTotal).FormatShort()</dd></div>
+                    }
+                    @if (cart.TaxTotal > 0)
+                    {
+                        <div><dt>@T["Tax"]</dt><dd>@cart.Money(cart.TaxTotal).FormatShort()</dd></div>
+                    }
+                </dl>
+                <p class="shop-muted">@T["Delivery is chosen at checkout."]</p>
+                <a class="shop-btn shop-btn-block" href="@Href("~/checkout")">@T["Checkout"]</a>
+                <p class="shop-center"><a href="@Href("~/products")">@T["Continue shopping"]</a></p>
+            </aside>
+        </div>
+    }
+</div>

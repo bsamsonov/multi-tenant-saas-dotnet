@@ -1,0 +1,26 @@
+@model ShopBlockViewModel
+@{
+    var button = ShopBlocks.Link(Href, Model.ButtonUrl);
+}
+<section class="shop-section shop-story" id="story">
+    <div class="shop-story-inner">
+        @if (Model.ImageUrl != null)
+        {
+            <div class="shop-story-media"><img src="@ShopBlocks.Link(Href, Model.ImageUrl)" alt="" loading="lazy" width="800" height="600" /></div>
+        }
+        <div class="shop-story-text">
+            @if (!string.IsNullOrWhiteSpace(Model.Title))
+            {
+                <h2>@Model.Title</h2>
+            }
+            @if (!string.IsNullOrWhiteSpace(Model.Text))
+            {
+                <p>@Model.Text</p>
+            }
+            @if (button != null && !string.IsNullOrWhiteSpace(Model.ButtonText))
+            {
+                <p><a class="shop-btn shop-btn-secondary" href="@button">@Model.ButtonText</a></p>
+            }
+        </div>
+    </div>
+</section>

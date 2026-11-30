@@ -1,0 +1,26 @@
+@* Views stay C# 8 compatible: in Development Orchard compiles theme views at runtime. *@
+@using OrchardCore.ContentManagement
+@{
+    ContentItem contentItem = Model.ContentItem;
+    // The landing page has its own large headline: its title is not repeated above it.
+    var isHome = Context.Request.Path == "/" || Context.Request.Path == string.Empty;
+    var typeClass = contentItem.ContentType.ToLowerInvariant();
+}
+<article class="content-item @typeClass">
+    @if (!isHome && Model.Header != null)
+    {
+        <header class="shop-content-header">@await DisplayAsync(Model.Header)</header>
+    }
+    @if (Model.Meta != null)
+    {
+        @await DisplayAsync(Model.Meta)
+    }
+    @if (Model.Content != null)
+    {
+        <div class="shop-content-body">@await DisplayAsync(Model.Content)</div>
+    }
+    @if (Model.Footer != null)
+    {
+        <footer class="shop-content-footer">@await DisplayAsync(Model.Footer)</footer>
+    }
+</article>

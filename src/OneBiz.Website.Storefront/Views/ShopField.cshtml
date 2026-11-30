@@ -1,0 +1,19 @@
+@{
+    string name = Model.Name;
+    string label = Model.Label;
+    string value = Model.Value;
+    string type = Model.Type ?? "text";
+    string autocomplete = Model.Autocomplete;
+    string error = Model.Error;
+    int maxLength = Model.MaxLength ?? 200;
+    var id = "f-" + name.ToLowerInvariant();
+}
+<div class="shop-field@(error != null ? " shop-field-invalid" : "")">
+    <label for="@id">@label</label>
+    <input id="@id" name="@name" type="@type" value="@value" maxlength="@maxLength" autocomplete="@autocomplete" required aria-required="true"
+           aria-invalid="@(error != null ? "true" : null)" aria-describedby="@(error != null ? id + "-error" : null)" />
+    @if (error != null)
+    {
+        <p class="shop-error" id="@(id + "-error")">@error</p>
+    }
+</div>

@@ -33,13 +33,14 @@
         "OrchardCore.Menu",
         "OrchardCore.Resources",
         "TheTheme",
+        "OneBiz.Website.ShopTheme",
         "TheAdmin"
       ]
     },
     {
       "name": "themes",
       "admin": "TheAdmin",
-      "site": "TheTheme"
+      "site": "OneBiz.Website.ShopTheme"
     },
     {
       "name": "ContentDefinition",
@@ -119,10 +120,42 @@
             "SetHomepage": true
           },
           "HtmlBodyPart": {
-            "Html": "<p>Your OneBiz storefront is ready to customize.</p>"
+            "Html": ""
           },
           "FlowPart": {
             "Widgets": [
+              {
+                "ContentItemId": "4onebizstorefronthero00001",
+                "ContentType": "ShopHero",
+                "DisplayText": "Shop hero",
+                "Latest": true,
+                "Published": true,
+                "ShopBlockPart": {
+                  "Eyebrow": "Welcome",
+                  "Title": "Welcome to our shop",
+                  "Text": "Browse what we have and order online. Your order is placed in a few simple steps.",
+                  "ButtonText": "Shop now",
+                  "ButtonUrl": "/products"
+                },
+                "FlowMetadata": {
+                  "Alignment": 0,
+                  "Size": 100
+                }
+              },
+              {
+                "ContentItemId": "4onebizstorefrontcats00001",
+                "ContentType": "ShopCategories",
+                "DisplayText": "Shop categories",
+                "Latest": true,
+                "Published": true,
+                "ShopBlockPart": {
+                  "Title": "Shop by category"
+                },
+                "FlowMetadata": {
+                  "Alignment": 0,
+                  "Size": 100
+                }
+              },
               {
                 "ContentItemId": "4onebizstorefrontgrid00001",
                 "ContentType": "ProductGrid",

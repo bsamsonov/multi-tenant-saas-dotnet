@@ -16,6 +16,7 @@ using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using OneBiz.Website.Provisioning;
 using OneBiz.Website.Storefront;
 using OrchardCore.Autoroute.Models;
 using OrchardCore.ContentManagement;
@@ -29,7 +30,7 @@ using Testcontainers.PostgreSql;
 namespace OneBiz.Website.Tests;
 
 /// <summary>An in-process Medusa Store API stub on a random loopback port, bound to one publishable key.</summary>
-internal sealed class StubMedusaStore : IAsyncDisposable
+internal sealed partial class StubMedusaStore : IAsyncDisposable
 {
     private readonly string _publishableKey;
     private readonly ConcurrentQueue<string> _requests = new();
@@ -61,6 +62,11 @@ internal sealed class StubMedusaStore : IAsyncDisposable
         app.Use(async (context, next) =>
         {
             _requests.Enqueue(context.Request.Path + context.Request.QueryString.Value);
+            if (await RecordAndSimulateFailureAsync(context))
+            {
+                return;
+            }
+
             if (Fail)
             {
                 context.Response.StatusCode = StatusCodes.Status500InternalServerError;
@@ -79,7 +85,20 @@ internal sealed class StubMedusaStore : IAsyncDisposable
 
         app.MapGet("/store/regions", () => Results.Json(new
         {
-            regions = new[] { new { id = "reg_stub", name = "Europe", currency_code = "eur" } },
+            regions = new[]
+            {
+                new
+                {
+                    id = RegionId,
+                    name = "Europe",
+                    currency_code = "eur",
+                    countries = new[]
+                    {
+                        new { iso_2 = "al", display_name = "Albania" },
+                        new { iso_2 = "de", display_name = "Germany" },
+                    },
+                },
+            },
         }));
 
         app.MapGet("/store/products", (HttpContext context) =>
@@ -103,12 +122,21 @@ internal sealed class StubMedusaStore : IAsyncDisposable
                     handle = p.Handle,
                     description = p.Description,
                     thumbnail = p.Thumbnail,
-                    variants = regionId == "reg_stub"
-                        ? new[] { new { calculated_price = new { calculated_amount = p.Price, currency_code = "eur" } } }
-                        : [],
+                    categories = p.Categories.Select(c => new { id = "pcat_" + c, name = CategoryName(c), handle = c }),
+                    images = p.Thumbnail is null ? [] : new[] { new { url = p.Thumbnail } },
+                    variants = p.EffectiveVariants.Select((v, index) => new
+                    {
+                        id = VariantId(p, index),
+                        title = v.Title,
+                        calculated_price = regionId == RegionId
+                            ? new { calculated_amount = v.Price, currency_code = "eur" }
+                            : null,
+                    }),
                 });
             return Results.Json(new { products, count = products.Count() });
         });
+
+        MapCartApi(app);
 
         await app.StartAsync();
         _app = app;
@@ -124,7 +152,18 @@ internal sealed class StubMedusaStore : IAsyncDisposable
     }
 }
 
-internal sealed record StubProduct(string Handle, string Title, decimal Price, string? Description = null, string? Thumbnail = null);
+internal sealed record StubProduct(string Handle, string Title, decimal Price, string? Description = null, string? Thumbnail = null)
+{
+    /// <summary>Category handles of the product.</summary>
+    public string[] Categories { get; init; } = [];
+
+    /// <summary>The variants; one default variant with the product price when not set.</summary>
+    public StubVariant[]? Variants { get; init; }
+
+    public StubVariant[] EffectiveVariants => Variants ?? [new StubVariant("Default", Price)];
+}
+
+internal sealed record StubVariant(string Title, decimal Price, int Stock = 100);
 
 public sealed class StorefrontFixture : IAsyncLifetime
 {
@@ -137,6 +176,7 @@ public sealed class StorefrontFixture : IAsyncLifetime
     public const string KeyB = "pk_store_b";
     public const string KeyBroken = "pk_store_broken";
     public const string KeyHtml = "pk_store_html";
+    public const string KeyShop = "pk_store_shop";
 
     /// <summary>The service-discovery name of store B, resolved from configuration (services:medusa-b:http:0).</summary>
     public const string StoreBDiscoveryUrl = "http://medusa-b";
@@ -176,6 +216,22 @@ public sealed class StorefrontFixture : IAsyncLifetime
             "https://cdn.test/h.png?a=1&b=\"2\""),
         new StubProduct("café-noir", "Cafe Noir", 3m));
 
+    /// <summary>A store with categories, one product with two variants and one with little stock, for the catalog, cart and checkout tests.</summary>
+    internal StubMedusaStore StoreShop { get; } = new(
+        KeyShop,
+        new StubProduct("sourdough-loaf", "Sourdough loaf", 6m, "Slow bread.", "https://cdn.test/shop/sourdough.jpg") { Categories = ["bread"] },
+        new StubProduct("country-rye", "Country rye", 5.5m, "Dark rye.", "https://cdn.test/shop/rye.jpg") { Categories = ["bread"] },
+        new StubProduct("butter-croissant", "Butter croissant", 2.5m, "Flaky.", "https://cdn.test/shop/croissant.jpg") { Categories = ["pastry"] },
+        new StubProduct("html-bun", "<script>alert('bun')</script> Tom & \"Jerry\" bun", 3m, "<img src=x onerror=alert('d')>") { Categories = ["pastry"] },
+        new StubProduct("apple-tart", "Apple tart", 12m, "Tart.", "https://cdn.test/shop/tart.jpg")
+        {
+            Categories = ["cakes-cookies"],
+            Variants = [new StubVariant("Large", 18m), new StubVariant("Small", 12m)],
+        },
+        new StubProduct("last-cake", "Last cake", 20m, "Only two left.") { Categories = ["cakes-cookies"], Variants = [new StubVariant("Whole", 20m, Stock: 2)] });
+
+    internal FaultyDemoShopRunner DemoRunner { get; } = new();
+
     internal CapturingLoggerProvider Logs => _logs;
 
     public WebApplicationFactory<Program> Factory =>
@@ -183,7 +239,7 @@ public sealed class StorefrontFixture : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
-        await Task.WhenAll(StoreA.StartAsync(), StoreB.StartAsync(), StoreBroken.StartAsync(), StoreHtml.StartAsync(), _postgres.StartAsync());
+        await Task.WhenAll(StoreA.StartAsync(), StoreB.StartAsync(), StoreBroken.StartAsync(), StoreHtml.StartAsync(), StoreShop.StartAsync(), _postgres.StartAsync());
 
         var root = new WebApplicationFactory<Program>();
         var factory = root.WithWebHostBuilder(builder =>
@@ -195,9 +251,13 @@ public sealed class StorefrontFixture : IAsyncLifetime
             builder.UseSetting("OneBiz:Provisioning:Authority", Issuer);
             // Aspire supplies this entry for the stores the website references; here it points the name at the stub.
             builder.UseSetting("services:medusa-b:http:0", StoreB.Url);
+            builder.UseSetting("OneBiz:DemoShop:Sites:0", "demo-shop");
+            builder.UseSetting("OneBiz:DemoShop:Sites:1", "demo-retry");
+            builder.UseSetting("OneBiz:DemoShop:Sites:2", "demo-fail");
             builder.ConfigureLogging(logging => logging.AddProvider(_logs));
             builder.ConfigureServices(services =>
             {
+                services.AddSingleton<IDemoShopRunner>(provider => DemoRunner.Wrap(new DemoShopRunner(provider.GetRequiredService<IShellHost>())));
                 services.PostConfigure<ShellOptions>(options => options.ShellsApplicationDataPath = _appDataPath);
                 services.Configure<JwtBearerOptions>("OneBizProvisioning", options =>
                 {
@@ -246,6 +306,7 @@ public sealed class StorefrontFixture : IAsyncLifetime
         await StoreB.DisposeAsync();
         await StoreBroken.DisposeAsync();
         await StoreHtml.DisposeAsync();
+        await StoreShop.DisposeAsync();
         await _postgres.DisposeAsync();
 
         if (Directory.Exists(_appDataPath))
@@ -303,7 +364,17 @@ public sealed class StorefrontFixture : IAsyncLifetime
         });
 }
 
-public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixture<StorefrontFixture>
+/// <summary>
+/// One host and one PostgreSQL container for every storefront test class (catalog, shop, landing); the classes run one after the other.
+/// </summary>
+[CollectionDefinition(StorefrontTestGroup.Name)]
+public sealed class StorefrontTestGroup : ICollectionFixture<StorefrontFixture>
+{
+    public const string Name = "Storefront";
+}
+
+[Collection(StorefrontTestGroup.Name)]
+public sealed class StorefrontHostTests(StorefrontFixture fixture)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -562,5 +633,35 @@ public sealed class StorefrontHostTests(StorefrontFixture fixture) : IClassFixtu
             var features = tenant.ServiceProvider.GetRequiredService<IShellFeaturesManager>();
             Assert.Contains(await features.GetEnabledFeaturesAsync(), f => f.Id == "OneBiz.Website.Storefront");
         });
+    }
+}
+
+/// <summary>The demo shop runner of the host with a switch: the next N attempts for a shell fail before anything is written.</summary>
+internal sealed class FaultyDemoShopRunner : IDemoShopRunner
+{
+    private readonly ConcurrentDictionary<string, int> _failures = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, int> _attempts = new(StringComparer.Ordinal);
+    private IDemoShopRunner? _inner;
+
+    public FaultyDemoShopRunner Wrap(IDemoShopRunner inner)
+    {
+        _inner = inner;
+        return this;
+    }
+
+    public void FailNext(string shellName, int times = 1) => _failures[shellName] = times;
+
+    public int Attempts(string shellName) => _attempts.GetValueOrDefault(shellName);
+
+    public async Task ApplyAsync(string shellName)
+    {
+        _attempts.AddOrUpdate(shellName, 1, (_, n) => n + 1);
+        if (_failures.TryGetValue(shellName, out var remaining) && remaining > 0)
+        {
+            _failures[shellName] = remaining - 1;
+            throw new InvalidOperationException("Simulated demo shop failure.");
+        }
+
+        await _inner!.ApplyAsync(shellName);
     }
 }

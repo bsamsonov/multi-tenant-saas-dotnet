@@ -49,7 +49,28 @@ public sealed class StorefrontCatalog(
             () => client.GetProductAsync(connection, handle, cancellationToken));
     }
 
-    private async Task<StoreConnection?> GetConnectionAsync()
+    /// <summary>All products of the store (up to <see cref="MedusaStoreClient.MaxLimit"/>), in the store's order.</summary>
+    public Task<StoreResult<IReadOnlyList<StoreProduct>>> GetAllProductsAsync(CancellationToken cancellationToken) =>
+        GetProductsAsync(MedusaStoreClient.MaxLimit, cancellationToken);
+
+    /// <summary>The categories that at least one product belongs to, in order of first appearance.</summary>
+    public static IReadOnlyList<StoreCategory> CategoriesOf(IEnumerable<StoreProduct> products) =>
+        products.SelectMany(p => p.Categories).DistinctBy(c => c.Handle, StringComparer.Ordinal).ToList();
+
+    public static IReadOnlyList<StoreProduct> InCategory(IEnumerable<StoreProduct> products, string? categoryHandle) =>
+        categoryHandle is null
+            ? products.ToList()
+            : products.Where(p => p.Categories.Any(c => string.Equals(c.Handle, categoryHandle, StringComparison.Ordinal))).ToList();
+
+    public static IReadOnlyList<StoreProduct> Sort(IEnumerable<StoreProduct> products, string? sort) => sort switch
+    {
+        "price-asc" => products.OrderBy(p => p.Price is null).ThenBy(p => p.Price?.Amount).ToList(),
+        "price-desc" => products.OrderBy(p => p.Price is null).ThenByDescending(p => p.Price?.Amount).ToList(),
+        "name" => products.OrderBy(p => p.Title, StringComparer.InvariantCultureIgnoreCase).ToList(),
+        _ => products.ToList(),
+    };
+
+    public async Task<StoreConnection?> GetConnectionAsync()
     {
         var site = await siteService.GetSiteSettingsAsync();
         return site.TryGet<OneBizCommerceSettings>(out var settings)

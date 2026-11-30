@@ -36,11 +36,13 @@ internal sealed partial class SiteProvisioningService(
     IHttpContextAccessor httpContextAccessor,
     IServiceProvider serviceProvider,
     IConfiguration configuration,
+    IDemoShopRunner demoShopRunner,
     ILogger<SiteProvisioningService> logger)
 {
     public const string StorefrontRecipeName = "OneBizStorefront";
     public const string SsoFeatureId = "OneBiz.Website.Sso";
     public const string StorefrontFeatureId = "OneBiz.Website.Storefront";
+    public const string DemoShopSitesConfigKey = "OneBiz:DemoShop:Sites";
     public const string ExternalAuthenticationFeatureId = "OrchardCore.Users.ExternalAuthentication";
     public const string SitesDomainConfigKey = "OneBiz:Sites:Domain";
     private const string SiteNameSettingKey = "OneBizSiteName";
@@ -93,8 +95,9 @@ internal sealed partial class SiteProvisioningService(
             }
 
             await EnsureSsoFeaturesEnabledAsync(shellName);
-        await EnsureStorefrontFeatureEnabledAsync(shellName);
+            await EnsureStorefrontFeatureEnabledAsync(shellName);
             await ApplySiteSettingsAsync(shellName, name, commerce);
+            await TryApplyDemoShopAsync(slug, shellName);
             LogSiteCreated(logger, slug, shellName);
             return SitePutOutcome.Ok(new SiteProvisioningResponse(slug, name, "running", Created: true));
         }
@@ -121,8 +124,9 @@ internal sealed partial class SiteProvisioningService(
             }
 
             await EnsureSsoFeaturesEnabledAsync(shellName);
-        await EnsureStorefrontFeatureEnabledAsync(shellName);
+            await EnsureStorefrontFeatureEnabledAsync(shellName);
             await ApplySiteSettingsAsync(shellName, name, commerce);
+            await TryApplyDemoShopAsync(slug, shellName);
             LogSiteCreated(logger, slug, shellName);
             return SitePutOutcome.Ok(new SiteProvisioningResponse(slug, name, "running", Created: true));
         }
@@ -152,6 +156,7 @@ internal sealed partial class SiteProvisioningService(
         await EnsureSsoFeaturesEnabledAsync(shellName);
         await EnsureStorefrontFeatureEnabledAsync(shellName);
         await ApplySiteSettingsAsync(shellName, name, commerce);
+        await TryApplyDemoShopAsync(slug, shellName);
         return SitePutOutcome.Ok(new SiteProvisioningResponse(slug, name, "running", Created: false));
     }
 
@@ -428,29 +433,60 @@ internal sealed partial class SiteProvisioningService(
         });
     }
 
-    private async Task EnsureStorefrontFeatureEnabledAsync(string shellName)
+    /// <summary>
+    /// For a slug listed in <c>OneBiz:DemoShop:Sites</c>: enables the shop theme and has the storefront module write the demo shop,
+    /// exactly once (the seeder stores a marker in the site settings as its last step). A failure is logged and does not fail the
+    /// PUT; the next PUT tries again because no marker was written.
+    /// </summary>
+    private async Task TryApplyDemoShopAsync(string slug, string shellName)
+    {
+        if (!IsDemoShopSite(slug))
+        {
+            return;
+        }
+
+        try
+        {
+            await demoShopRunner.ApplyAsync(shellName);
+        }
+#pragma warning disable CA1031 // A demo shop failure must never fail the provisioning call.
+        catch (Exception ex)
+#pragma warning restore CA1031
+        {
+            LogDemoShopFailed(logger, ex, slug, shellName);
+        }
+    }
+
+    private bool IsDemoShopSite(string slug) =>
+        (configuration.GetSection(DemoShopSitesConfigKey).Get<string[]>() ?? [])
+            .Any(s => string.Equals(s?.Trim(), slug, StringComparison.OrdinalIgnoreCase));
+
+    private async Task EnsureStorefrontFeatureEnabledAsync(string shellName) =>
+        await EnsureFeatureEnabledAsync(shellName, StorefrontFeatureId);
+
+    private async Task EnsureFeatureEnabledAsync(string shellName, string featureId)
     {
         var shellScope = await shellHost.GetScopeAsync(shellName);
         await shellScope.UsingAsync(async scope =>
         {
             var featuresManager = scope.ServiceProvider.GetRequiredService<IShellFeaturesManager>();
             var enabledFeatures = await featuresManager.GetEnabledFeaturesAsync();
-            if (enabledFeatures.Any(f => string.Equals(f.Id, StorefrontFeatureId, StringComparison.Ordinal)))
+            if (enabledFeatures.Any(f => string.Equals(f.Id, featureId, StringComparison.Ordinal)))
             {
                 return;
             }
 
             var availableFeatures = await featuresManager.GetAvailableFeaturesAsync();
-            var storefrontFeatures = availableFeatures
-                .Where(f => string.Equals(f.Id, StorefrontFeatureId, StringComparison.Ordinal))
+            var wanted = availableFeatures
+                .Where(f => string.Equals(f.Id, featureId, StringComparison.Ordinal))
                 .ToArray();
-            if (storefrontFeatures.Length == 0)
+            if (wanted.Length == 0)
             {
-                throw new InvalidOperationException($"Feature '{StorefrontFeatureId}' is not available for shell '{shellName}'.");
+                throw new InvalidOperationException($"Feature '{featureId}' is not available for shell '{shellName}'.");
             }
 
             // Sites created before the storefront module existed get the widget type through the feature migration.
-            await featuresManager.EnableFeaturesAsync(storefrontFeatures, force: true);
+            await featuresManager.EnableFeaturesAsync(wanted, force: true);
         });
     }
 
@@ -653,6 +689,9 @@ internal sealed partial class SiteProvisioningService(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to allocate an unused table prefix for website tenant {Slug} (shell {ShellName}) after {MaxAttempts} attempts.")]
     private static partial void LogTablePrefixAttemptsExhausted(ILogger logger, string slug, string shellName, int maxAttempts);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The demo shop of site {Slug} (shell {ShellName}) could not be applied; the next provisioning call tries again.")]
+    private static partial void LogDemoShopFailed(ILogger logger, Exception exception, string slug, string shellName);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Setup recipe {RecipeName} was not found while provisioning tenant {Slug}.")]
     private static partial void LogRecipeMissing(ILogger logger, string recipeName, string slug);

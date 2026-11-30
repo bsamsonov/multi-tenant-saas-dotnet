@@ -40,6 +40,7 @@ public sealed class Startup(IConfiguration configuration) : StartupBase
 
         services.AddSetup();
         services.TryAddSingleton<ITablePrefixGenerator, RandomTablePrefixGenerator>();
+        services.TryAddSingleton<IDemoShopRunner, DemoShopRunner>();
         services.AddScoped<SiteProvisioningService>();
         services.AddSingleton<MissingAuthorityWarning>();
 

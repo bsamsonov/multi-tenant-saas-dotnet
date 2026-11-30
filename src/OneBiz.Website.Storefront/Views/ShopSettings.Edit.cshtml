@@ -1,0 +1,45 @@
+@model OneBiz.Website.Storefront.Settings.ShopSettingsViewModel
+<div class="mb-3">
+    <label asp-for="BrandName" class="form-label">@T["Brand name"]</label>
+    <input asp-for="BrandName" class="form-control" maxlength="120" />
+    <span class="hint">@T["Shown in the header and footer. When empty the site name is used."]</span>
+    <span asp-validation-for="BrandName"></span>
+</div>
+<div class="mb-3">
+    <label asp-for="Tagline" class="form-label">@T["Tagline"]</label>
+    <input asp-for="Tagline" class="form-control" maxlength="120" />
+    <span asp-validation-for="Tagline"></span>
+</div>
+<div class="mb-3">
+    <label asp-for="Announcement" class="form-label">@T["Announcement"]</label>
+    <input asp-for="Announcement" class="form-control" maxlength="240" />
+    <span class="hint">@T["A short line in the strip above the header."]</span>
+    <span asp-validation-for="Announcement"></span>
+</div>
+<div class="mb-3">
+    <label asp-for="About" class="form-label">@T["About"]</label>
+    <textarea asp-for="About" class="form-control" rows="4" maxlength="1000"></textarea>
+    <span class="hint">@T["Shown in the footer."]</span>
+    <span asp-validation-for="About"></span>
+</div>
+<div class="mb-3">
+    <label asp-for="Email" class="form-label">@T["Email"]</label>
+    <input asp-for="Email" class="form-control" maxlength="120" />
+    <span asp-validation-for="Email"></span>
+</div>
+<div class="mb-3">
+    <label asp-for="Phone" class="form-label">@T["Phone"]</label>
+    <input asp-for="Phone" class="form-control" maxlength="120" />
+    <span asp-validation-for="Phone"></span>
+</div>
+<div class="mb-3">
+    <label asp-for="Address" class="form-label">@T["Address"]</label>
+    <input asp-for="Address" class="form-control" maxlength="240" />
+    <span asp-validation-for="Address"></span>
+</div>
+<div class="mb-3">
+    <label asp-for="OpeningHours" class="form-label">@T["Opening hours"]</label>
+    <input asp-for="OpeningHours" class="form-control" maxlength="240" />
+    <span class="hint">@T["Use / for a new line, for example Mon-Sat 7:00-19:00 / Sun 8:00-14:00."]</span>
+    <span asp-validation-for="OpeningHours"></span>
+</div>

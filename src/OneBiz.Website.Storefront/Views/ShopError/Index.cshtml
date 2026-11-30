@@ -1,0 +1,10 @@
+@model ShopErrorViewModel
+<div class="shop-page shop-error-page">
+    <p class="shop-eyebrow">@Model.Status</p>
+    <h1 class="shop-page-title">@Model.Title</h1>
+    <p class="shop-lead">@Model.Message</p>
+    <p class="shop-actions">
+        <a class="shop-btn" href="@Href("~/")">@T["Back to the shop"]</a>
+        <a class="shop-btn shop-btn-secondary" href="@Href("~/products")">@T["Browse products"]</a>
+    </p>
+</div>

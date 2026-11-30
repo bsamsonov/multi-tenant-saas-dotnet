@@ -5196,18 +5196,6 @@
           "ZString": "2.6.0"
         }
       },
-      "OrchardCore.Theme.Targets": {
-        "type": "Transitive",
-        "resolved": "3.0.1",
-        "contentHash": "QDzVW/IwvWSJqIrLzsU25VdnGnJQodR7jFKYYk/+3lbe2Dsx5/pA0HYGW+lLkBDI9W4Dl9F/j3N7iHjkwjV1zw==",
-        "dependencies": {
-          "AnyAscii": "0.3.3",
-          "JsonPath.Net": "2.2.0",
-          "Microsoft.IO.RecyclableMemoryStream": "3.0.1",
-          "OrchardCore.Module.Targets": "3.0.1",
-          "ZString": "2.6.0"
-        }
-      },
       "OrchardCore.Themes": {
         "type": "Transitive",
         "resolved": "3.0.1",
@@ -6258,6 +6246,19 @@
         "contentHash": "McuXGjBJDL/Cown2PxfUQysK98MZG7ZDjO/IKUtaAx8t1m0PB0d+QtJC79RFTVipMhRIwjJiULNOp0OGfZbvwg==",
         "dependencies": {
           "OpenTelemetry.Api": "[1.18.0, 2.0.0)"
+        }
+      },
+      "OrchardCore.Theme.Targets": {
+        "type": "CentralTransitive",
+        "requested": "[3.0.1, )",
+        "resolved": "3.0.1",
+        "contentHash": "QDzVW/IwvWSJqIrLzsU25VdnGnJQodR7jFKYYk/+3lbe2Dsx5/pA0HYGW+lLkBDI9W4Dl9F/j3N7iHjkwjV1zw==",
+        "dependencies": {
+          "AnyAscii": "0.3.3",
+          "JsonPath.Net": "2.2.0",
+          "Microsoft.IO.RecyclableMemoryStream": "3.0.1",
+          "OrchardCore.Module.Targets": "3.0.1",
+          "ZString": "2.6.0"
         }
       },
       "SixLabors.ImageSharp": {

@@ -1,0 +1,135 @@
+@* Views stay C# 8 compatible: in Development Orchard compiles theme views at runtime. *@
+@using System.ComponentModel.DataAnnotations
+@inject ShopChrome Chrome
+@{
+    var chrome = await Chrome.GetAsync();
+    var isHome = Context.Request.Path == "/" || Context.Request.Path == string.Empty;
+    var emailOk = chrome.Email != null && new EmailAddressAttribute().IsValid(chrome.Email);
+    var phoneDigits = chrome.Phone == null ? string.Empty : new string(chrome.Phone.Where(c => char.IsAsciiDigit(c) || c == '+').ToArray());
+    var initial = chrome.BrandName.Length > 0 ? chrome.BrandName.Substring(0, 1).ToUpperInvariant() : "S";
+    var cssVersion = "2";
+}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    @if (isHome)
+    {
+        <title>@chrome.BrandName@(chrome.Tagline == null ? "" : " - " + chrome.Tagline)</title>
+    }
+    else
+    {
+        <title>@RenderTitleSegments(chrome.BrandName)</title>
+    }
+    <link rel="icon" type="image/svg+xml" href="@Href("~/OneBiz.Website.ShopTheme/favicon.svg")" />
+    <resources type="Meta" />
+    <link rel="stylesheet" href="@Href("~/OneBiz.Website.ShopTheme/css/shop.css?v=" + cssVersion)" />
+    <resources type="HeadLink" />
+    <resources type="Stylesheet" />
+    <resources type="HeadScript" />
+</head>
+<body class="shop-body">
+    <a class="shop-skip" href="#main">Skip to the content</a>
+    @if (chrome.Announcement != null)
+    {
+        <div class="shop-topstrip"><p>@chrome.Announcement</p></div>
+    }
+    <header class="shop-header">
+        <div class="shop-header-inner">
+            <a class="shop-brand" href="@Href("~/")">
+                <span class="shop-brand-mark" aria-hidden="true">@initial</span>
+                <span class="shop-brand-text">
+                    <span class="shop-brand-name">@chrome.BrandName</span>
+                    @if (chrome.Tagline != null)
+                    {
+                        <span class="shop-brand-tagline">@chrome.Tagline</span>
+                    }
+                </span>
+            </a>
+            <nav class="shop-nav" aria-label="Main">
+                <ul>
+                    <li><a href="@Href("~/products")">Shop</a></li>
+                    @foreach (var category in chrome.Categories)
+                    {
+                        <li><a href="@Href("~/products?category=" + Uri.EscapeDataString(category.Handle))">@category.Name</a></li>
+                    }
+                    <li><a href="@Href("~/#story")">Our story</a></li>
+                </ul>
+            </nav>
+            <a class="shop-cart-link" href="@Href("~/cart")">
+                <svg class="shop-cart-icon" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M3 4h2l2.4 11.2a1 1 0 0 0 1 .8h8.9a1 1 0 0 0 1-.8L20 8H6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /><circle cx="9.5" cy="20" r="1.4" fill="currentColor" /><circle cx="17" cy="20" r="1.4" fill="currentColor" /></svg>
+                <span class="shop-cart-label">Cart</span>
+                @if (chrome.CartCount > 0)
+                {
+                    <span class="shop-cart-count" aria-hidden="true">@chrome.CartCount</span>
+                    <span class="shop-visually-hidden">(@chrome.CartCount items)</span>
+                }
+            </a>
+        </div>
+    </header>
+    <main id="main" class="shop-main" tabindex="-1">
+        <div class="shop-notifications" aria-live="polite">
+            @await RenderSectionAsync("Messages", required: false)
+        </div>
+        @if (!isHome)
+        {
+            @await RenderSectionAsync("Header", required: false)
+        }
+        @await RenderBodyAsync()
+    </main>
+    <footer class="shop-footer">
+        <div class="shop-footer-inner">
+            <div class="shop-footer-block">
+                <p class="shop-footer-brand">@chrome.BrandName</p>
+                @if (chrome.About != null)
+                {
+                    <p>@chrome.About</p>
+                }
+            </div>
+            @if (chrome.Email != null || chrome.Phone != null || chrome.Address != null)
+            {
+                <div class="shop-footer-block">
+                    <h2>Contact</h2>
+                    <ul>
+                        @if (chrome.Address != null)
+                        {
+                            <li>@chrome.Address</li>
+                        }
+                        @if (chrome.Phone != null)
+                        {
+                            <li>@if (phoneDigits.Length >= 5) { <a href="tel:@phoneDigits">@chrome.Phone</a> } else { @chrome.Phone }</li>
+                        }
+                        @if (chrome.Email != null)
+                        {
+                            <li>@if (emailOk) { <a href="mailto:@chrome.Email">@chrome.Email</a> } else { @chrome.Email }</li>
+                        }
+                    </ul>
+                </div>
+            }
+            @if (chrome.OpeningHours.Count > 0)
+            {
+                <div class="shop-footer-block">
+                    <h2>Opening hours</h2>
+                    <ul>
+                        @foreach (var line in chrome.OpeningHours)
+                        {
+                            <li>@line</li>
+                        }
+                    </ul>
+                </div>
+            }
+            <div class="shop-footer-block">
+                <h2>Links</h2>
+                <ul>
+                    <li><a href="@Href("~/products")">Shop</a></li>
+                    <li><a href="@Href("~/#story")">Our story</a></li>
+                    <li><a href="@Href("~/cart")">Your cart</a></li>
+                </ul>
+            </div>
+        </div>
+    </footer>
+    <script src="@Href("~/OneBiz.Website.ShopTheme/js/shop.js?v=" + cssVersion)" defer></script>
+    <resources type="FootScript" />
+</body>
+</html>
