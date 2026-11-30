@@ -129,6 +129,7 @@ internal sealed partial class StubMedusaStore
             var order = new StubOrder { Id = "order_" + Guid.NewGuid().ToString("N")[..20], DisplayId = ++_orderCounter, Cart = cart };
             Orders[order.Id] = order;
             cart.OrderId = order.Id;
+            cart.PaymentCollectionId ??= "paycol_" + Guid.NewGuid().ToString("N")[..20];
         }
     }
 

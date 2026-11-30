@@ -1419,6 +1419,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         using var browser = await OpenAsync();
         await AddAsync(browser, "sourdough-loaf");
         var cart = Store.LatestCart;
+        Store.ResetRecording();
         Store.FailNext("POST", path.Replace("{cart}", cart.Id, StringComparison.Ordinal), status, then: () => Store.CompleteElsewhere(cart));
 
         var answer = await CheckoutAsync(browser);
@@ -1426,6 +1427,25 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         Assert.Equal(HttpStatusCode.SeeOther, answer.Status);
         Assert.Equal("/checkout/confirmation", answer.Location);
         Assert.Single(Store.Orders.Values, o => o.Cart.Id == cart.Id);
+        if (path == "/store/payment-collections")
+        {
+            // No payment write goes to the collection of the order that exists.
+            Assert.DoesNotContain(Store.Calls, c => c.Method == "POST" && c.PathAndQuery.EndsWith("/payment-sessions", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public async Task APaymentCollectionThatAConcurrentSubmitCreatesIsReusedAfterA409()
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        var cart = Store.LatestCart;
+        Store.FailNext("POST", "/store/payment-collections", 409, then: () => cart.PaymentCollectionId = "paycol_01CONCURRENT0001");
+
+        var answer = await CheckoutAsync(browser);
+
+        Assert.Equal("/checkout/confirmation", answer.Location);
+        Assert.Contains(Store.Calls, c => c.PathAndQuery == "/store/payment-collections/paycol_01CONCURRENT0001/payment-sessions");
     }
 
     [Theory]

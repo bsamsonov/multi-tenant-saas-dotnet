@@ -162,8 +162,9 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
             if (created.Status is CartCallStatus.Rejected or CartCallStatus.Unavailable)
             {
                 // A concurrent submit of the same form may have created the collection a moment ago: read it from the cart.
+                // A cart that is completed already gets no payment write: the caller finishes on its order.
                 var current = await GetCartAsync(connection, cart.Id, cancellationToken);
-                if (current.IsSuccess && current.Value!.PaymentCollectionId is { } existing)
+                if (current.IsSuccess && !current.Value!.Completed && current.Value.PaymentCollectionId is { } existing)
                 {
                     created = new CartCall<string>(CartCallStatus.Success, existing);
                 }
