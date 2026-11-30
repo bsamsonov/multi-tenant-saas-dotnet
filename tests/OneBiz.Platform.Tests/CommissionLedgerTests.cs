@@ -23,19 +23,19 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
 
         await HandleAsync(new CommerceOrderPlaced(
             Guid.CreateVersion7(), slug, placedAt,
-            new CommerceOrderPlacedPayload(orderId, 1, "buyer@example.test", "eur", 24.845m, null)));
+            new CommerceOrderPlacedPayload(orderId, 1, "buyer@example.test", "eur", 12.422m, null)));
 
         var firstEventId = Guid.CreateVersion7();
         var firstCaptureAt = new DateTimeOffset(2026, 11, 10, 10, 5, 0, TimeSpan.Zero);
         await HandleAsync(new CommercePaymentCaptured(
             firstEventId, slug, firstCaptureAt,
-            new CommercePaymentCapturedPayload("pay_round_down", orderId, 12.345m, "eur", firstCaptureAt)));
+            new CommercePaymentCapturedPayload("pay_round_down", orderId, 6.172m, "eur", firstCaptureAt)));
 
         var secondEventId = Guid.CreateVersion7();
         var secondCaptureAt = new DateTimeOffset(2026, 11, 10, 10, 6, 0, TimeSpan.Zero);
         await HandleAsync(new CommercePaymentCaptured(
             secondEventId, slug, secondCaptureAt,
-            new CommercePaymentCapturedPayload("pay_midpoint", orderId, 12.50m, "eur", secondCaptureAt)));
+            new CommercePaymentCapturedPayload("pay_midpoint", orderId, 6.25m, "eur", secondCaptureAt)));
 
         await using var owner = factory.CreateOwnerContext();
         var entries = await owner.CommissionEntries.IgnoreQueryFilters()
@@ -49,9 +49,9 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
         Assert.Equal("pay_round_down", entries[0].PaymentId);
         Assert.Equal(orderId, entries[0].OrderId);
         Assert.Equal("eur", entries[0].CurrencyCode);
-        Assert.Equal(12.345m, entries[0].CapturedAmount);
+        Assert.Equal(6.172m, entries[0].CapturedAmount);
         Assert.Equal(PlanCatalog.Free, entries[0].PlanCode);
-        Assert.Equal(1.00m, entries[0].RatePercent);
+        Assert.Equal(2.00m, entries[0].RatePercent);
         Assert.Equal(0.12m, entries[0].CommissionAmount);
         Assert.Equal(new DateOnly(2026, 11, 1), entries[0].Period);
         Assert.Equal(firstCaptureAt, entries[0].CapturedAt);
@@ -59,9 +59,9 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
 
         Assert.Equal(secondEventId, entries[1].SourceEventId);
         Assert.Equal("pay_midpoint", entries[1].PaymentId);
-        Assert.Equal(12.50m, entries[1].CapturedAmount);
+        Assert.Equal(6.25m, entries[1].CapturedAmount);
         Assert.Equal(PlanCatalog.Free, entries[1].PlanCode);
-        Assert.Equal(1.00m, entries[1].RatePercent);
+        Assert.Equal(2.00m, entries[1].RatePercent);
         Assert.Equal(0.13m, entries[1].CommissionAmount);
     }
 
@@ -100,12 +100,12 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
         Assert.Equal(firstCapture.EventId, entries[0].SourceEventId);
         Assert.Equal(paymentId, entries[0].PaymentId);
         Assert.Equal(10.00m, entries[0].CapturedAmount);
-        Assert.Equal(0.10m, entries[0].CommissionAmount);
+        Assert.Equal(0.20m, entries[0].CommissionAmount);
 
         Assert.Equal(secondPartialCapture.EventId, entries[1].SourceEventId);
         Assert.Equal(paymentId, entries[1].PaymentId);
         Assert.Equal(20.00m, entries[1].CapturedAmount);
-        Assert.Equal(0.20m, entries[1].CommissionAmount);
+        Assert.Equal(0.40m, entries[1].CommissionAmount);
     }
 
     [Fact]
@@ -127,7 +127,7 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
                 .SingleAsync(e => e.TenantId == tenantId && e.SourceEventId == eventId, Ct);
             Assert.Equal(paymentId, entry.PaymentId);
             Assert.Equal(orderId, entry.OrderId);
-            Assert.Equal(0.25m, entry.CommissionAmount);
+            Assert.Equal(0.50m, entry.CommissionAmount);
         }
 
         // Projecting the order later drains the pending capture without creating a second ledger row.
@@ -184,16 +184,16 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
         Assert.Equal(3, entries.Count);
 
         Assert.Equal(PlanCatalog.Free, entries[beforeEventId].PlanCode);
-        Assert.Equal(1.00m, entries[beforeEventId].RatePercent);
-        Assert.Equal(1.00m, entries[beforeEventId].CommissionAmount);
+        Assert.Equal(2.00m, entries[beforeEventId].RatePercent);
+        Assert.Equal(2.00m, entries[beforeEventId].CommissionAmount);
 
         Assert.Equal(PlanCatalog.Growth, entries[afterEventId].PlanCode);
-        Assert.Equal(0.50m, entries[afterEventId].RatePercent);
-        Assert.Equal(0.50m, entries[afterEventId].CommissionAmount);
+        Assert.Equal(1.00m, entries[afterEventId].RatePercent);
+        Assert.Equal(1.00m, entries[afterEventId].CommissionAmount);
 
         Assert.Equal(PlanCatalog.Free, entries[lateHistoricalEventId].PlanCode);
-        Assert.Equal(1.00m, entries[lateHistoricalEventId].RatePercent);
-        Assert.Equal(1.00m, entries[lateHistoricalEventId].CommissionAmount);
+        Assert.Equal(2.00m, entries[lateHistoricalEventId].RatePercent);
+        Assert.Equal(2.00m, entries[lateHistoricalEventId].CommissionAmount);
     }
 
     [Fact]
@@ -217,8 +217,8 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
         var entry = await owner.CommissionEntries.IgnoreQueryFilters()
             .SingleAsync(e => e.TenantId == tenantId, Ct);
         Assert.Equal(PlanCatalog.Free, entry.PlanCode);
-        Assert.Equal(1.00m, entry.RatePercent);
-        Assert.Equal(1.00m, entry.CommissionAmount);
+        Assert.Equal(2.00m, entry.RatePercent);
+        Assert.Equal(2.00m, entry.CommissionAmount);
     }
 
     [Fact]
@@ -291,8 +291,8 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
         var entry = await owner.CommissionEntries.IgnoreQueryFilters()
             .SingleAsync(e => e.TenantId == tenantId && e.SourceEventId == eventId, Ct);
         Assert.Equal(PlanCatalog.Growth, entry.PlanCode);
-        Assert.Equal(0.50m, entry.RatePercent);
-        Assert.Equal(0.50m, entry.CommissionAmount);
+        Assert.Equal(1.00m, entry.RatePercent);
+        Assert.Equal(1.00m, entry.CommissionAmount);
     }
 
     [Fact]
@@ -330,17 +330,17 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
 
         await HandleAsync(new CommercePaymentCaptured(
             Guid.CreateVersion7(), slug, octLastSecond,
-            new CommercePaymentCapturedPayload("pay_oct", "ord_oct", 12.50m, "eur", octLastSecond)));
+            new CommercePaymentCapturedPayload("pay_oct", "ord_oct", 6.25m, "eur", octLastSecond)));
         await HandleAsync(new CommercePaymentCaptured(
             Guid.CreateVersion7(), slug, novFirstSecond,
             new CommercePaymentCapturedPayload("pay_nov_usd", "ord_nov_1", 20.00m, "usd", novFirstSecond)));
-        // Two 12.50 EUR captures round individually to 0.13 each; statement total must be 0.26, not round(25 * 1%) = 0.25.
+        // Two 6.25 EUR captures round individually to 0.13 each; statement total must be 0.26, not round(12.50 * 2%) = 0.25.
         await HandleAsync(new CommercePaymentCaptured(
             Guid.CreateVersion7(), slug, novMid1,
-            new CommercePaymentCapturedPayload("pay_nov_eur_1", "ord_nov_2", 12.50m, "eur", novMid1)));
+            new CommercePaymentCapturedPayload("pay_nov_eur_1", "ord_nov_2", 6.25m, "eur", novMid1)));
         await HandleAsync(new CommercePaymentCaptured(
             Guid.CreateVersion7(), slug, novMid2,
-            new CommercePaymentCapturedPayload("pay_nov_eur_2", "ord_nov_3", 12.50m, "eur", novMid2)));
+            new CommercePaymentCapturedPayload("pay_nov_eur_2", "ord_nov_3", 6.25m, "eur", novMid2)));
         await HandleAsync(new CommercePaymentCaptured(
             Guid.CreateVersion7(), slug, decFirstSecond,
             new CommercePaymentCapturedPayload("pay_dec", "ord_dec", 50.00m, "eur", decFirstSecond)));
@@ -355,16 +355,16 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
         Assert.Equal(new SubscriptionSummaryDto(PlanCatalog.Free, 0m), novStatement.Subscription);
         Assert.Equal(
             [
-                new CurrencySummaryDto("eur", 25.00m, 0.26m, 2),
-                new CurrencySummaryDto("usd", 20.00m, 0.20m, 1),
+                new CurrencySummaryDto("eur", 12.50m, 0.26m, 2),
+                new CurrencySummaryDto("usd", 20.00m, 0.40m, 1),
             ],
             novStatement.Commissions);
         Assert.Equal(["pay_nov_eur_2", "pay_nov_eur_1", "pay_nov_usd"], novStatement.Entries.Select(e => e.PaymentId));
         Assert.Equal("ord_nov_3", novStatement.Entries[0].OrderId);
         Assert.Equal("eur", novStatement.Entries[0].CurrencyCode);
-        Assert.Equal(12.50m, novStatement.Entries[0].CapturedAmount);
+        Assert.Equal(6.25m, novStatement.Entries[0].CapturedAmount);
         Assert.Equal(PlanCatalog.Free, novStatement.Entries[0].PlanCode);
-        Assert.Equal(1.00m, novStatement.Entries[0].RatePercent);
+        Assert.Equal(2.00m, novStatement.Entries[0].RatePercent);
         Assert.Equal(0.13m, novStatement.Entries[0].CommissionAmount);
         Assert.Equal(novMid2, novStatement.Entries[0].CapturedAt);
 
@@ -372,14 +372,14 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
             new Uri("/api/billing/statement?period=2026-10", UriKind.Relative), Ct);
         Assert.NotNull(octStatement);
         Assert.Equal("2026-10", octStatement.Period);
-        Assert.Equal([new CurrencySummaryDto("eur", 12.50m, 0.13m, 1)], octStatement.Commissions);
+        Assert.Equal([new CurrencySummaryDto("eur", 6.25m, 0.13m, 1)], octStatement.Commissions);
         Assert.Equal(["pay_oct"], octStatement.Entries.Select(e => e.PaymentId));
 
         var decStatement = await client.GetFromJsonAsync<StatementDto>(
             new Uri("/api/billing/statement?period=2026-12", UriKind.Relative), Ct);
         Assert.NotNull(decStatement);
         Assert.Equal("2026-12", decStatement.Period);
-        Assert.Equal([new CurrencySummaryDto("eur", 50.00m, 0.50m, 1)], decStatement.Commissions);
+        Assert.Equal([new CurrencySummaryDto("eur", 50.00m, 1.00m, 1)], decStatement.Commissions);
         Assert.Equal(["pay_dec"], decStatement.Entries.Select(e => e.PaymentId));
     }
 
@@ -437,7 +437,7 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
             new Uri("/api/billing/statement?period=2026-11", UriKind.Relative), Ct);
 
         Assert.NotNull(statementB);
-        Assert.Equal(new SubscriptionSummaryDto(PlanCatalog.Growth, 29m), statementB.Subscription);
+        Assert.Equal(new SubscriptionSummaryDto(PlanCatalog.Growth, 19m), statementB.Subscription);
         Assert.Empty(statementB.Commissions);
         Assert.Empty(statementB.Entries);
     }

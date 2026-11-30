@@ -6,8 +6,8 @@
 ## Context
 
 OneBiz charges tenants a plan-dependent transaction fee on captured commerce payments alongside a monthly subscription
-price (`PlanCatalog` in `src/OneBiz.Platform.Data/PlanCatalog.cs`): `free` 1.0 %, `growth` 0.5 %, `pro` 0.5 %,
-`business` 0.25 %, and `enterprise` 0 %. Each tenant operates an isolated Medusa store
+price (`PlanCatalog` in `src/OneBiz.Platform.Data/PlanCatalog.cs`): `free` 2.0 %, `growth` 1.0 %, `pro` 0.5 %,
+`business` 0.3 %, and `enterprise` 0 %. Each tenant operates an isolated Medusa store
 ([ADR-007](0007-commerce-store-per-tenant.md)) that publishes `commerce.payment.captured` events into the pooled
 control plane ([ADR-008](0008-commerce-events-into-the-control-plane.md)).
 
@@ -26,7 +26,7 @@ projection transaction, snapshotting the historical plan rate onto an append-onl
 
 - Fees are computed in `OneBiz.Platform` (`CommissionLedger` in `src/OneBiz.Platform/Billing/CommissionLedger.cs`) from
   `commerce.payment.captured` events (`CommercePaymentCaptured`) using the fee percentage stored on `plans`
-  (`Plan.TransactionFeePercent`, seeded from `PlanCatalog`: `free` 1.0 %, `growth` and `pro` 0.5 %, `business` 0.25 %,
+  (`Plan.TransactionFeePercent`, seeded from `PlanCatalog`: `free` 2.0 %, `growth` 1.0 %, `pro` 0.5 %, `business` 0.3 %,
   `enterprise` 0 %).
 - Each capture event produces one `commission_entries` row (`CommissionEntry` in
   `src/OneBiz.Platform.Data/Entities/CommissionEntry.cs`, mapped by `CommissionEntryConfiguration` in

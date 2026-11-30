@@ -38,14 +38,14 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
         Assert.Equal(2, eur.OrdersPlaced);
         Assert.Equal(150.50m, eur.OrderValue);
         Assert.Equal(100.00m, eur.Revenue);
-        Assert.Equal(1.00m, eur.Commission);
-        Assert.Equal(99.00m, eur.NetRevenue);
+        Assert.Equal(2.00m, eur.Commission);
+        Assert.Equal(98.00m, eur.NetRevenue);
         var usd = report.Currencies[1];
         Assert.Equal(2, usd.OrdersPlaced);
         Assert.Equal(280.00m, usd.OrderValue);
         Assert.Equal(200.00m, usd.Revenue);
-        Assert.Equal(2.00m, usd.Commission);
-        Assert.Equal(198.00m, usd.NetRevenue);
+        Assert.Equal(4.00m, usd.Commission);
+        Assert.Equal(196.00m, usd.NetRevenue);
     }
 
     [Fact]
@@ -65,8 +65,8 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
         Assert.Equal(0, nov.OrdersPlaced);
         Assert.Equal(0m, nov.OrderValue);
         Assert.Equal(70.00m, nov.Revenue);
-        Assert.Equal(0.70m, nov.Commission);
-        Assert.Equal(69.30m, nov.NetRevenue);
+        Assert.Equal(1.40m, nov.Commission);
+        Assert.Equal(68.60m, nov.NetRevenue);
     }
 
     [Fact]
@@ -74,8 +74,8 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
     {
         var slug = await CreateTenantAsync();
         await SeedOrderAsync(slug, "ord_p", 1, "cus_1", "eur", 250.00m, Utc(11, 2));
-        await SeedCaptureAsync(slug, "pay_p1", "ord_p", "eur", 120.50m, Utc(11, 2, 11));
-        await SeedCaptureAsync(slug, "pay_p2", "ord_p", "eur", 79.50m, Utc(11, 9, 11));
+        await SeedCaptureAsync(slug, "pay_p1", "ord_p", "eur", 120.25m, Utc(11, 2, 11));
+        await SeedCaptureAsync(slug, "pay_p2", "ord_p", "eur", 79.75m, Utc(11, 9, 11));
 
         var report = await GetReportAsync(slug, "2026-11");
 
@@ -83,7 +83,7 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
         Assert.Equal(1, eur.OrdersPlaced);
         Assert.Equal(250.00m, eur.OrderValue);
         Assert.Equal(200.00m, eur.Revenue);
-        Assert.Equal(2.01m, eur.Commission);
+        Assert.Equal(4.01m, eur.Commission);
         var top = Assert.Single(report.TopCustomers);
         Assert.Equal(200.00m, top.Revenue);
         Assert.Equal(1, top.Orders);
@@ -170,7 +170,7 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
         var report = await GetReportAsync(slugA, "2026-11", memberOf: [slugA, slugB]);
 
         var eur = Assert.Single(report.Currencies);
-        Assert.Equal(new CurrencyDto("EUR", 1, 10.00m, 10.00m, 0.10m, 9.90m), eur);
+        Assert.Equal(new CurrencyDto("EUR", 1, 10.00m, 10.00m, 0.20m, 9.80m), eur);
         var day = Assert.Single(report.Daily);
         Assert.Equal(new DailyDto("2026-11-02", "EUR", 1, 10.00m), day);
         var top = Assert.Single(report.TopCustomers);

@@ -98,10 +98,10 @@ No module writes to another module's database ([ADR-001](docs/adr/0001-module-bo
 
 | Plan | Price / month | Transaction fee | Adds |
 |---|---|---|---|
-| Free | 0 | 1% | CRM, commerce |
-| Growth | 29 | 0.5% | website with a shop, inventory \* |
-| Pro | 99 | 0.5% | reports, integrations \* |
-| Business | 199 | 0.25% | custom roles \* |
+| Free | 0 | 2% | CRM, commerce |
+| Growth | 19 | 1% | website with a shop, inventory \* |
+| Pro | 69 | 0.5% | reports, integrations \* |
+| Business | 149 | 0.3% | custom roles \* |
 | Enterprise | custom | custom | public API \*, data import \* |
 
 \* Catalog entry only: the plan lists the entitlement, the module behind it does not exist.

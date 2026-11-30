@@ -362,24 +362,24 @@ namespace OneBiz.Platform.Data.Migrations
                             MonthlyPrice = 0m,
                             Name = "Free",
                             SortOrder = 1,
-                            TransactionFeePercent = 1.0m
+                            TransactionFeePercent = 2.0m
                         },
                         new
                         {
                             Code = "growth",
                             MaxUsers = 5,
                             Modules = new List<string> { "crm", "commerce", "inventory", "website" },
-                            MonthlyPrice = 29m,
+                            MonthlyPrice = 19m,
                             Name = "Growth",
                             SortOrder = 2,
-                            TransactionFeePercent = 0.5m
+                            TransactionFeePercent = 1.0m
                         },
                         new
                         {
                             Code = "pro",
                             MaxUsers = 20,
                             Modules = new List<string> { "crm", "commerce", "inventory", "website", "integrations", "reports" },
-                            MonthlyPrice = 99m,
+                            MonthlyPrice = 69m,
                             Name = "Pro",
                             SortOrder = 3,
                             TransactionFeePercent = 0.5m
@@ -389,10 +389,10 @@ namespace OneBiz.Platform.Data.Migrations
                             Code = "business",
                             MaxUsers = 50,
                             Modules = new List<string> { "crm", "commerce", "inventory", "website", "integrations", "reports", "custom-roles" },
-                            MonthlyPrice = 199m,
+                            MonthlyPrice = 149m,
                             Name = "Business",
                             SortOrder = 4,
-                            TransactionFeePercent = 0.25m
+                            TransactionFeePercent = 0.3m
                         },
                         new
                         {
