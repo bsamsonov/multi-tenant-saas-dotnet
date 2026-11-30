@@ -13,8 +13,8 @@ internal sealed class RequestTenantEntitlements(string tenant, string accessToke
     public static Task<TenantEntitlements> GetAsync(
         HttpContext http, IEntitlementSource source, string tenant, string accessToken)
     {
-        // The one place where every tenant-scoped gateway request has its session tenant checked against the token
-        // (callers verify membership first). The gateway only knows the slug; Platform spans carry the id.
+        // Callers verify membership first; TenantPlanMiddleware tags too, because it skips this lookup during the
+        // failure cooldown. The gateway only knows the slug; Platform spans carry the id.
         TenantTelemetry.Tag(Activity.Current, null, tenant);
 
         if (http.Features.Get<RequestTenantEntitlements>() is { } lookup
