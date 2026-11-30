@@ -18,19 +18,19 @@ Start the stand (see "Local development"), open `https://localhost:7008` and log
 `bakery-a` and `bakery-b` are seeded, each with its own Medusa store and database.
 
 1. Sign up a new business with Platform `POST /api/tenants` (`{ "slug": "bakery-c", "name": "Bakery C" }`).
-   The control plane creates the tenant record on the **Free** plan and an organization in Keycloak, and the new tenant
-   shows up in the tenant switcher. Commerce stores are declared in the AppHost, so a tenant created at runtime gets
+   The control plane creates the tenant record on the **Free** plan and an organization in Keycloak; the new tenant
+   shows up in the tenant switcher after the next login (`/bff/login`, no password prompt). Commerce stores are declared in the AppHost, so a tenant created at runtime gets
    `404` from commerce until a store is added there.
 2. Log in once and move between the CRM, the Medusa store admin and the Orchard site admin without logging in again.
-3. In `bakery-a` on Free, open **Website** and get `403` with an upgrade prompt. Upgrade to **Growth** and the module
+3. In `bakery-a` on Free, open **Website** and get an upgrade prompt (its API answers `403`). Upgrade to **Growth** and the module
    opens at once; the platform provisions the tenant's site at `https://bakery-a.dev.localhost:7010/`.
 4. Buy something through the store API behind the gateway (`/apps/commerce/store`, cart and checkout; the site shows
    products but has no cart). The `order.placed` event updates Customer 360, a captured payment adds a commission entry
    at the plan's rate, and the owner gets an email (MailPit).
-5. Switch to `bakery-b`. None of A's data is visible. Remove the RLS policy and watch
-   `tests/OneBiz.IsolationTests` fail.
-6. Open the Aspire dashboard: one trace runs from the Medusa store through RabbitMQ to the platform handler and the
-   ledger insert, and every platform span carries `onebiz.tenant_id`
+5. Switch to `bakery-b`. None of A's data is visible. Comment out `ENABLE ROW LEVEL SECURITY` in the
+   `RowLevelSecurity` migration and watch `tests/OneBiz.IsolationTests` fail.
+6. Open the Aspire dashboard: the trace of the captured payment runs from the Medusa store through RabbitMQ to the platform
+   handler and the ledger insert, the trace of the placed order ends in the notification handler, and every platform span carries `onebiz.tenant_id`
    (`aspire otel traces platform --search <order id>`).
 
 ---
