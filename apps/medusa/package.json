@@ -12,9 +12,12 @@
   },
   "dependencies": {
     "@medusajs/admin-sdk": "2.23.1",
+    "@medusajs/audit": "file:stubs/medusa-enterprise",
+    "@medusajs/auth-oidc": "file:stubs/medusa-enterprise",
     "@medusajs/cli": "2.23.1",
     "@medusajs/framework": "2.23.1",
     "@medusajs/medusa": "2.23.1",
+    "@medusajs/rbac": "file:stubs/medusa-enterprise",
     "@opentelemetry/exporter-trace-otlp-grpc": "0.301.2",
     "amqplib": "2.4.2"
   },
@@ -29,6 +32,11 @@
     "typescript": "^5.6.2",
     "vite": "^8.3.8",
     "yalc": "^1.0.0-pre.53"
+  },
+  "overrides": {
+    "@medusajs/audit": "$@medusajs/audit",
+    "@medusajs/auth-oidc": "$@medusajs/auth-oidc",
+    "@medusajs/rbac": "$@medusajs/rbac"
   },
   "engines": {
     "node": ">=22.22.0"

@@ -1,0 +1,8 @@
+{
+  "name": "@onebiz/medusa-enterprise-stub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Empty stand-in for the Medusa Enterprise packages, which OneBiz has no license for.",
+  "license": "MIT",
+  "main": "index.js"
+}
