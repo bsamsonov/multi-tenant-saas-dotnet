@@ -168,7 +168,7 @@ public sealed class TenantTraceTests(PlatformApiFactory factory) : IClassFixture
         var traceId = await InReconcileSpanAsync("reconcile unknown", Guid.NewGuid());
 
         var spans = export.Spans(traceId);
-        Assert.NotEmpty(spans);
+        Assert.True(spans.Count > 1, "The lookup of an unknown tenant is expected to produce database child spans.");
         Assert.All(spans, s =>
         {
             Assert.Null(s.TenantId);
@@ -277,7 +277,8 @@ public sealed class TenantTraceTests(PlatformApiFactory factory) : IClassFixture
             .AddSource(TestSource.Name)
             .AddSource(RootDatabaseSpanFilter.NpgsqlSourceName)
             .AddProcessor(new TenantTagProcessor())
-            .AddProcessor(new BatchActivityExportProcessor(_exporter, scheduledDelayMilliseconds: 3_600_000))
+            .AddProcessor(new BatchActivityExportProcessor(
+                _exporter, maxQueueSize: 65_536, scheduledDelayMilliseconds: 3_600_000, maxExportBatchSize: 65_536))
             .Build();
 
         public IReadOnlyList<(string? TenantId, string? TenantSlug)> Spans(ActivityTraceId traceId)

@@ -32,7 +32,8 @@ public sealed class TenantTelemetryTests : IDisposable
             .AddProcessor(simple
                 ? new SimpleActivityExportProcessor(exporter)
                 // Spans stay queued until the test flushes, like a real exporter that batches for a while.
-                : new BatchActivityExportProcessor(exporter, scheduledDelayMilliseconds: 3_600_000)));
+                : new BatchActivityExportProcessor(
+                    exporter, maxQueueSize: 65_536, scheduledDelayMilliseconds: 3_600_000, maxExportBatchSize: 65_536)));
         var host = builder.Build();
         _ = host.Services.GetRequiredService<TracerProvider>();
         return host;
@@ -135,7 +136,11 @@ public sealed class TenantTelemetryTests : IDisposable
             using (Database.StartActivity("flushed before the tenant is known", ActivityKind.Client)) { }
             Assert.True(provider.ForceFlush(10_000));
 
-            using (Database.StartActivity("queued when the tenant becomes known", ActivityKind.Client)) { }
+            using (Database.StartActivity("queued when the tenant becomes known", ActivityKind.Client))
+            {
+                using (Database.StartActivity("nested in the queued span", ActivityKind.Client)) { }
+            }
+
             TenantTelemetry.Tag(handler, tenantId, "bakery-a");
         }
 
@@ -150,7 +155,33 @@ public sealed class TenantTelemetryTests : IDisposable
         Assert.Null(flushed.TenantSlug);
         Assert.Equal(tenantId.ToString("D"), queued.TenantId);
         Assert.Equal("bakery-a", queued.TenantSlug);
+        var nested = spans.Single(a => a.OperationName == "nested in the queued span");
+        Assert.Equal(tenantId.ToString("D"), nested.TenantId);
+        Assert.Equal("bakery-a", nested.TenantSlug);
         Assert.Equal(tenantId.ToString("D"), root.TenantId);
+    }
+
+    [Fact]
+    public void TaggingAStoppedSpanStillReachesItsQueuedChildren()
+    {
+        var exporter = new CapturingExporter();
+        var host = BuildHost(exporter, simple: false);
+        _extraHosts.Add(host);
+        var provider = host.Services.GetRequiredService<TracerProvider>();
+        var tenantId = Guid.NewGuid();
+
+        Activity handler;
+        using (handler = StartRoot("handler"))
+        {
+            using (Database.StartActivity("queued", ActivityKind.Client)) { }
+        }
+
+        TenantTelemetry.Tag(handler, tenantId, "bakery-a");
+        Assert.True(provider.ForceFlush(10_000));
+
+        var queued = InTrace(exporter, handler.TraceId).Single(a => a.OperationName == "queued");
+        Assert.Equal(tenantId.ToString("D"), queued.TenantId);
+        Assert.Equal("bakery-a", queued.TenantSlug);
     }
 
     [Fact]
@@ -242,7 +273,7 @@ public sealed class TenantTelemetryTests : IDisposable
     }
 
     [Fact]
-    public void StoppedSpansAreNotRememberedAndAFullRegistryKeepsLiveSpans()
+    public void AFullRegistryEvictsStoppedSpansAndKeepsLiveOnes()
     {
         // More stopped spans than the registry holds must neither grow it without bound nor evict the live span.
         var tenantId = Guid.NewGuid();
@@ -253,15 +284,22 @@ public sealed class TenantTelemetryTests : IDisposable
             for (var i = 0; i < 5000; i++)
             {
                 var stopped = new Activity("stopped").Start();
-                stopped.Stop();
                 TenantTelemetry.Tag(stopped, null, "bakery-a");
+                // Source-less: the tag processor never sees it end, so the entry stays until the registry evicts it.
+                stopped.Stop();
             }
 
             // Found through the registry only (no ambient parent), so it works only if the live span is still in it.
-            using var send = Wolverine.StartActivity("send", ActivityKind.Producer, live.Context);
+            using (Wolverine.StartActivity("send", ActivityKind.Producer, live.Context)) { }
+
+            // A span tagged after the overflow gets a place, which proves that stopped entries were evicted.
+            using var late = Wolverine.StartActivity("late");
+            TenantTelemetry.Tag(late, tenantId, "bakery-b");
+            using (Wolverine.StartActivity("late send", ActivityKind.Producer, late!.Context)) { }
         }
 
         Assert.Equal("bakery-a", InTrace(live).Single(a => a.OperationName == "send").TenantSlug);
+        Assert.Equal("bakery-b", InTrace(live).Single(a => a.OperationName == "late send").TenantSlug);
     }
 
     private sealed record ExportedSpan(

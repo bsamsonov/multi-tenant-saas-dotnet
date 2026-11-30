@@ -48,8 +48,19 @@ public static class TenantTelemetry
             activity.SetTag(TenantSlugAttribute, slug);
         }
 
+        if (!activity.IsAllDataRequested)
+        {
+            return;
+        }
+
+        Remember(activity);
+        BackfillEndedChildren(activity);
+    }
+
+    private static void Remember(Activity activity)
+    {
         // A stopped span (work that outlives its request) is never removed by the tag processor, so it is not remembered.
-        if (!activity.IsAllDataRequested || activity.IsStopped)
+        if (activity.IsStopped)
         {
             return;
         }
@@ -59,13 +70,12 @@ public static class TenantTelemetry
             EvictStopped();
             if (Running.Count >= MaxRunning)
             {
-                // Live spans are never dropped to make room; this one only loses the back-fill and context-parent lookup.
+                // Live spans are never dropped to make room; this one only loses the context-parent lookup.
                 return;
             }
         }
 
         Running[(activity.TraceId, activity.SpanId)] = activity;
-        BackfillEndedChildren(activity);
     }
 
     private static void EvictStopped()
