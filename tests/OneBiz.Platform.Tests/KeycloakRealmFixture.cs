@@ -87,12 +87,20 @@ public sealed class KeycloakRealmFixture : IAsyncLifetime
     /// The access token Keycloak would issue to the user for the client with the scopes <c>openid organization:*</c>
     /// (admin REST API "evaluate scopes"), as a JSON object of its claims.
     /// </summary>
-    public static async Task<JsonElement> ExampleAccessTokenAsync(HttpClient http, string adminToken, string clientUuid, string userId)
+    public static Task<JsonElement> ExampleAccessTokenAsync(HttpClient http, string adminToken, string clientUuid, string userId) =>
+        ExampleTokenAsync(http, adminToken, clientUuid, userId, "generate-example-access-token");
+
+    /// <summary>The ID token for the same request: the gateway builds the session's tenant list from it.</summary>
+    public static Task<JsonElement> ExampleIdTokenAsync(HttpClient http, string adminToken, string clientUuid, string userId) =>
+        ExampleTokenAsync(http, adminToken, clientUuid, userId, "generate-example-id-token");
+
+    private static async Task<JsonElement> ExampleTokenAsync(
+        HttpClient http, string adminToken, string clientUuid, string userId, string endpoint)
     {
         var scope = Uri.EscapeDataString("openid organization:*");
         using var request = AdminRequest(
             HttpMethod.Get,
-            $"/admin/realms/onebiz/clients/{clientUuid}/evaluate-scopes/generate-example-access-token?scope={scope}&userId={userId}",
+            $"/admin/realms/onebiz/clients/{clientUuid}/evaluate-scopes/{endpoint}?scope={scope}&userId={userId}",
             adminToken);
         using var response = await http.SendAsync(request, TestContext.Current.CancellationToken);
         response.EnsureSuccessStatusCode();

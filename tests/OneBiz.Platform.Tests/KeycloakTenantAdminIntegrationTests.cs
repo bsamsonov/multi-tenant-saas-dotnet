@@ -55,6 +55,21 @@ public sealed class KeycloakTenantAdminIntegrationTests(KeycloakRealmFixture key
         }
     }
 
+    [Theory]
+    [MemberData(nameof(ClientsThatCarryOrganizationRoles))]
+    public async Task IdTokenStillListsEveryOrganizationAsAnArrayOfAliases(string clientId)
+    {
+        using var http = new HttpClient { BaseAddress = keycloak.BaseUri };
+        var adminToken = await KeycloakRealmFixture.MasterTokenAsync(http);
+        var client = await KeycloakRealmFixture.ClientIdAsync(http, adminToken, clientId);
+
+        var carol = await KeycloakRealmFixture.ExampleIdTokenAsync(http, adminToken, client, KeycloakRealmFixture.CarolId);
+
+        Assert.Equal(
+            ["bakery-a", "bakery-b"],
+            carol.GetProperty("organization").EnumerateArray().Select(alias => alias.GetString()).Order());
+    }
+
     [Fact]
     public async Task ImportedUsersHaveNoDirectRealmRole()
     {
