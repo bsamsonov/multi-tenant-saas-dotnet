@@ -24,7 +24,13 @@ public static class TenantTelemetry
     private const int MaxRunning = 4096;
     private static readonly ConcurrentDictionary<(ActivityTraceId, ActivitySpanId), Activity> Running = new();
 
-    /// <summary>Tags the activity with the tenant. A null activity or a null/blank value is skipped.</summary>
+    /// <summary>
+    /// Tags the activity with the tenant. A null activity or a null/blank value is skipped.
+    /// Call it only with values confirmed by a trusted source (a registry lookup, the session tenant).
+    /// Limit: child spans that ended before this call are tagged afterwards, on the same <see cref="Activity"/> object.
+    /// An exporter that already serialized such a span (a batch flushed in between) has sent it without the tenant;
+    /// there is no way to amend a span that has left the process.
+    /// </summary>
     public static void Tag(Activity? activity, Guid? tenantId, string? slug)
     {
         if (activity is null)
@@ -42,18 +48,35 @@ public static class TenantTelemetry
             activity.SetTag(TenantSlugAttribute, slug);
         }
 
-        if (!activity.IsAllDataRequested)
+        // A stopped span (work that outlives its request) is never removed by the tag processor, so it is not remembered.
+        if (!activity.IsAllDataRequested || activity.IsStopped)
         {
             return;
         }
 
         if (Running.Count >= MaxRunning)
         {
-            Running.Clear();
+            EvictStopped();
+            if (Running.Count >= MaxRunning)
+            {
+                // Live spans are never dropped to make room; this one only loses the back-fill and context-parent lookup.
+                return;
+            }
         }
 
         Running[(activity.TraceId, activity.SpanId)] = activity;
         BackfillEndedChildren(activity);
+    }
+
+    private static void EvictStopped()
+    {
+        foreach (var (key, running) in Running)
+        {
+            if (running.IsStopped)
+            {
+                Running.TryRemove(key, out _);
+            }
+        }
     }
 
     /// <summary>The in-process parent of the activity: <see cref="Activity.Parent"/>, or a running tagged span with the parent span id.</summary>

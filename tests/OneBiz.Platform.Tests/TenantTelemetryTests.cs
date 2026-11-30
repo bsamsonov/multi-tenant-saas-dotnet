@@ -15,43 +15,72 @@ public sealed class TenantTelemetryTests : IDisposable
 
     private readonly CapturingExporter _exporter = new();
     private readonly IHost _host;
+    private readonly List<IHost> _extraHosts = [];
 
     public TenantTelemetryTests()
+    {
+        _host = BuildHost(_exporter, simple: true);
+    }
+
+    private static IHost BuildHost(CapturingExporter exporter, bool simple)
     {
         var builder = Host.CreateApplicationBuilder();
         builder.ConfigureOpenTelemetry();
         // Registered after ConfigureOpenTelemetry, the way its OTLP exporter is: it must see what the processors did.
         builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing
             .AddSource(RootDatabaseSpanFilter.NpgsqlSourceName)
-            .AddProcessor(new SimpleActivityExportProcessor(_exporter)));
-        _host = builder.Build();
-        _ = _host.Services.GetRequiredService<TracerProvider>();
+            .AddProcessor(simple
+                ? new SimpleActivityExportProcessor(exporter)
+                // Spans stay queued until the test flushes, like a real exporter that batches for a while.
+                : new BatchActivityExportProcessor(exporter, scheduledDelayMilliseconds: 3_600_000)));
+        var host = builder.Build();
+        _ = host.Services.GetRequiredService<TracerProvider>();
+        return host;
     }
 
-    public void Dispose() => _host.Dispose();
+    public void Dispose()
+    {
+        _host.Dispose();
+        foreach (var host in _extraHosts)
+        {
+            host.Dispose();
+        }
+    }
+
+    // Activity listeners are process-wide and other tests of the process run in parallel, so every assertion looks at
+    // the spans of the trace the test started and nothing else.
+    private static Activity StartRoot(string name) => Wolverine.StartActivity(name)!;
+
+    private IReadOnlyList<ExportedSpan> InTrace(Activity root) => InTrace(_exporter, root.TraceId);
+
+    private static IReadOnlyList<ExportedSpan> InTrace(CapturingExporter exporter, ActivityTraceId traceId) =>
+        [.. exporter.Exported.Where(a => a.TraceId == traceId)];
 
     [Fact]
     public void WolverineSpansAreExported()
     {
-        using (Wolverine.StartActivity("commerce.order.placed")) { }
+        using var root = StartRoot("commerce.order.placed");
+        root.Stop();
 
-        Assert.Contains(_exporter.Exported, a => a.Source.Name == "Wolverine" && a.OperationName == "commerce.order.placed");
+        Assert.Contains(InTrace(root), a => a.SourceName == "Wolverine" && a.OperationName == "commerce.order.placed");
     }
 
     [Fact]
     public void ChildSpanWithoutTenantInheritsBothAttributesBeforeExport()
     {
         var tenantId = Guid.NewGuid();
-        using (var parent = Wolverine.StartActivity("handler"))
+        Activity root;
+        using (root = StartRoot("handler"))
         {
-            TenantTelemetry.Tag(parent, tenantId, "bakery-a");
+            TenantTelemetry.Tag(root, tenantId, "bakery-a");
             using var child = Database.StartActivity("insert", ActivityKind.Client);
             Assert.Null(child?.GetTagItem(TenantTelemetry.TenantIdAttribute));
         }
 
-        var exported = _exporter.Exported.Single(a => a.OperationName == "insert");
-        Assert.Equal(tenantId.ToString("D"), exported.GetTagItem(TenantTelemetry.TenantIdAttribute));
-        Assert.Equal("bakery-a", exported.GetTagItem(TenantTelemetry.TenantSlugAttribute));
+        // The exporter copied the tags when it was called, so this proves the tag processor ran before it.
+        var exported = InTrace(root).Single(a => a.OperationName == "insert");
+        Assert.Equal(tenantId.ToString("D"), exported.TenantId);
+        Assert.Equal("bakery-a", exported.TenantSlug);
     }
 
     [Fact]
@@ -59,7 +88,8 @@ public sealed class TenantTelemetryTests : IDisposable
     {
         var outer = Guid.NewGuid();
         var inner = Guid.NewGuid();
-        using (var a = Wolverine.StartActivity("outer"))
+        Activity a;
+        using (a = StartRoot("outer"))
         {
             TenantTelemetry.Tag(a, outer, "outer-slug");
             using var b = Wolverine.StartActivity("middle");
@@ -67,9 +97,9 @@ public sealed class TenantTelemetryTests : IDisposable
             using var c = Wolverine.StartActivity("leaf");
         }
 
-        var leaf = _exporter.Exported.Single(x => x.OperationName == "leaf");
-        Assert.Equal(inner.ToString("D"), leaf.GetTagItem(TenantTelemetry.TenantIdAttribute));
-        Assert.Equal("inner-slug", leaf.GetTagItem(TenantTelemetry.TenantSlugAttribute));
+        var leaf = InTrace(a).Single(x => x.OperationName == "leaf");
+        Assert.Equal(inner.ToString("D"), leaf.TenantId);
+        Assert.Equal("inner-slug", leaf.TenantSlug);
     }
 
     [Fact]
@@ -77,85 +107,100 @@ public sealed class TenantTelemetryTests : IDisposable
     {
         var parentTenant = Guid.NewGuid();
         var ownTenant = Guid.NewGuid();
-        using (var parent = Wolverine.StartActivity("parent"))
+        Activity parent;
+        using (parent = StartRoot("parent"))
         {
             TenantTelemetry.Tag(parent, parentTenant, "bakery-a");
             using var child = Wolverine.StartActivity("child");
             TenantTelemetry.Tag(child, ownTenant, "bakery-b");
         }
 
-        var exported = _exporter.Exported.Single(a => a.OperationName == "child");
-        Assert.Equal(ownTenant.ToString("D"), exported.GetTagItem(TenantTelemetry.TenantIdAttribute));
-        Assert.Equal("bakery-b", exported.GetTagItem(TenantTelemetry.TenantSlugAttribute));
+        var exported = InTrace(parent).Single(a => a.OperationName == "child");
+        Assert.Equal(ownTenant.ToString("D"), exported.TenantId);
+        Assert.Equal("bakery-b", exported.TenantSlug);
     }
 
     [Fact]
-    public void SpanThatEndsBeforeTheTenantIsKnownIsTaggedWhenItsParentGetsTheTenant()
+    public void BackfillReachesSpansThatAreStillQueuedForExportAndNotThoseAlreadyExported()
     {
+        var exporter = new CapturingExporter();
+        var host = BuildHost(exporter, simple: false);
+        _extraHosts.Add(host);
+        var provider = host.Services.GetRequiredService<TracerProvider>();
         var tenantId = Guid.NewGuid();
-        using (var handler = Wolverine.StartActivity("handler"))
+
+        Activity handler;
+        using (handler = StartRoot("handler"))
         {
-            // The slug lookup runs before the tenant id exists, so its spans end untagged.
-            using (var lookup = Database.StartActivity("lookup", ActivityKind.Client))
-            {
-                using var nested = Database.StartActivity("nested", ActivityKind.Client);
-            }
+            using (Database.StartActivity("flushed before the tenant is known", ActivityKind.Client)) { }
+            Assert.True(provider.ForceFlush(10_000));
 
-            Assert.Null(_exporter.Exported.Single(a => a.OperationName == "lookup").GetTagItem(TenantTelemetry.TenantIdAttribute));
-
+            using (Database.StartActivity("queued when the tenant becomes known", ActivityKind.Client)) { }
             TenantTelemetry.Tag(handler, tenantId, "bakery-a");
         }
 
-        Assert.All(_exporter.Exported.Where(a => a.OperationName is "lookup" or "nested"), a =>
-        {
-            Assert.Equal(tenantId.ToString("D"), a.GetTagItem(TenantTelemetry.TenantIdAttribute));
-            Assert.Equal("bakery-a", a.GetTagItem(TenantTelemetry.TenantSlugAttribute));
-        });
+        Assert.True(provider.ForceFlush(10_000));
+        var spans = InTrace(exporter, handler.TraceId);
+        var flushed = spans.Single(a => a.OperationName == "flushed before the tenant is known");
+        var queued = spans.Single(a => a.OperationName == "queued when the tenant becomes known");
+        var root = spans.Single(a => a.OperationName == "handler");
+
+        // Documented limit of TenantTelemetry.Tag: a span that left the process before the tenant was known stays untagged.
+        Assert.Null(flushed.TenantId);
+        Assert.Null(flushed.TenantSlug);
+        Assert.Equal(tenantId.ToString("D"), queued.TenantId);
+        Assert.Equal("bakery-a", queued.TenantSlug);
+        Assert.Equal(tenantId.ToString("D"), root.TenantId);
     }
 
     [Fact]
     public void ChildStartedFromAParentContextInsteadOfTheAmbientSpanStillInheritsTheTenant()
     {
         var tenantId = Guid.NewGuid();
-        using (var parent = Wolverine.StartActivity("receive"))
+        Activity parent;
+        using (parent = StartRoot("receive"))
         {
             TenantTelemetry.Tag(parent, tenantId, "bakery-a");
             // Wolverine starts its send span this way: Activity.Parent stays null.
-            using var send = Wolverine.StartActivity("send", ActivityKind.Producer, parent!.Context);
+            using var send = Wolverine.StartActivity("send", ActivityKind.Producer, parent.Context);
             Assert.Null(send?.Parent);
         }
 
-        var exported = _exporter.Exported.Single(a => a.OperationName == "send");
-        Assert.Equal(tenantId.ToString("D"), exported.GetTagItem(TenantTelemetry.TenantIdAttribute));
-        Assert.Equal("bakery-a", exported.GetTagItem(TenantTelemetry.TenantSlugAttribute));
+        var exported = InTrace(parent).Single(a => a.OperationName == "send");
+        Assert.Equal(tenantId.ToString("D"), exported.TenantId);
+        Assert.Equal("bakery-a", exported.TenantSlug);
     }
 
     [Fact]
     public void SlugOnlyParentPassesTheSlugToItsChildren()
     {
-        using (var parent = Wolverine.StartActivity("request"))
+        Activity parent;
+        using (parent = StartRoot("request"))
         {
             TenantTelemetry.Tag(parent, null, "bakery-a");
             using var child = Wolverine.StartActivity("upstream call");
         }
 
-        var exported = _exporter.Exported.Single(a => a.OperationName == "upstream call");
-        Assert.Null(exported.GetTagItem(TenantTelemetry.TenantIdAttribute));
-        Assert.Equal("bakery-a", exported.GetTagItem(TenantTelemetry.TenantSlugAttribute));
+        var exported = InTrace(parent).Single(a => a.OperationName == "upstream call");
+        Assert.Null(exported.TenantId);
+        Assert.Equal("bakery-a", exported.TenantSlug);
     }
 
     [Fact]
     public void SpansWithoutAnyTaggedAncestorStayUntagged()
     {
-        using (Wolverine.StartActivity("parent"))
+        Activity parent;
+        using (parent = StartRoot("parent"))
         {
             using var child = Wolverine.StartActivity("child");
         }
 
-        Assert.All(_exporter.Exported, a =>
+        var spans = InTrace(parent);
+        Assert.Equal(2, spans.Count);
+        Assert.All(spans, a =>
         {
-            Assert.Null(a.GetTagItem(TenantTelemetry.TenantIdAttribute));
-            Assert.Null(a.GetTagItem(TenantTelemetry.TenantSlugAttribute));
+            Assert.Null(a.TenantId);
+            Assert.Null(a.TenantSlug);
         });
     }
 
@@ -180,21 +225,54 @@ public sealed class TenantTelemetryTests : IDisposable
     [Fact]
     public void RootDatabaseSpansAreDroppedButSpansUnderAParentAreKept()
     {
-        using (Database.StartActivity("poll", ActivityKind.Client)) { }
-        using (var parent = Wolverine.StartActivity("handler"))
+        ActivityTraceId pollTrace;
+        using (var poll = Database.StartActivity("poll", ActivityKind.Client))
+        {
+            pollTrace = poll!.TraceId;
+        }
+
+        Activity parent;
+        using (parent = StartRoot("handler"))
         {
             using var db = Database.StartActivity("insert", ActivityKind.Client);
         }
 
-        Assert.DoesNotContain(_exporter.Exported, a => a.OperationName == "poll");
-        Assert.Contains(_exporter.Exported, a => a.OperationName == "insert");
+        Assert.DoesNotContain(InTrace(_exporter, pollTrace), a => a.OperationName == "poll");
+        Assert.Contains(InTrace(parent), a => a.OperationName == "insert");
     }
 
+    [Fact]
+    public void StoppedSpansAreNotRememberedAndAFullRegistryKeepsLiveSpans()
+    {
+        // More stopped spans than the registry holds must neither grow it without bound nor evict the live span.
+        var tenantId = Guid.NewGuid();
+        Activity live;
+        using (live = StartRoot("live"))
+        {
+            TenantTelemetry.Tag(live, tenantId, "bakery-a");
+            for (var i = 0; i < 5000; i++)
+            {
+                var stopped = new Activity("stopped").Start();
+                stopped.Stop();
+                TenantTelemetry.Tag(stopped, null, "bakery-a");
+            }
+
+            // Found through the registry only (no ambient parent), so it works only if the live span is still in it.
+            using var send = Wolverine.StartActivity("send", ActivityKind.Producer, live.Context);
+        }
+
+        Assert.Equal("bakery-a", InTrace(live).Single(a => a.OperationName == "send").TenantSlug);
+    }
+
+    private sealed record ExportedSpan(
+        string OperationName, string SourceName, ActivityTraceId TraceId, string? TenantId, string? TenantSlug);
+
+    // Copies what an exporter would serialize while it is called: later changes to the Activity do not show here.
     private sealed class CapturingExporter : BaseExporter<Activity>
     {
-        private readonly List<Activity> _exported = [];
+        private readonly List<ExportedSpan> _exported = [];
 
-        public IReadOnlyList<Activity> Exported
+        public IReadOnlyList<ExportedSpan> Exported
         {
             get
             {
@@ -211,7 +289,12 @@ public sealed class TenantTelemetryTests : IDisposable
             {
                 foreach (var activity in batch)
                 {
-                    _exported.Add(activity);
+                    _exported.Add(new ExportedSpan(
+                        activity.OperationName,
+                        activity.Source.Name,
+                        activity.TraceId,
+                        activity.GetTagItem(TenantTelemetry.TenantIdAttribute) as string,
+                        activity.GetTagItem(TenantTelemetry.TenantSlugAttribute) as string));
                 }
             }
 
