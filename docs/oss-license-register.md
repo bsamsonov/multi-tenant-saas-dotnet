@@ -78,10 +78,11 @@ is not open source; **high** = an obligation or fee we cannot meet as built.
    admin SPA were checked. ENTERPRISE-LICENSE.md lists exactly these three paths and says everything outside them stays
    MIT, including the middleware, workflows, types, module links and dashboard pages that integrate with them, so the
    MIT code that mentions them is not a problem. We do not register these modules or set their flags
-   (`apps/medusa/medusa-config.ts`), and the platform provides RBAC and SSO itself. The return of the packages is
+   (`apps/medusa/medusa-config.ts`), and the platform provides RBAC and SSO itself; that file and the feature flags are
+   not checked automatically (Medusa loads the modules only with a license key, and the stub throws if they are loaded). The return of the packages is
    prevented three ways: the lock file and `overrides` pin the three names to the stub, the stub throws, and
    `apps/medusa/license-check/check-enterprise-packages.mjs` runs in the Docker build (both stages, in the same `RUN` as
-   `npm ci`) and in CI (job `medusa`). It fails on a lock entry other than the stub link, on any `@medusajs/*` package
+   `npm ci`) and in CI (job `medusa`). It fails on a changed stub (exact files, pinned hash) or a lost `package.json` mapping, on a lock entry other than the stub link, on any `@medusajs/*` package
    with a license other than MIT (so a fourth Enterprise package is noticed), and on an installed real copy or a license
    file naming the "Medusa Enterprise Edition". **Condition:** re-check on every Medusa upgrade (see
    `apps/medusa/README.md`). Written confirmation from Medusa for unused copies is no longer needed before production,

@@ -536,7 +536,8 @@ docs/adr/                  architecture decision records
 - **dotnet:** `dotnet restore --locked-mode` (each project has a `packages.lock.json`), Release build with warnings as
   errors, all tests; the integration tests start PostgreSQL, Redis and Keycloak with Testcontainers. TRX results are an artifact.
 - **shell:** `npm ci`, typecheck, Vitest, production build; `web/shell/dist` is an artifact.
-- **medusa:** `npm ci --ignore-scripts` on `apps/medusa`, to keep its lock file installable.
+- **medusa:** `npm ci --ignore-scripts` on `apps/medusa`, to keep its lock file installable, then the Medusa Enterprise
+  package check and its tests (`apps/medusa/license-check`).
 - **security:** a Trivy filesystem scan (settings in `trivy.yaml`). The job fails on a CRITICAL vulnerability that has a fix
   and on any secret. Other severities and misconfigurations are reported only. The `security-reports` artifact holds the
   full report (`trivy-report.txt`, `trivy-report.sarif`), the CycloneDX SBOM (`sbom.cdx.json`) and the license report

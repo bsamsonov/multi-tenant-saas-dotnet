@@ -62,7 +62,9 @@ empty MIT package in `stubs/medusa-enterprise` (as direct dependencies and as `o
 anything loads it. Medusa loads these packages only for a licensed feature, so the store runs without them.
 
 `license-check/check-enterprise-packages.mjs` fails if the lock file or the installed `node_modules` contains a real copy,
-or if any `@medusajs/*` package in the lock has a license other than MIT. The Docker build runs it after each
+if any `@medusajs/*` package in the lock has a license other than MIT, if `package.json` no longer maps the three names
+to the stub (dependencies and `overrides`), or if `stubs/` is anything but the reviewed stub (exactly `index.js` with a
+pinned sha256 and a minimal `package.json`, no symlinks; change `STUB_INDEX_SHA256` in the check together with the stub). The Docker build runs it after each
 `npm ci` (`--require-installed`), CI runs it and its tests (`node --test license-check/*.test.mjs`). Run it locally with
 `node license-check/check-enterprise-packages.mjs`.
 
