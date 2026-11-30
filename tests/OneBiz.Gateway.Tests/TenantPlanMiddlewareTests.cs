@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Security.Claims;
 using System.Text.Json;
@@ -11,6 +12,7 @@ using Microsoft.Extensions.Options;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Entitlements;
 using OneBiz.Gateway.RateLimiting;
+using OneBiz.ServiceDefaults;
 using Polly.CircuitBreaker;
 using Polly.Timeout;
 
@@ -153,6 +155,36 @@ public sealed class TenantPlanMiddlewareTests
         await middleware.InvokeAsync(afterCooldown, source);
         Assert.Equal(3, source.Calls);
         Assert.Equal("growth", afterCooldown.Features.Get<ITenantPlanFeature>()!.PlanCode);
+    }
+
+    [Fact]
+    public async Task RequestSpanKeepsTheSessionTenantSlugDuringTheFailureCooldown()
+    {
+        const string sourceName = "OneBiz.Gateway.Tests.PlanMiddleware";
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == sourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+        };
+        ActivitySource.AddActivityListener(listener);
+        using var activitySource = new ActivitySource(sourceName);
+        var session = new EntitlementTestSession(accessToken: AccessToken);
+        using var provider = CreateProvider(session, new TestClock());
+        var source = new FakeSource { Error = new HttpRequestException() };
+        var middleware = CreateMiddleware(_ => Task.CompletedTask, provider);
+
+        var first = session.CreateContext(provider);
+        EnablePolicy(first);
+        await middleware.InvokeAsync(first, source);
+        Assert.Equal(1, source.Calls);
+
+        var duringCooldown = session.CreateContext(provider);
+        EnablePolicy(duringCooldown);
+        using var span = activitySource.StartActivity("request");
+        await middleware.InvokeAsync(duringCooldown, source);
+
+        Assert.Equal(1, source.Calls);
+        Assert.Equal("bakery-a", span?.GetTagItem(TenantTelemetry.TenantSlugAttribute));
     }
 
     [Theory]

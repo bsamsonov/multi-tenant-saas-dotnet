@@ -1,9 +1,11 @@
+using System.Diagnostics;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using OneBiz.Gateway.Auth;
 using OneBiz.Gateway.Entitlements;
+using OneBiz.ServiceDefaults;
 
 namespace OneBiz.Gateway.RateLimiting;
 
@@ -26,6 +28,8 @@ internal sealed class TenantPlanMiddleware(RequestDelegate next, IMemoryCache ca
         if (auth.Succeeded && !string.IsNullOrWhiteSpace(tenant) && accessToken is not null
             && TenantClaims.HasMembership(accessToken, tenant))
         {
+            // The membership check above confirmed the session tenant, so the span carries it even during the cooldown.
+            TenantTelemetry.Tag(Activity.Current, null, tenant);
             string? planCode = null;
             var failureKey = (typeof(TenantPlanMiddleware), tenant);
             // During the cooldown, authorization can still look up entitlements if the request passes the limiter.
