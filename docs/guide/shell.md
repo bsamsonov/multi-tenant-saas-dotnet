@@ -43,7 +43,8 @@ gateway as `Shell__Root`; reload the page after an edit. The gateway creates the
   users see "Only a tenant admin can open the store admin." and no link. The Website page offers "Open the site" to everybody
   and "Open the site admin" to tenant admins, in new tabs, from the `website` field of `GET /api/platform/tenant`
   (`{ "url", "adminUrl" }`, absolute `https:` URLs only; anything else, or `null`, shows "The site is not set up yet."). Whether
-  the user is a tenant admin comes from `isTenantAdmin` of `GET /bff/user` (the realm role of the server-side access token):
+  the user is a tenant admin comes from `isTenantAdmin` of `GET /bff/user` (the `tenant-admin` role that the
+  server-side access token grants in the selected tenant):
   **a hint for which links to show only**. The gateway, the Medusa proxy and the site sign-in still decide access (a member
   who types the URL gets `403`). Both admins are top-level navigations, never frames: the Medusa admin shares the shell's
   origin and session, and the Orchard admin lives on another site (`dev.localhost` against `localhost`) whose `Lax` and

@@ -16,7 +16,7 @@ for new tenants is not implemented yet.
 
 A tenant admin opens `/apps/commerce/app/` on the gateway and lands in the Medusa admin of the selected tenant's
 store without a second login ([ADR-009](../adr/0009-single-sign-on-into-the-commerce-admin.md)). The gateway decides
-who enters: a session, membership in the selected tenant, the `tenant-admin` realm role and the `commerce` entitlement;
+who enters: a session, the `tenant-admin` role granted by the selected tenant's organization and the `commerce` entitlement;
 everyone else gets `403`. It then asks the store's server-to-server endpoint `POST /onebiz/sso/token` (guarded by a
 per-store shared secret) for a 15-minute Medusa admin token. The store finds or creates the Medusa user just in time.
 The gateway caches the token in memory for up to ten minutes and adds it as `Authorization: Bearer` to

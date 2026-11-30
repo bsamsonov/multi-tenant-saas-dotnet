@@ -5,8 +5,8 @@
 Any logged-in user can create a business with Platform `POST /api/tenants` and `{ "slug": "bakery-c", "name": "Bakery C" }`
 (through the BFF: `POST /api/platform/tenants`, with `X-CSRF: 1`). The slug becomes the Keycloak organization alias:
 3–40 lowercase letters, digits and single hyphens, not a reserved name. The platform first creates the organization
-and adds the caller as a member through the Admin REST API (service account of the confidential client
-`onebiz-provisioner`). Then one transaction stores the tenant, its `free` subscription and `tenant.created` in the
+and makes the caller its admin through the Admin REST API (service account of the confidential client
+`onebiz-provisioner`): member, the group `admins`, the role `tenant-admin` mapped to that group, the caller in the group. Then one transaction stores the tenant, its `free` subscription and `tenant.created` in the
 outbox. If a later step fails, the platform deletes the organization again: an organization without a tenant row
 is harmless, a tenant without an organization could not be used. A taken slug returns `409`. Organization create
 is never retried automatically, so a lost response cannot turn into a false `409`.
@@ -31,8 +31,9 @@ lookup returns `503`.
 
 Tenant admins can call Platform `POST /api/subscription` with `{ "planCode": "growth" }`
 (through the BFF: `POST /api/platform/subscription`, with `X-CSRF: 1`). Changes preserve subscription
-history in one transaction; concurrent changes return `409`. In the demo realm, only `alice` has
-the `tenant-admin` role, shared across her organizations for this POC.
+history in one transaction; concurrent changes return `409`. The role is granted per
+organization, through the organization's `admins` group: in the demo realm `alice` is an admin of `bakery-a` and `bakery-b`,
+`carol` of `bakery-b` only, and `bob` has no role. A signup makes its creator the admin of the new organization the same way.
 
 HybridCache keeps entitlements in Redis for five minutes and locally for 30 seconds; the plan catalog
 is cached for ten minutes. Override these defaults in `Entitlements` (`Expiration`, `LocalExpiration`,

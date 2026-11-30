@@ -73,7 +73,7 @@ no scheme and fails closed while keeping public pages up). The confidential Keyc
 Authorization Code + PKCE (`S256`); its redirect URI is `https://{slug}.dev.localhost:7010/signin-oidc` (callback paths sit
 at the site root). Keycloak allows a wildcard only at the end of a path, so the realm file lists no site URI: the platform
 registers the exact URIs of every site it reconciles to running (see below). On callback, the module inspects the back-channel access token and ID token and admits only users who belong
-to the Keycloak organization whose alias matches the site slug (ordinal comparison), hold the `tenant-admin` realm role,
+to the Keycloak organization whose alias matches the site slug (ordinal comparison), hold the `tenant-admin` role in that same organization,
 and have a verified e-mail; failing this access rule returns `403` and creates no Orchard user, whereas protocol and remote
 sign-in failures (such as a missing/unreadable access token, missing/invalid correlation cookie, or cancelled Keycloak login)
 return `400` with a retry link back to `/admin`. Allowed users are created just in time with the `Administrator` role
@@ -87,7 +87,7 @@ setup cannot sign in while SSO is enabled).
 The OIDC correlation and nonce cookies are renamed to `onebiz-site-corr.` and `onebiz-site-nonce.` (`Secure`, `HttpOnly`,
 `SameSite=None`, path `/signin-oidc`) and the admin session cookie has path `/`, all host-only; the names are distinct because the gateway's sites pipeline strips `.AspNetCore.Correlation.*`,
 `.AspNetCore.OpenIdConnect.Nonce.*` and `.AspNetCore.Antiforgery.*` in both directions to isolate the BFF login flow.
-Demo users `alice` and `bob` in `infra/keycloak/onebiz-realm.json` have fixed UUIDs so re-importing the realm on Keycloak
+Demo users `alice`, `bob` and `carol` in `infra/keycloak/onebiz-realm.json` have fixed UUIDs so re-importing the realm on Keycloak
 restart preserves their `sub` claim and existing Orchard external login links.
 
 ## Site redirect URIs in Keycloak

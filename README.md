@@ -120,8 +120,9 @@ shell build) and prints the dashboard URL. The first start builds the Medusa ima
 
 | User (password `demo`, local Keycloak only) | Tenants |
 |---|---|
-| `alice` | `bakery-a` (Free) and `bakery-b` (Growth), tenant admin |
+| `alice` | `bakery-a` (Free) and `bakery-b` (Growth), tenant admin of both |
 | `bob` | `bakery-a`, plain member |
+| `carol` | `bakery-a`, plain member; `bakery-b`, tenant admin |
 
 On Linux, if services cannot reach Keycloak over TLS:
 `export SSL_CERT_DIR="$HOME/.aspnet/dev-certs/trust:/usr/lib/ssl/certs"`.
@@ -163,7 +164,6 @@ provisioning, shop with cart and checkout, tracing.
 - Medusa stores are declared in the AppHost. A tenant created by signup has no store (`404`).
 - Signup has an API but no screen in the shell.
 - Medusa publishes events without an outbox, so a broker outage can lose one.
-- `tenant-admin` is a role of the whole realm: an admin of one tenant who is a plain member of another is admin in both.
 - Entitlements are enforced at the gateway only, and rate limits are counted per gateway instance.
 - It runs on a developer machine. There is no cloud deployment and no production hardening.
 
