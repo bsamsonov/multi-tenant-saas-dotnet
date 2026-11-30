@@ -1,0 +1,3 @@
+# The stub is compared by hash and the entrypoint runs under sh: both need LF on every checkout.
+stubs/** text eol=lf
+*.sh text eol=lf
