@@ -8,13 +8,14 @@ updates:
       actions:
         update-types: [minor, patch]
 
+  # Version updates of NuGet packages are done by hand: a Dependabot pull request changes the lock files of the projects
+  # that reference the package, but not of the projects that get it transitively, so "restore --locked-mode" fails (NU1004).
+  # By hand: edit Directory.Packages.props, then "dotnet restore --force-evaluate".
   - package-ecosystem: nuget
     directory: /
     schedule:
       interval: weekly
-    groups:
-      nuget-minor-patch:
-        update-types: [minor, patch]
+    open-pull-requests-limit: 0
 
   - package-ecosystem: npm
     directory: /web/shell
@@ -28,6 +29,10 @@ updates:
     directory: /apps/medusa
     schedule:
       interval: weekly
+    # Majors follow Medusa and the Node.js version of the image (TypeScript 5, Node 22).
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       medusa-minor-patch:
         update-types: [minor, patch]
