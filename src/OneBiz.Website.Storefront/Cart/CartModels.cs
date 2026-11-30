@@ -26,8 +26,13 @@ public sealed record StoreCart(
     string? PaymentCollectionId,
     string? Email,
     IReadOnlyList<StoreCartItem> Items,
-    string? ShippingOptionId = null)
+    string? ShippingOptionId = null,
+    decimal ShippingSubtotal = 0m,
+    decimal ShippingTaxTotal = 0m)
 {
+    /// <summary>What the discounts took off: the rest that makes subtotal, delivery and tax add up to the total.</summary>
+    public decimal DiscountTotal => SummaryMath.Discount(ItemSubtotal, ShippingSubtotal, TaxTotal, Total);
+
     public int ItemCount => Items.Sum(i => i.Quantity);
 
     public Price Money(decimal amount) => new(amount, CurrencyCode);
@@ -60,9 +65,23 @@ public sealed record StoreOrder(
     decimal TaxTotal,
     decimal Total,
     StoreAddress? ShippingAddress,
-    IReadOnlyList<StoreCartItem> Items)
+    IReadOnlyList<StoreCartItem> Items,
+    decimal ShippingSubtotal = 0m)
 {
+    /// <summary>What the discounts took off: the rest that makes subtotal, delivery and tax add up to the total.</summary>
+    public decimal DiscountTotal => SummaryMath.Discount(ItemSubtotal, ShippingSubtotal, TaxTotal, Total);
+
     public Price Money(decimal amount) => new(amount, CurrencyCode);
+}
+
+public static class SummaryMath
+{
+    /// <summary>The discount row of a summary: what is left between the tax-exclusive rows and the total, when positive.</summary>
+    public static decimal Discount(decimal itemSubtotal, decimal delivery, decimal tax, decimal total)
+    {
+        var rest = itemSubtotal + delivery + tax - total;
+        return rest > 0.005m ? rest : 0m;
+    }
 }
 
 /// <summary>What the cart or checkout needs to send when it sets the contact details and addresses of a cart.</summary>

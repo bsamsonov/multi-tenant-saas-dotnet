@@ -31,6 +31,11 @@ public class ProductPageViewModel
 public class StoreMessageViewModel
 {
     public required string Message { get; init; }
+
+    /// <summary>An optional link under the message (for example back to the checkout).</summary>
+    public string? ActionHref { get; init; }
+
+    public string? ActionText { get; init; }
 }
 
 public class ProductListViewModel

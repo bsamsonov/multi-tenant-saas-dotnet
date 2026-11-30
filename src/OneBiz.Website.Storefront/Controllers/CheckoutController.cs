@@ -247,13 +247,14 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
         if (form is null && completed.Status == CartCallStatus.Unavailable)
         {
             // The order may exist: keep the cart cookie, so that the next try shows its confirmation.
-            return Unavailable();
+            return NotConfirmedPage();
         }
 
         if (form is not null && completed.Status == CartCallStatus.Unavailable)
         {
             // The order may exist although the answer did not come: never say that nothing was placed.
-            return await RenderAsync(connection, cart, form, null, NotConfirmed, cancellationToken, StatusCodes.Status503ServiceUnavailable);
+            return await RenderAsync(
+                connection, cart, form, null, NotConfirmed, cancellationToken, StatusCodes.Status503ServiceUnavailable, unconfirmedOrder: true);
         }
 
         if (completed.Status == CartCallStatus.NotFound || form is null)
@@ -296,6 +297,12 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
     private async Task<IActionResult?> TryFinishCompletedAsync(StoreConnection connection, string cartId, CancellationToken cancellationToken)
     {
         var again = await client.GetCartAsync(connection, cartId, cancellationToken);
+        if (again.Status is CartCallStatus.Unavailable or CartCallStatus.NotConfigured)
+        {
+            // The cart cannot be read, so it is not known whether the order exists: never say that nothing was charged.
+            return NotConfirmedPage();
+        }
+
         return again.IsSuccess && again.Value!.Completed
             ? await CompleteAsync(connection, again.Value, null, cancellationToken)
             : null;
@@ -308,7 +315,8 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
         Dictionary<string, string>? errors,
         string? formError,
         CancellationToken cancellationToken,
-        int statusCode = StatusCodes.Status200OK)
+        int statusCode = StatusCodes.Status200OK,
+        bool unconfirmedOrder = false)
     {
         var region = await client.GetRegionAsync(connection, cancellationToken);
         var options = await client.GetShippingOptionsAsync(connection, cart.Id, cancellationToken);
@@ -323,7 +331,8 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
 
         if (!region.IsSuccess || !options.IsSuccess || !providers.IsSuccess)
         {
-            return Unavailable();
+            // The form cannot be shown; an order that may exist must still be reported as unconfirmed.
+            return unconfirmedOrder ? NotConfirmedPage() : Unavailable();
         }
 
         var optionList = options.Value!;
@@ -347,7 +356,13 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
         // When the selected option is the cart's shipping method the cart's own total already has its price, tax and discounts;
         // only another option is estimated from its list price.
         var onCart = selected is not null && string.Equals(selected.Id, cart.ShippingOptionId, StringComparison.Ordinal);
+        // The rows are tax-exclusive and add up to the total: subtotal + delivery + tax - discount. The delivery of a cart's shipping method
+        // is its shipping subtotal (its tax is part of the tax row); an option that is only estimated is its list price, and the tax row
+        // then leaves out the tax of the shipping method that the option replaces.
         var total = onCart ? cart.Total : cart.Total - cart.ShippingTotal + (selected?.Amount ?? 0m);
+        var delivery = onCart ? cart.ShippingSubtotal : selected?.Amount;
+        var tax = onCart ? cart.TaxTotal : cart.TaxTotal - cart.ShippingTaxTotal;
+        var discount = SummaryMath.Discount(cart.ItemSubtotal, delivery ?? 0m, tax, total);
         form.ExpectedTotal = total.ToString("0.00", CultureInfo.InvariantCulture);
         form.ExpectedOptionId = selected?.Id;
 
@@ -363,7 +378,9 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
             Errors = errors ?? new Dictionary<string, string>(),
             FormError = providerMissing && formError is null ? NoPayment : formError,
             DisplayTotal = total,
-            DisplayShipping = onCart ? cart.ShippingTotal : selected?.Amount,
+            DisplayShipping = delivery,
+            DisplayTax = tax,
+            DisplayDiscount = discount,
         });
     }
 
@@ -420,6 +437,13 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
         Response.StatusCode = StatusCodes.Status303SeeOther;
         Response.Headers.Location = Url.Content("~/checkout/confirmation");
         return new EmptyResult();
+    }
+
+    // The static page for an unknown outcome of the last step: it does not depend on any further store call.
+    private ViewResult NotConfirmedPage()
+    {
+        Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        return View("Unavailable", new StoreMessageViewModel { Message = NotConfirmed, ActionHref = "~/checkout", ActionText = "Check my order" });
     }
 
     private ViewResult Unavailable()

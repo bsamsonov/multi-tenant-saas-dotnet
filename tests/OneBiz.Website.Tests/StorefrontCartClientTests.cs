@@ -278,6 +278,7 @@ public sealed class MedusaCartClientTests
     [InlineData(400, """{"code":"insufficient_inventory","type":"not_allowed","message":"Some of the products do not have the required quantity"}""", CartCallStatus.InsufficientInventory)]
     [InlineData(400, """{"type":"invalid_data","message":"Country with code us is not within region Europe"}""", CartCallStatus.Rejected)]
     [InlineData(422, "{}", CartCallStatus.Rejected)]
+    [InlineData(409, """{"type":"conflict","message":"Cart is being updated by another request"}""", CartCallStatus.Unavailable)]
     [InlineData(401, """{"message":"Publishable API key required"}""", CartCallStatus.Unavailable)]
     [InlineData(500, "oops", CartCallStatus.Unavailable)]
     [InlineData(503, "", CartCallStatus.Unavailable)]
@@ -359,6 +360,44 @@ public sealed class MedusaCartClientTests
         Assert.Contains("shipping_methods.shipping_option_id", fields, StringComparison.Ordinal);
         handler.Respond = _ => RecordingHandler.Json(CartJson());
         Assert.Null((await client.GetCartAsync(Connection, CartId, Ct)).Value!.ShippingOptionId);
+    }
+
+    [Fact]
+    public async Task EveryCallWhoseCartIsParsedAsksForTheShippingOptionAndThePaymentCollection()
+    {
+        var (client, handler, _) = Create();
+        handler.Respond = _ => RecordingHandler.Json(CartJson());
+        var details = new CheckoutDetails("a@example.test", new StoreAddress("A", "B", "Street 1", "Tirana", "1001", "al", null));
+
+        await client.CreateCartAsync(Connection, "reg_01TESTREGION0001", Ct);
+        await client.AddItemAsync(Connection, CartId, VariantId, 1, Ct);
+        await client.UpdateItemAsync(Connection, CartId, ItemId, 2, Ct);
+        await client.UpdateCartAsync(Connection, CartId, details, Ct);
+        await client.AddShippingMethodAsync(Connection, CartId, "so_01TESTOPTION000001", Ct);
+        await client.GetCartAsync(Connection, CartId, Ct);
+
+        Assert.Equal(6, handler.Requests.Count);
+        foreach (var request in handler.Requests)
+        {
+            Assert.Contains("shipping_methods.shipping_option_id", QueryHelpers.ParseQuery(request.Uri.Query)["fields"].ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task ShippingSubtotalAndTaxAreParsedOfTheCartAndDefaultToTheTaxExclusivePartOfTheShippingTotal()
+    {
+        var (client, handler, _) = Create();
+        handler.Respond = _ => RecordingHandler.Json(
+            CartJson(extra: ""","shipping_subtotal":2.5,"shipping_tax_total":0.5"""));
+
+        var cart = (await client.GetCartAsync(Connection, CartId, Ct)).Value!;
+
+        Assert.Equal(2.5m, cart.ShippingSubtotal);
+        Assert.Equal(0.5m, cart.ShippingTaxTotal);
+
+        handler.Respond = _ => RecordingHandler.Json(
+            CartJson(extra: ""","shipping_tax_total":0.5"""));
+        Assert.Equal(2.5m, (await client.GetCartAsync(Connection, CartId, Ct)).Value!.ShippingSubtotal);
     }
 
     private sealed class SlowHandler(TimeSpan delay) : HttpMessageHandler

@@ -106,15 +106,26 @@ internal sealed partial class StubMedusaStore
     /// <summary>The next N calls of <c>complete</c> create the order and then answer 500 (an ambiguous failure).</summary>
     public int AmbiguousCompleteFailures { get; set; }
 
+    /// <summary>When an ambiguous <c>complete</c> fires, every later read of the store fails (the store went down with the answer).</summary>
+    public bool StoreDownAfterAmbiguousComplete { get; set; }
+
     public IReadOnlyList<StubCall> CallsTo(string method, string pathContains) =>
         Calls.Where(c => c.Method == method && c.PathAndQuery.Contains(pathContains, StringComparison.Ordinal)).ToList();
 
     /// <summary>Answers calls whose path contains <paramref name="pathContains"/> with <paramref name="status"/> for the next <paramref name="times"/> calls.</summary>
-    public void FailNext(string method, string pathContains, int status, int times = 1, string? code = null)
+    public void FailNext(string method, string pathContains, int status, int times = 1, string? code = null, int skip = 0)
     {
         lock (_gate)
         {
-            _failures.Add(new StubFailure(method, pathContains, status, times) { Code = code });
+            _failures.Add(new StubFailure(method, pathContains, status, times) { Code = code, Skip = skip });
+        }
+    }
+
+    public void ClearFailures()
+    {
+        lock (_gate)
+        {
+            _failures.Clear();
         }
     }
 
@@ -144,7 +155,8 @@ internal sealed partial class StubMedusaStore
         lock (_gate)
         {
             var rule = _failures.FirstOrDefault(f =>
-                f.Remaining > 0 && f.Method == context.Request.Method && path.Contains(f.PathContains, StringComparison.Ordinal));
+                f.Remaining > 0 && f.Method == context.Request.Method && path.Contains(f.PathContains, StringComparison.Ordinal)
+                && (f.Skip == 0 || --f.Skip < 0));
             if (rule is null)
             {
                 return false;
@@ -180,12 +192,12 @@ internal sealed partial class StubMedusaStore
 
             var cart = new StubCart { Id = "cart_" + Guid.NewGuid().ToString("N"), Sequence = Interlocked.Increment(ref _cartCounter) };
             Carts[cart.Id] = cart;
-            return Results.Json(new { cart = CartJson(cart, true) });
+            return Results.Json(new { cart = CartJson(cart, context) });
         });
 
         app.MapGet("/store/carts/{id}", (string id, HttpContext context) =>
             Carts.TryGetValue(id, out var cart)
-                ? Results.Json(new { cart = CartJson(cart, context.Request.Query["fields"].ToString().Contains("payment_collection", StringComparison.Ordinal)) })
+                ? Results.Json(new { cart = CartJson(cart, context) })
                 : NotFoundCart(id));
 
         app.MapPost("/store/carts/{id}/line-items", async (string id, HttpContext context) =>
@@ -236,7 +248,7 @@ internal sealed partial class StubMedusaStore
                 }
             }
 
-            return Results.Json(new { cart = CartJson(cart, false) });
+            return Results.Json(new { cart = CartJson(cart, context) });
         });
 
         app.MapPost("/store/carts/{id}/line-items/{itemId}", async (string id, string itemId, HttpContext context) =>
@@ -274,10 +286,10 @@ internal sealed partial class StubMedusaStore
                 line.Quantity = quantity;
             }
 
-            return Results.Json(new { cart = CartJson(cart, false) });
+            return Results.Json(new { cart = CartJson(cart, context) });
         });
 
-        app.MapDelete("/store/carts/{id}/line-items/{itemId}", (string id, string itemId) =>
+        app.MapDelete("/store/carts/{id}/line-items/{itemId}", (string id, string itemId, HttpContext context) =>
         {
             if (!Carts.TryGetValue(id, out var cart))
             {
@@ -292,7 +304,7 @@ internal sealed partial class StubMedusaStore
                 }
             }
 
-            return Results.Json(new { id = itemId, @object = "line-item", deleted = true, parent = CartJson(cart, false) });
+            return Results.Json(new { id = itemId, @object = "line-item", deleted = true, parent = CartJson(cart, context) });
         });
 
         app.MapPost("/store/carts/{id}", async (string id, HttpContext context) =>
@@ -320,7 +332,7 @@ internal sealed partial class StubMedusaStore
             }
 
             cart.Email = GetString(body, "email") ?? cart.Email;
-            return Results.Json(new { cart = CartJson(cart, false) });
+            return Results.Json(new { cart = CartJson(cart, context) });
         });
 
         app.MapGet("/store/shipping-options", (HttpContext context) =>
@@ -357,7 +369,7 @@ internal sealed partial class StubMedusaStore
             }
 
             cart.ShippingMethod = new StubShippingOption(option.Id, option.Name, option.Amount);
-            return Results.Json(new { cart = CartJson(cart, false) });
+            return Results.Json(new { cart = CartJson(cart, context) });
         });
 
         app.MapGet("/store/payment-providers", (HttpContext context) =>
@@ -414,7 +426,7 @@ internal sealed partial class StubMedusaStore
                 {
                     if (cart.Lines.Count == 0 || cart.ShippingMethod is null || cart.PaymentProvider is null || cart.Email is null)
                     {
-                        return Results.Json(new { type = "cart", cart = CartJson(cart, false), error = new { message = "Cart is not ready", type = "invalid_data" } });
+                        return Results.Json(new { type = "cart", cart = CartJson(cart, null), error = new { message = "Cart is not ready", type = "invalid_data" } });
                     }
 
                     var order = new StubOrder { Id = "order_" + Guid.NewGuid().ToString("N")[..20], DisplayId = ++_orderCounter, Cart = cart };
@@ -425,6 +437,11 @@ internal sealed partial class StubMedusaStore
                 if (AmbiguousCompleteFailures > 0)
                 {
                     AmbiguousCompleteFailures--;
+                    if (StoreDownAfterAmbiguousComplete)
+                    {
+                        _failures.Add(new StubFailure("GET", "/store/", 500, 100));
+                    }
+
                     return Results.StatusCode(500);
                 }
 
@@ -449,10 +466,13 @@ internal sealed partial class StubMedusaStore
             ? value.GetString()
             : null;
 
-    private object CartJson(StubCart cart, bool _)
+    /// <summary>Like the store, the option of the shipping method is part of the answer only when the request asks for it in <c>fields</c>.</summary>
+    private object CartJson(StubCart cart, HttpContext? context)
     {
         var subtotal = cart.Subtotal(this);
         var (shipping, shippingTax) = ShippingOf(cart);
+        var fields = context?.Request.Query["fields"].ToString() ?? string.Empty;
+        var withOption = cart.ShippingMethod is not null && fields.Contains("shipping_methods.shipping_option_id", StringComparison.Ordinal);
         return new
         {
             id = cart.Id,
@@ -461,11 +481,14 @@ internal sealed partial class StubMedusaStore
             email = cart.Email,
             item_subtotal = subtotal,
             shipping_total = shipping,
+            shipping_subtotal = cart.ShippingMethod?.Amount ?? 0m,
+            shipping_tax_total = shippingTax,
+            discount_total = cart.ShippingMethod is null ? 0m : Math.Min(ShippingDiscount, cart.ShippingMethod.Amount),
             tax_total = shippingTax,
             total = subtotal + shipping,
-            shipping_methods = cart.ShippingMethod is null
+            shipping_methods = !withOption
                 ? []
-                : new[] { new { id = "casm_" + cart.Id[5..15], shipping_option_id = cart.ShippingMethod.Id } },
+                : new[] { new { id = "casm_" + cart.Id[5..15], shipping_option_id = cart.ShippingMethod!.Id } },
             completed_at = cart.OrderId is null ? null : "2026-11-30T10:00:00Z",
             payment_collection = cart.PaymentCollectionId is null ? null : new { id = cart.PaymentCollectionId },
             items = ItemsJson(cart),
@@ -510,6 +533,9 @@ internal sealed partial class StubMedusaStore
             currency_code = "eur",
             item_subtotal = subtotal,
             shipping_total = shipping,
+            shipping_subtotal = cart.ShippingMethod?.Amount ?? 0m,
+            shipping_tax_total = shippingTax,
+            discount_total = cart.ShippingMethod is null ? 0m : Math.Min(ShippingDiscount, cart.ShippingMethod.Amount),
             tax_total = shippingTax,
             total = subtotal + shipping,
             shipping_address = cart.ShippingAddress,
@@ -528,5 +554,8 @@ internal sealed partial class StubMedusaStore
         public int Remaining { get; set; } = remaining;
 
         public string? Code { get; init; }
+
+        /// <summary>The first matching calls that pass before the rule starts to fail.</summary>
+        public int Skip { get; set; }
     }
 }

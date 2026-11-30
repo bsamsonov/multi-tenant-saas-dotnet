@@ -708,9 +708,9 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
             [
                 "GET /store/carts/{cart}?fields=%2Bpayment_collection.id%2C%2Bshipping_methods.shipping_option_id",
                 "GET /store/regions?limit=1",
-                "POST /store/carts/{cart}",
+                "POST /store/carts/{cart}?fields=%2Bpayment_collection.id%2C%2Bshipping_methods.shipping_option_id",
                 "GET /store/shipping-options?cart_id={cart}",
-                "POST /store/carts/{cart}/shipping-methods",
+                "POST /store/carts/{cart}/shipping-methods?fields=%2Bpayment_collection.id%2C%2Bshipping_methods.shipping_option_id",
                 "GET /store/carts/{cart}?fields=%2Bpayment_collection.id%2C%2Bshipping_methods.shipping_option_id",
                 "GET /store/payment-providers?region_id=" + StubMedusaStore.RegionId,
                 "POST /store/payment-collections",
@@ -733,7 +733,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         Assert.DoesNotContain(order.Id, orderCookie, StringComparison.Ordinal);
 
         // What the store received.
-        var update = JsonBody(Store.CallsTo("POST", $"/store/carts/{cart.Id}").First(c => c.PathAndQuery == $"/store/carts/{cart.Id}"));
+        var update = JsonBody(Store.CallsTo("POST", $"/store/carts/{cart.Id}").First(c => c.PathAndQuery.StartsWith($"/store/carts/{cart.Id}?", StringComparison.Ordinal)));
         Assert.Equal("ana@example.test", update.GetProperty("email").GetString());
         Assert.Equal("al", update.GetProperty("shipping_address").GetProperty("country_code").GetString());
         Assert.Equal("Rruga e Kavajes 18", update.GetProperty("billing_address").GetProperty("address_1").GetString());
@@ -760,6 +760,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
     public async Task CheckoutWithAnEmptyOrMissingCartGoesBackToTheCart()
     {
         using var browser = await OpenAsync();
+        Store.ResetRecording();
 
         var empty = await browser.GetAsync("/checkout");
         var posted = await browser.PostWithTokenAsync("/products/sourdough-loaf", "/checkout", ("Email", "a@b.test"));
@@ -1203,6 +1204,225 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         finally
         {
             Store.ShippingTaxRate = 0m;
+        }
+    }
+
+    // ---- review fixes, round 2 ----
+
+    /// <summary>Subtotal + Delivery + Tax - Discount of the summary rows, and the Total row.</summary>
+    private static (decimal Rows, decimal Total) SummaryRows(string html)
+    {
+        var list = Regex.Match(html, "<dl class=\"shop-totals\">(.*?)</dl>", RegexOptions.Singleline).Groups[1].Value;
+        decimal rows = 0m, total = -1m;
+        foreach (Match row in Regex.Matches(list, "<div[^>]*><dt>(.*?)</dt><dd>(.*?)</dd></div>", RegexOptions.Singleline))
+        {
+            var label = row.Groups[1].Value.Trim();
+            var amountText = Regex.Match(Text(Regex.Replace(row.Groups[2].Value, "<[^>]+>", string.Empty)), "-?\\d+\\.\\d\\d");
+            var amount = amountText.Success ? decimal.Parse(amountText.Value, System.Globalization.CultureInfo.InvariantCulture) : 0m;
+            switch (label)
+            {
+                case "Total":
+                    total = amount;
+                    break;
+                case "Subtotal" or "Delivery" or "Tax":
+                    rows += amount;
+                    break;
+                case "Discount":
+                    rows -= Math.Abs(amount);
+                    break;
+                default:
+                    Assert.Fail("Unexpected summary row " + label);
+                    break;
+            }
+        }
+
+        return (rows, total);
+    }
+
+    private static void AssertRowsAddUp(string html, string expectedTotal)
+    {
+        var (rows, total) = SummaryRows(html);
+        Assert.Equal(decimal.Parse(expectedTotal, System.Globalization.CultureInfo.InvariantCulture), total);
+        Assert.Equal(total, rows);
+    }
+
+    [Theory]
+    [InlineData(0.2, 0, "9.60")]
+    [InlineData(0, 3, "6.00")]
+    [InlineData(0.2, 1, "8.40")]
+    [InlineData(0.2, 3, "6.00")]
+    public async Task TheSummaryRowsAddUpToTheTotalBeforeAndAfterThe409AndOnTheConfirmation(double rate, double discount, string expected)
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        Store.ShippingTaxRate = (decimal)rate;
+        Store.ShippingDiscount = (decimal)discount;
+        try
+        {
+            var page = await browser.GetAsync("/checkout");
+            AssertRowsAddUp(page.Body, "9.00");
+
+            var first = await PostCheckoutAsync(browser, page.Body);
+            var last = first;
+            if (first.Status == HttpStatusCode.Conflict)
+            {
+                AssertRowsAddUp(first.Body, expected);
+                var reopened = await browser.GetAsync("/checkout");
+                AssertRowsAddUp(reopened.Body, expected);
+                last = await PostCheckoutAsync(browser, reopened.Body);
+            }
+
+            Assert.Equal(HttpStatusCode.SeeOther, last.Status);
+            var confirmation = await browser.GetAsync("/checkout/confirmation");
+            AssertRowsAddUp(confirmation.Body, expected);
+        }
+        finally
+        {
+            Store.ShippingTaxRate = 0m;
+            Store.ShippingDiscount = 0m;
+        }
+    }
+
+    [Fact]
+    public async Task ATaxedDeliveryIsShownWithoutItsTaxAndTheTaxRowCarriesTheTax()
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        Store.ShippingTaxRate = 0.2m;
+        try
+        {
+            var conflict = await CheckoutAsync(browser);
+
+            var summary = Text(Regex.Match(conflict.Body, "<dl class=\"shop-totals\">.*?</dl>", RegexOptions.Singleline).Value);
+            Assert.Matches("Delivery</dt><dd>€3\\.00", summary);
+            Assert.Matches("Tax</dt><dd>€0\\.60", summary);
+            Assert.DoesNotContain("3.60", summary, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Store.ShippingTaxRate = 0m;
+        }
+    }
+
+    [Fact]
+    public async Task TheCartPageShowsTheDeliveryWithoutTaxAndTheDiscountOfAShippingMethodOnTheCart()
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        Store.ShippingTaxRate = 0.2m;
+        Store.ShippingDiscount = 1m;
+        try
+        {
+            Assert.Equal(HttpStatusCode.Conflict, (await CheckoutAsync(browser)).Status);
+
+            var cart = Text((await browser.GetAsync("/cart")).Body);
+
+            var summary = Regex.Match(cart, "<dl class=\"shop-totals\">.*?</dl>", RegexOptions.Singleline).Value;
+            Assert.Matches("Delivery</dt><dd>€3\\.00", summary);
+            Assert.Matches("Tax</dt><dd>€0\\.40", summary);
+            Assert.Matches("Discount</dt><dd>-€1\\.00", summary);
+        }
+        finally
+        {
+            Store.ShippingTaxRate = 0m;
+            Store.ShippingDiscount = 0m;
+        }
+    }
+
+    [Fact]
+    public async Task AnAmbiguousCompleteWhileTheStoreStaysDownStillTellsTheVisitorNotToOrderAgain()
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        var cart = Store.LatestCart;
+        Store.AmbiguousCompleteFailures = 1;
+        Store.StoreDownAfterAmbiguousComplete = true;
+        try
+        {
+            var failed = await CheckoutAsync(browser);
+
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.Status);
+            Assert.Contains("We could not confirm your order yet. Please do not order again", failed.Body, StringComparison.Ordinal);
+            Assert.Contains("href=\"/checkout\"", failed.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain("temporarily unavailable", failed.Body, StringComparison.Ordinal);
+            Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+        }
+        finally
+        {
+            Store.StoreDownAfterAmbiguousComplete = false;
+            Store.ClearFailures();
+        }
+
+        // The link recovers the order that exists.
+        Assert.Equal("/checkout/confirmation", (await browser.GetAsync("/checkout")).Location);
+        Assert.Single(Store.Orders.Values, o => o.Cart.Id == cart.Id);
+    }
+
+    [Fact]
+    public async Task ACompleteAnswered409WhileTheCartIsNotCompletedIsAnUnknownOutcomeAndTheRetryEndsOnOneOrder()
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        var cart = Store.LatestCart;
+        var ordersBefore = Store.Orders.Count;
+        Store.FailNext("POST", $"/store/carts/{cart.Id}/complete", 409);
+
+        var busy = await CheckoutAsync(browser);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, busy.Status);
+        Assert.Contains("We could not confirm your order yet.", busy.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("Nothing was charged", busy.Body, StringComparison.Ordinal);
+        Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+        Assert.Equal(ordersBefore, Store.Orders.Count);
+
+        var retried = await PostCheckoutAsync(browser, busy.Body);
+
+        Assert.Equal(HttpStatusCode.SeeOther, retried.Status);
+        Assert.Equal(ordersBefore + 1, Store.Orders.Count);
+        Assert.Single(Store.Orders.Values, o => o.Cart.Id == cart.Id);
+    }
+
+    [Fact]
+    public async Task WhenTheCartCannotBeReadAfterARefusedStepTheVisitorIsNeverToldNothingWasCharged()
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        var page = await browser.GetAsync("/checkout");
+        Store.FailNext("POST", $"/store/carts/{Store.LatestCart.Id}?", 400);
+        // The first read of the cart is the checkout's own; the next ones (the read after the refusal, with its retries) fail.
+        Store.FailNext("GET", "/store/carts/", 500, times: 3, skip: 1);
+        try
+        {
+            var failed = await PostCheckoutAsync(browser, page.Body);
+
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.Status);
+            Assert.Contains("We could not confirm your order yet.", failed.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain("Nothing was charged", failed.Body, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Store.ClearFailures();
+        }
+    }
+
+    [Theory]
+    [InlineData(409, true)]
+    [InlineData(400, false)]
+    public async Task RecoveringACompletedCartKeepsTheCookieOnA409AndClearsItOnADefiniteRefusal(int status, bool cookieKept)
+    {
+        var (browser, cart) = await LostAnswerAsync();
+        using var _ = browser;
+        Store.FailNext("POST", $"/store/carts/{cart.Id}/complete", status);
+
+        var opened = await browser.GetAsync("/cart");
+
+        Assert.Equal(cookieKept, browser.Cookies.ContainsKey("__Host-onebiz-shop-cart"));
+        Assert.Equal(cookieKept ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK, opened.Status);
+        if (cookieKept)
+        {
+            // The order is still reachable.
+            Assert.Equal("/checkout/confirmation", (await browser.GetAsync("/cart")).Location);
+            Assert.Single(Store.Orders.Values, o => o.Cart.Id == cart.Id);
         }
     }
 

@@ -67,13 +67,17 @@
                 <h2 id="shop-summary-title">@T["Order summary"]</h2>
                 <dl class="shop-totals">
                     <div><dt>@T["Subtotal"]</dt><dd>@ShopHtml.Price(cart.Money(cart.ItemSubtotal), "shop-money")</dd></div>
-                    @if (cart.ShippingTotal > 0)
+                    @if (cart.ShippingSubtotal > 0)
                     {
-                        <div><dt>@T["Delivery"]</dt><dd>@cart.Money(cart.ShippingTotal).FormatShort()</dd></div>
+                        <div><dt>@T["Delivery"]</dt><dd>@cart.Money(cart.ShippingSubtotal).FormatShort()</dd></div>
                     }
                     @if (cart.TaxTotal > 0)
                     {
                         <div><dt>@T["Tax"]</dt><dd>@cart.Money(cart.TaxTotal).FormatShort()</dd></div>
+                    }
+                    @if (cart.DiscountTotal > 0)
+                    {
+                        <div><dt>@T["Discount"]</dt><dd>-@cart.Money(cart.DiscountTotal).FormatShort()</dd></div>
                     }
                 </dl>
                 <p class="shop-muted">@T["Delivery is chosen at checkout."]</p>

@@ -108,9 +108,13 @@
                     var shipping = Model.DisplayShipping ?? selected.Amount;
                     <div><dt>@T["Delivery"]</dt><dd>@(shipping > 0 ? cart.Money(shipping).FormatShort() : T["Free"].Value)</dd></div>
                 }
-                @if (cart.TaxTotal > 0)
+                @if (Model.DisplayTax > 0)
                 {
-                    <div><dt>@T["Tax"]</dt><dd>@cart.Money(cart.TaxTotal).FormatShort()</dd></div>
+                    <div><dt>@T["Tax"]</dt><dd>@cart.Money(Model.DisplayTax).FormatShort()</dd></div>
+                }
+                @if (Model.DisplayDiscount > 0)
+                {
+                    <div><dt>@T["Discount"]</dt><dd>-@cart.Money(Model.DisplayDiscount).FormatShort()</dd></div>
                 }
                 <div class="shop-total-row"><dt>@T["Total"]</dt><dd>@ShopHtml.Price(cart.Money(Model.DisplayTotal), "shop-money")</dd></div>
             </dl>

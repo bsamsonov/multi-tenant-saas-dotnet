@@ -25,7 +25,7 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
     public Task<CartCall<StoreCart>> CreateCartAsync(StoreConnection connection, string regionId, CancellationToken cancellationToken) =>
         !StoreIds.IsValid(regionId)
             ? Task.FromResult(Invalid<StoreCart>())
-            : CallAsync(connection, HttpMethod.Post, "store/carts", new { region_id = regionId }, b => ParseCart(b, "cart"), cancellationToken);
+            : CallAsync(connection, HttpMethod.Post, $"store/carts?fields={Uri.EscapeDataString(CartFields)}", new { region_id = regionId }, b => ParseCart(b, "cart"), cancellationToken);
 
     public Task<CartCall<StoreCart>> GetCartAsync(StoreConnection connection, string cartId, CancellationToken cancellationToken) =>
         !StoreIds.IsCartId(cartId)
@@ -45,7 +45,7 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
             : CallAsync(
                 connection,
                 HttpMethod.Post,
-                $"store/carts/{StoreIds.Escape(cartId)}/line-items",
+                $"store/carts/{StoreIds.Escape(cartId)}/line-items?fields={Uri.EscapeDataString(CartFields)}",
                 new { variant_id = variantId, quantity },
                 b => ParseCart(b, "cart"),
                 cancellationToken);
@@ -57,7 +57,7 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
             : CallAsync(
                 connection,
                 HttpMethod.Post,
-                $"store/carts/{StoreIds.Escape(cartId)}/line-items/{StoreIds.Escape(itemId)}",
+                $"store/carts/{StoreIds.Escape(cartId)}/line-items/{StoreIds.Escape(itemId)}?fields={Uri.EscapeDataString(CartFields)}",
                 new { quantity },
                 b => ParseCart(b, "cart"),
                 cancellationToken);
@@ -69,7 +69,7 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
             : CallAsync(
                 connection,
                 HttpMethod.Delete,
-                $"store/carts/{StoreIds.Escape(cartId)}/line-items/{StoreIds.Escape(itemId)}",
+                $"store/carts/{StoreIds.Escape(cartId)}/line-items/{StoreIds.Escape(itemId)}?fields={Uri.EscapeDataString(CartFields)}",
                 null,
                 b => ParseCart(b, "parent"),
                 cancellationToken);
@@ -95,7 +95,7 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
         return CallAsync(
             connection,
             HttpMethod.Post,
-            $"store/carts/{StoreIds.Escape(cartId)}",
+            $"store/carts/{StoreIds.Escape(cartId)}?fields={Uri.EscapeDataString(CartFields)}",
             new { email = details.Email, shipping_address = address, billing_address = address },
             b => ParseCart(b, "cart"),
             cancellationToken);
@@ -120,7 +120,7 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
             : CallAsync(
                 connection,
                 HttpMethod.Post,
-                $"store/carts/{StoreIds.Escape(cartId)}/shipping-methods",
+                $"store/carts/{StoreIds.Escape(cartId)}/shipping-methods?fields={Uri.EscapeDataString(CartFields)}",
                 new { option_id = optionId },
                 b => ParseCart(b, "cart"),
                 cancellationToken);
@@ -269,7 +269,9 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
             return response.StatusCode switch
             {
                 HttpStatusCode.NotFound => new CartCall<T>(CartCallStatus.NotFound, default, message),
-                HttpStatusCode.BadRequest or HttpStatusCode.Conflict or HttpStatusCode.UnprocessableEntity =>
+                // 409 means the store is busy with a concurrent request on the same cart: the outcome of a write is unknown.
+                HttpStatusCode.Conflict => new CartCall<T>(CartCallStatus.Unavailable, default, message),
+                HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity =>
                     new CartCall<T>(
                         string.Equals(code, "insufficient_inventory", StringComparison.Ordinal)
                             ? CartCallStatus.InsufficientInventory
@@ -361,6 +363,8 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
         var subtotal = GetDecimal(cart, "item_subtotal") ?? items.Sum(i => i.LineTotal);
         var shipping = GetDecimal(cart, "shipping_total") ?? 0m;
         var tax = GetDecimal(cart, "tax_total") ?? 0m;
+        var shippingTax = GetDecimal(cart, "shipping_tax_total") ?? 0m;
+        var shippingSubtotal = GetDecimal(cart, "shipping_subtotal") ?? shipping - shippingTax;
         string? shippingOptionId = null;
         if (cart.TryGetProperty("shipping_methods", out var methods) && methods.ValueKind == JsonValueKind.Array)
         {
@@ -388,7 +392,9 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
             StoreIds.IsValid(paymentCollection) ? paymentCollection : null,
             GetString(cart, "email"),
             items,
-            shippingOptionId);
+            shippingOptionId,
+            shippingSubtotal,
+            shippingTax);
     }
 
     private static List<StoreCartItem> ParseItems(JsonElement owner)
@@ -520,6 +526,8 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
         var subtotal = GetDecimal(order, "item_subtotal") ?? items.Sum(i => i.LineTotal);
         var shipping = GetDecimal(order, "shipping_total") ?? 0m;
         var tax = GetDecimal(order, "tax_total") ?? 0m;
+        var shippingTax = GetDecimal(order, "shipping_tax_total") ?? 0m;
+        var shippingSubtotal = GetDecimal(order, "shipping_subtotal") ?? shipping - shippingTax;
         StoreAddress? address = null;
         if (order.TryGetProperty("shipping_address", out var a) && a.ValueKind == JsonValueKind.Object)
         {
@@ -545,7 +553,8 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
             tax,
             GetDecimal(order, "total") ?? subtotal + shipping + tax,
             address,
-            items);
+            items,
+            shippingSubtotal);
     }
 
     private static string? GetString(JsonElement element, string name) =>

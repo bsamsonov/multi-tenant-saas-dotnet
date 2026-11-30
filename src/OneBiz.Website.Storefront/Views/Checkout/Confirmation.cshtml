@@ -42,13 +42,17 @@
             <h2 id="shop-conf-summary">@T["Summary"]</h2>
             <dl class="shop-totals">
                 <div><dt>@T["Subtotal"]</dt><dd>@order.Money(order.ItemSubtotal).FormatShort()</dd></div>
-                @if (order.ShippingTotal > 0)
+                @if (order.ShippingSubtotal > 0)
                 {
-                    <div><dt>@T["Delivery"]</dt><dd>@order.Money(order.ShippingTotal).FormatShort()</dd></div>
+                    <div><dt>@T["Delivery"]</dt><dd>@order.Money(order.ShippingSubtotal).FormatShort()</dd></div>
                 }
                 @if (order.TaxTotal > 0)
                 {
                     <div><dt>@T["Tax"]</dt><dd>@order.Money(order.TaxTotal).FormatShort()</dd></div>
+                }
+                @if (order.DiscountTotal > 0)
+                {
+                    <div><dt>@T["Discount"]</dt><dd>-@order.Money(order.DiscountTotal).FormatShort()</dd></div>
                 }
                 <div class="shop-total-row"><dt>@T["Total"]</dt><dd>@ShopHtml.Price(order.Money(order.Total), "shop-money")</dd></div>
             </dl>

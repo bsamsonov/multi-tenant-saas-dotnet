@@ -75,8 +75,14 @@ public class CheckoutPageViewModel
     /// <summary>A general message for a failed step (never store text).</summary>
     public string? FormError { get; init; }
 
-    /// <summary>The delivery price included in <see cref="DisplayTotal"/>, or null without a selected option.</summary>
+    /// <summary>The tax-exclusive delivery price included in <see cref="DisplayTotal"/>, or null without a selected option.</summary>
     public decimal? DisplayShipping { get; init; }
+
+    /// <summary>The tax row of the summary (all tax of <see cref="DisplayTotal"/>).</summary>
+    public decimal DisplayTax { get; init; }
+
+    /// <summary>The discount row: what makes the rows add up to <see cref="DisplayTotal"/>.</summary>
+    public decimal DisplayDiscount { get; init; }
 
     /// <summary>The total including the selected delivery option.</summary>
     public decimal DisplayTotal { get; init; }
