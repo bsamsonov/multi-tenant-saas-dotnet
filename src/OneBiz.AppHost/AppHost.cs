@@ -76,8 +76,13 @@ var mailpit = builder.AddMailPit("mailpit");
 // (src/OneBiz.Gateway/Properties/launchSettings.json), which is also the origin the browser uses.
 const string MedusaBackendUrl = "https://localhost:7008/apps/commerce";
 // The store and the site that show a complete demo shop: product catalog with photos (served by the site theme) and landing page.
-const string DemoShopTenant = "bakery-a";
-(string Tenant, string Name)[] storeTenants = [("bakery-a", "Bakery A"), ("bakery-b", "Bakery B")];
+// One table drives both sides: the Medusa variables of the store and the Orchard mapping slug -> demo content name
+// (OneBiz:DemoShop:Sites). The names are the ones of DemoShopNames (OneBiz.Website.Provisioning) and of apps/medusa/src/scripts/demo-shops.
+(string Tenant, string Name, string? DemoShop)[] storeTenants =
+[
+    ("bakery-a", "Bakery A", "golden-crust"),
+    ("bakery-b", "Bakery B", "plum-praline"),
+];
 var stores = storeTenants.Select(t =>
 {
     var service = $"medusa-{t.Tenant}";
@@ -115,11 +120,12 @@ var stores = storeTenants.Select(t =>
         .WithVolume($"{service}-static", "/app/.medusa/server/static")
         .WaitFor(database)
         .WaitFor(rabbitmq);
-    if (t.Tenant == DemoShopTenant)
+    if (t.DemoShop is not null)
     {
         store.WithEnvironment(
             "ONEBIZ_DEMO_ASSETS_URL",
             sitesOriginTemplate.Replace("{slug}", t.Tenant, StringComparison.Ordinal) + "/OneBiz.Website.ShopTheme/demo");
+        store.WithEnvironment("ONEBIZ_DEMO_SHOP", t.DemoShop);
     }
 
     return (t.Tenant, Service: service, Store: store, AdminEmail: adminEmail, AdminPassword: adminPassword, SsoSecret: ssoSecret);
@@ -189,7 +195,6 @@ var website = builder.AddDotnetProject("website", "../OneBiz.Website/OneBiz.Webs
     .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__RecipeName", "SaaS")
     .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__RequestUrlPrefix", "host")
     .WithEnvironment("OneBiz__Sites__Domain", SitesDomain)
-    .WithEnvironment("OneBiz__DemoShop__Sites__0", DemoShopTenant)
     .WithEnvironment("OneBiz__Provisioning__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
     .WithEnvironment("OneBiz__SiteSso__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
     .WithEnvironment("OneBiz__SiteSso__ClientId", "onebiz-sites")
@@ -201,6 +206,12 @@ var website = builder.AddDotnetProject("website", "../OneBiz.Website/OneBiz.Webs
 foreach (var s in stores)
 {
     website.WithReference(s.Store.GetEndpoint("http"));
+}
+
+// The sites that get a demo shop, with the name of their content (OneBiz:DemoShop:Sites:<slug>).
+foreach (var t in storeTenants.Where(t => t.DemoShop is not null))
+{
+    website.WithEnvironment($"OneBiz__DemoShop__Sites__{t.Tenant}", t.DemoShop!);
 }
 
 platform
