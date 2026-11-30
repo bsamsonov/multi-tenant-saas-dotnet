@@ -113,11 +113,22 @@ internal sealed partial class StubMedusaStore
         Calls.Where(c => c.Method == method && c.PathAndQuery.Contains(pathContains, StringComparison.Ordinal)).ToList();
 
     /// <summary>Answers calls whose path contains <paramref name="pathContains"/> with <paramref name="status"/> for the next <paramref name="times"/> calls.</summary>
-    public void FailNext(string method, string pathContains, int status, int times = 1, string? code = null, int skip = 0)
+    public void FailNext(string method, string pathContains, int status, int times = 1, string? code = null, int skip = 0, Action? then = null)
     {
         lock (_gate)
         {
-            _failures.Add(new StubFailure(method, pathContains, status, times) { Code = code, Skip = skip });
+            _failures.Add(new StubFailure(method, pathContains, status, times) { Code = code, Skip = skip, Then = then });
+        }
+    }
+
+    /// <summary>Another submit of the same cart places the order.</summary>
+    public void CompleteElsewhere(StubCart cart)
+    {
+        lock (_gate)
+        {
+            var order = new StubOrder { Id = "order_" + Guid.NewGuid().ToString("N")[..20], DisplayId = ++_orderCounter, Cart = cart };
+            Orders[order.Id] = order;
+            cart.OrderId = order.Id;
         }
     }
 
@@ -165,6 +176,7 @@ internal sealed partial class StubMedusaStore
             rule.Remaining--;
             context.Response.StatusCode = rule.Status;
             failureCode = rule.Code;
+            rule.Then?.Invoke();
         }
 
         if (failureCode is not null)
@@ -557,5 +569,8 @@ internal sealed partial class StubMedusaStore
 
         /// <summary>The first matching calls that pass before the rule starts to fail.</summary>
         public int Skip { get; set; }
+
+        /// <summary>What happens in the store when the call fails (for example a concurrent submit completes the cart).</summary>
+        public Action? Then { get; init; }
     }
 }

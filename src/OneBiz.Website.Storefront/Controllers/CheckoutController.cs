@@ -18,8 +18,9 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
 {
     public const string PayOnDeliveryProvider = "pp_system_default";
 
-    private const string StepFailed = "We could not place your order. Nothing was charged. Please try again in a moment.";
+    private const string StepFailed = "We could not finish your order yet. Please try again in a moment: the same basket is never ordered twice.";
     private const string NotConfirmed = "We could not confirm your order yet. Please do not order again: press Place order once more to check.";
+    private const string NotConfirmedLink = "We could not confirm your order yet. Please do not order again: use the button below to check.";
     private const string NoOptionsForAddress = "We have no delivery option for this address. Please check the country or try another address.";
     private const string DetailsRejected = "The store did not accept these details. Please check the address and country.";
     private const string TotalChanged = "The total has changed. Please review it and place your order again.";
@@ -114,7 +115,7 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
             form.Email!,
             new StoreAddress(form.FirstName!, form.LastName!, form.Address1!, form.City!, form.PostalCode!, form.CountryCode!, form.Phone));
         var updated = await client.UpdateCartAsync(connection, cart.Id, details, cancellationToken);
-        if (updated.Status is CartCallStatus.NotFound or CartCallStatus.Rejected
+        if (updated.Status is CartCallStatus.NotFound or CartCallStatus.Rejected or CartCallStatus.Unavailable
             && await TryFinishCompletedAsync(connection, cart.Id, cancellationToken) is { } finished)
         {
             return finished;
@@ -271,7 +272,7 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
     private async Task<IActionResult> FailedStepAsync(
         StoreConnection connection, StoreCart cart, CheckoutForm form, CartCallStatus status, CancellationToken cancellationToken)
     {
-        if (status is CartCallStatus.NotFound or CartCallStatus.Rejected
+        if (status is CartCallStatus.NotFound or CartCallStatus.Rejected or CartCallStatus.Unavailable
             && await TryFinishCompletedAsync(connection, cart.Id, cancellationToken) is { } finished)
         {
             return finished;
@@ -292,8 +293,8 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
         return await RenderAsync(connection, cart, form, null, StepFailed, cancellationToken, StatusCodes.Status503ServiceUnavailable);
     }
 
-    // A concurrent submit may have placed the order already: the store then refuses changes to the completed cart, and completing
-    // it again returns that order.
+    // A concurrent submit may have placed the order already: the store then refuses changes to the completed cart (or answers 409
+    // while it is busy with the other submit), and completing it again returns that order.
     private async Task<IActionResult?> TryFinishCompletedAsync(StoreConnection connection, string cartId, CancellationToken cancellationToken)
     {
         var again = await client.GetCartAsync(connection, cartId, cancellationToken);
@@ -323,6 +324,12 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
         var providers = region.IsSuccess
             ? await client.GetPaymentProvidersAsync(connection, cart.RegionId ?? region.Value!.Id, cancellationToken)
             : region.As<IReadOnlyList<StorePaymentProvider>>();
+        if (unconfirmedOrder && !(region.IsSuccess && options.IsSuccess && providers.IsSuccess))
+        {
+            // The form cannot be shown; an order that may exist must still be reported as unconfirmed, and its cart cookie stays.
+            return NotConfirmedPage();
+        }
+
         if (options.Status == CartCallStatus.NotFound)
         {
             cookies.ClearCart();
@@ -331,8 +338,7 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
 
         if (!region.IsSuccess || !options.IsSuccess || !providers.IsSuccess)
         {
-            // The form cannot be shown; an order that may exist must still be reported as unconfirmed.
-            return unconfirmedOrder ? NotConfirmedPage() : Unavailable();
+            return Unavailable();
         }
 
         var optionList = options.Value!;
@@ -443,7 +449,7 @@ public sealed class CheckoutController(CartService cartService, MedusaCartClient
     private ViewResult NotConfirmedPage()
     {
         Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-        return View("Unavailable", new StoreMessageViewModel { Message = NotConfirmed, ActionHref = "~/checkout", ActionText = "Check my order" });
+        return View("Unavailable", new StoreMessageViewModel { Message = NotConfirmedLink, ActionHref = "~/checkout", ActionText = "Check my order" });
     }
 
     private ViewResult Unavailable()

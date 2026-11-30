@@ -1005,7 +1005,7 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         var failed = await CheckoutAsync(browser);
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.Status);
-        Assert.Contains("Nothing was charged.", failed.Body, StringComparison.Ordinal);
+        Assert.Contains("We could not finish your order yet.", failed.Body, StringComparison.Ordinal);
         Assert.Empty(Store.CallsTo("POST", $"/store/carts/{Store.LatestCart.Id}/complete"));
         Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
     }
@@ -1402,6 +1402,103 @@ public sealed class StorefrontShopTests(StorefrontFixture fixture)
         finally
         {
             Store.ClearFailures();
+        }
+    }
+
+    // ---- review fixes, round 3 ----
+
+    [Theory]
+    [InlineData("/store/carts/{cart}?", 409)]
+    [InlineData("/shipping-methods", 409)]
+    [InlineData("/store/payment-collections", 409)]
+    [InlineData("/payment-sessions", 409)]
+    [InlineData("/store/carts/{cart}?", 500)]
+    [InlineData("/payment-sessions", 500)]
+    public async Task AStepThatFailsWhileAnotherSubmitPlacesTheOrderEndsOnThatOrder(string path, int status)
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        var cart = Store.LatestCart;
+        Store.FailNext("POST", path.Replace("{cart}", cart.Id, StringComparison.Ordinal), status, then: () => Store.CompleteElsewhere(cart));
+
+        var answer = await CheckoutAsync(browser);
+
+        Assert.Equal(HttpStatusCode.SeeOther, answer.Status);
+        Assert.Equal("/checkout/confirmation", answer.Location);
+        Assert.Single(Store.Orders.Values, o => o.Cart.Id == cart.Id);
+    }
+
+    [Theory]
+    [InlineData("/store/carts/{cart}?")]
+    [InlineData("/shipping-methods")]
+    [InlineData("/payment-sessions")]
+    public async Task AStepAnswered409BeforeTheOrderExistsMakesNoClaimAboutTheOutcomeAndTheRetrySucceeds(string path)
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        var cart = Store.LatestCart;
+        Store.FailNext("POST", path.Replace("{cart}", cart.Id, StringComparison.Ordinal), 409);
+
+        var busy = await CheckoutAsync(browser);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, busy.Status);
+        Assert.Contains("We could not finish your order yet.", busy.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("charged", busy.Body, StringComparison.Ordinal);
+        Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+
+        Assert.Equal(HttpStatusCode.SeeOther, (await PostCheckoutAsync(browser, busy.Body)).Status);
+        Assert.Single(Store.Orders.Values, o => o.Cart.Id == cart.Id);
+    }
+
+    [Fact]
+    public async Task AnUnconfirmedOrderKeepsItsCartCookieWhenTheFormCannotBeRebuilt()
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        var cart = Store.LatestCart;
+        var page = await browser.GetAsync("/checkout");
+        Store.AmbiguousCompleteFailures = 1;
+        // The submit lists the options once; the list for the redisplayed form is answered 404.
+        Store.FailNext("GET", "/store/shipping-options", 404, skip: 1);
+        try
+        {
+            var failed = await PostCheckoutAsync(browser, page.Body);
+
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, failed.Status);
+            Assert.Contains("use the button below to check", failed.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain("press Place order", failed.Body, StringComparison.Ordinal);
+            Assert.Contains("__Host-onebiz-shop-cart", browser.Cookies.Keys);
+        }
+        finally
+        {
+            Store.ClearFailures();
+        }
+
+        Assert.Equal("/checkout/confirmation", (await browser.GetAsync("/checkout")).Location);
+        Assert.Single(Store.Orders.Values, o => o.Cart.Id == cart.Id);
+    }
+
+    [Fact]
+    public async Task AnotherOptionThanTheTaxedOneOnTheCartIsEstimatedWithoutTheTaxOfTheOldOne()
+    {
+        using var browser = await OpenAsync();
+        await AddAsync(browser, "sourdough-loaf");
+        Store.ShippingTaxRate = 0.2m;
+        try
+        {
+            var first = await CheckoutAsync(browser);
+            Assert.Equal(HttpStatusCode.Conflict, first.Status);
+
+            // The form comes back for an invalid field with the other option selected.
+            var other = await PostCheckoutAsync(browser, first.Body, null, "so_expresscourier001", ("Email", "not an address"));
+
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, other.Status);
+            AssertRowsAddUp(other.Body, "13.50");
+            Assert.DoesNotContain("<dt>Tax</dt>", other.Body, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Store.ShippingTaxRate = 0m;
         }
     }
 

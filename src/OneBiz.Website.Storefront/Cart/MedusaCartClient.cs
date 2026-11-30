@@ -159,7 +159,7 @@ public sealed partial class MedusaCartClient(HttpClient httpClient, ILogger<Medu
                 new { cart_id = cart.Id },
                 b => ParseId(b, "payment_collection"),
                 cancellationToken);
-            if (created.Status == CartCallStatus.Rejected)
+            if (created.Status is CartCallStatus.Rejected or CartCallStatus.Unavailable)
             {
                 // A concurrent submit of the same form may have created the collection a moment ago: read it from the cart.
                 var current = await GetCartAsync(connection, cart.Id, cancellationToken);

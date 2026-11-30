@@ -375,11 +375,14 @@ public sealed class MedusaCartClientTests
         await client.UpdateCartAsync(Connection, CartId, details, Ct);
         await client.AddShippingMethodAsync(Connection, CartId, "so_01TESTOPTION000001", Ct);
         await client.GetCartAsync(Connection, CartId, Ct);
+        await client.RemoveItemAsync(Connection, CartId, ItemId, Ct);
 
-        Assert.Equal(6, handler.Requests.Count);
+        Assert.Equal(7, handler.Requests.Count);
         foreach (var request in handler.Requests)
         {
-            Assert.Contains("shipping_methods.shipping_option_id", QueryHelpers.ParseQuery(request.Uri.Query)["fields"].ToString(), StringComparison.Ordinal);
+            var fields = QueryHelpers.ParseQuery(request.Uri.Query)["fields"].ToString();
+            Assert.Contains("shipping_methods.shipping_option_id", fields, StringComparison.Ordinal);
+            Assert.Contains("payment_collection.id", fields, StringComparison.Ordinal);
         }
     }
 
