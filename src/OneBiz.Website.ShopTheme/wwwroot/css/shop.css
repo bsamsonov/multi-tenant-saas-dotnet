@@ -9,6 +9,12 @@
   --accent: #b24d28;
   --accent-dark: #8a3a1c;
   --accent-soft: #f6e3d8;
+  --accent-edge: #ebc5b3;
+  --border-strong: #cdbca6;
+  --header-bg: rgba(250, 246, 240, 0.96);
+  --on-dark: #f7efe4;
+  --on-dark-soft: #eadfce;
+  --scrim: rgba(43, 29, 20, 0.8);
   --ok: #2f6b3d;
   --danger: #a3261a;
   --radius: 16px;
@@ -17,6 +23,29 @@
   --serif: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --max: 1180px;
+}
+
+/*
+ * Palettes. The default (terracotta) is the :root block above. The layout writes data-palette on <html> from a fixed list in
+ * the code (never a stored string), so only these values can match. Text and button colours keep WCAG AA contrast (4.5:1).
+ */
+html[data-palette="plum"] {
+  --bg: #fbf7f8;
+  --surface: #fffdfd;
+  --surface-alt: #f6edf1;
+  --text: #2b1a22;
+  --muted: #5e4a54;
+  --border: #e6d8de;
+  --accent: #7a2f52;
+  --accent-dark: #5f2340;
+  --accent-soft: #f6edf1;
+  --accent-edge: #dcc0cf;
+  --border-strong: #cbb3bf;
+  --header-bg: rgba(251, 247, 248, 0.96);
+  --on-dark: #f6ecf0;
+  --on-dark-soft: #e9d9e1;
+  --scrim: rgba(43, 26, 34, 0.8);
+  --shadow: 0 1px 2px rgba(43, 26, 34, 0.06), 0 6px 20px rgba(43, 26, 34, 0.06);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -56,9 +85,9 @@ ul, ol { padding-left: 1.2em; }
 .shop-skip:focus { top: 0.75rem; color: #fff; }
 
 /* Top strip and header */
-.shop-topstrip { background: var(--text); color: #f7efe4; text-align: center; font-size: 0.875rem; }
+.shop-topstrip { background: var(--text); color: var(--on-dark); text-align: center; font-size: 0.875rem; }
 .shop-topstrip p { margin: 0; padding: 0.45rem 1rem; }
-.shop-header { position: sticky; top: 0; z-index: 50; background: rgba(250, 246, 240, 0.96); border-bottom: 1px solid var(--border); backdrop-filter: blur(6px); }
+.shop-header { position: sticky; top: 0; z-index: 50; background: var(--header-bg); border-bottom: 1px solid var(--border); backdrop-filter: blur(6px); }
 .shop-header-inner {
   max-width: var(--max); margin: 0 auto; padding: 0.7rem 1rem;
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.25rem;
@@ -140,7 +169,7 @@ ul, ol { padding-left: 1.2em; }
 .shop-field-narrow { max-width: 9rem; }
 .shop-field label, .form-label, label { font-weight: 600; }
 input[type="text"], input[type="email"], input[type="tel"], input[type="number"], input[type="password"], select, textarea, .form-control {
-  width: 100%; font: inherit; color: var(--text); background: #fff; border: 1.5px solid #cdbca6; border-radius: var(--radius-sm);
+  width: 100%; font: inherit; color: var(--text); background: #fff; border: 1.5px solid var(--border-strong); border-radius: var(--radius-sm);
   padding: 0.65rem 0.8rem; min-height: 46px;
 }
 input[type="number"] { max-width: 8rem; }
@@ -158,7 +187,7 @@ input[type="number"] { max-width: 8rem; }
 
 /* Messages */
 .shop-messages:empty { display: none; }
-.shop-message { background: var(--accent-soft); border: 1px solid #ebc5b3; border-left: 5px solid var(--accent); padding: 0.8rem 1rem; border-radius: var(--radius-sm); margin: 0 0 1.25rem; font-weight: 600; }
+.shop-message { background: var(--accent-soft); border: 1px solid var(--accent-edge); border-left: 5px solid var(--accent); padding: 0.8rem 1rem; border-radius: var(--radius-sm); margin: 0 0 1.25rem; font-weight: 600; }
 .shop-message-error { background: #fdecea; border-color: #efb8b2; border-left-color: var(--danger); color: #6e1b12; }
 .alert, .validation-summary-errors { background: #fdecea; border: 1px solid #efb8b2; padding: 0.8rem 1rem; border-radius: var(--radius-sm); margin-bottom: 1rem; }
 .shop-notice p { font-size: 1.1rem; }
@@ -184,13 +213,13 @@ input[type="number"] { max-width: 8rem; }
 .shop-tile a { position: relative; display: block; border-radius: var(--radius); overflow: hidden; aspect-ratio: 4 / 3; background: var(--surface-alt); text-decoration: none; }
 .shop-tile img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.4s ease; }
 .shop-tile a:hover img, .shop-tile a:focus-visible img { transform: scale(1.05); }
-.shop-tile-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 1.5rem 1rem 0.8rem; color: #fff; font-family: var(--serif); font-size: 1.25rem; font-weight: 700; background: linear-gradient(to top, rgba(43, 29, 20, 0.8), transparent); }
+.shop-tile-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 1.5rem 1rem 0.8rem; color: #fff; font-family: var(--serif); font-size: 1.25rem; font-weight: 700; background: linear-gradient(to top, var(--scrim), transparent); }
 .shop-tile-empty { display: block; width: 100%; height: 100%; background: var(--surface-alt); }
 .shop-tile-empty + .shop-tile-name { color: var(--text); background: none; }
 .shop-story-inner { display: grid; gap: 1.75rem; align-items: center; background: var(--surface); border: 1px solid var(--border); border-radius: 28px; padding: 1.25rem; }
 .shop-story-media img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: var(--radius); }
 @media (min-width: 860px) { .shop-story-inner { grid-template-columns: 1fr 1fr; padding: 2rem; gap: 3rem; } }
-.shop-callout { text-align: center; background: var(--accent-soft); border-radius: var(--radius); }
+.shop-callout { text-align: center; background: var(--accent-soft); border-radius: var(--radius); margin-top: 2.5rem; padding-top: 2rem; padding-bottom: 1rem; }
 #story { scroll-margin-top: 6rem; }
 
 /* Product grid and cards */
@@ -207,7 +236,7 @@ a.onebiz-product-title:hover { color: var(--accent-dark); text-decoration: under
 .shop-card-form { margin-top: auto; padding-top: 0.6rem; }
 .shop-card .shop-btn { margin-top: auto; }
 .shop-empty { text-align: center; color: var(--muted); padding: 2rem 1rem; }
-.shop-empty-state { text-align: center; background: var(--surface); border: 1px dashed #cdbca6; border-radius: var(--radius); padding: 2rem 1rem; }
+.shop-empty-state { text-align: center; background: var(--surface); border: 1px dashed var(--border-strong); border-radius: var(--radius); padding: 2rem 1rem; }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .shop-card-media img, .shop-tile img, .shop-btn, .btn { transition: none; }
@@ -262,7 +291,7 @@ a.onebiz-product-title:hover { color: var(--accent-dark); text-decoration: under
 .shop-address { font-style: normal; margin-bottom: 1rem; }
 
 /* Footer */
-.shop-footer { background: var(--text); color: #eadfce; margin-top: 3rem; }
+.shop-footer { background: var(--text); color: var(--on-dark-soft); margin-top: 3rem; }
 .shop-footer a { color: #fff; }
 .shop-footer-inner { max-width: var(--max); margin: 0 auto; padding: 2.25rem 1rem; display: grid; gap: 1.5rem; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
 .shop-footer h2 { font-size: 1rem; font-family: var(--sans); color: #fff; text-transform: uppercase; letter-spacing: 0.08em; }

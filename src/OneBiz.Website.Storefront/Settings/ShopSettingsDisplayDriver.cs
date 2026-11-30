@@ -26,6 +26,8 @@ public sealed class ShopSettingsViewModel
     public string? OpeningHours { get; set; }
 
     public string? Announcement { get; set; }
+
+    public string? Palette { get; set; }
 }
 
 /// <summary>The "Shop" group of the site settings (Configuration, Settings, Shop). Needs the permission to manage settings.</summary>
@@ -55,6 +57,7 @@ public sealed class ShopSettingsDisplayDriver(
             model.Address = settings.Address;
             model.OpeningHours = settings.OpeningHours;
             model.Announcement = settings.Announcement;
+            model.Palette = ShopPalettes.Resolve(settings.Palette);
         }).Location("Content:3").OnGroup(SettingsGroupId);
     }
 
@@ -81,6 +84,7 @@ public sealed class ShopSettingsDisplayDriver(
         settings.Address = Clean(model.Address);
         settings.OpeningHours = Clean(model.OpeningHours);
         settings.Announcement = Clean(model.Announcement);
+        settings.Palette = ShopPalettes.Resolve(model.Palette);
         site.Put(settings);
 
         return await EditAsync(site, settings, context);
@@ -110,6 +114,11 @@ public static class ShopSettingsValidator
         Check(errors, nameof(model.Address), model.Address, ShopSettings.MaxShort * 2);
         Check(errors, nameof(model.OpeningHours), model.OpeningHours, ShopSettings.MaxShort * 2);
         Check(errors, nameof(model.Announcement), model.Announcement, ShopSettings.MaxShort * 2);
+        if (!string.IsNullOrWhiteSpace(model.Palette) && !ShopPalettes.IsListed(model.Palette))
+        {
+            errors.Add(new ShopSettingsError(nameof(model.Palette), "Choose one of the listed palettes."));
+        }
+
         return errors;
     }
 

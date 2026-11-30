@@ -275,9 +275,14 @@ public sealed class StorefrontFixture : IAsyncLifetime
             builder.UseSetting("OneBiz:Provisioning:Authority", Issuer);
             // Aspire supplies this entry for the stores the website references; here it points the name at the stub.
             builder.UseSetting("services:medusa-b:http:0", StoreB.Url);
-            builder.UseSetting("OneBiz:DemoShop:Sites:0", "demo-shop");
-            builder.UseSetting("OneBiz:DemoShop:Sites:1", "demo-retry");
-            builder.UseSetting("OneBiz:DemoShop:Sites:2", "demo-fail");
+            // Slug to demo shop name.
+            builder.UseSetting("OneBiz:DemoShop:Sites:demo-shop", DemoShopNames.GoldenCrust);
+            builder.UseSetting("OneBiz:DemoShop:Sites:demo-retry", DemoShopNames.GoldenCrust);
+            builder.UseSetting("OneBiz:DemoShop:Sites:demo-fail", DemoShopNames.GoldenCrust);
+            builder.UseSetting("OneBiz:DemoShop:Sites:demo-gold", DemoShopNames.GoldenCrust);
+            builder.UseSetting("OneBiz:DemoShop:Sites:demo-plum", DemoShopNames.PlumPraline);
+            builder.UseSetting("OneBiz:DemoShop:Sites:demo-plum-edit", DemoShopNames.PlumPraline);
+            builder.UseSetting("OneBiz:DemoShop:Sites:demo-unknown", "no-such-shop");
             builder.ConfigureLogging(logging => logging.AddProvider(_logs));
             builder.ConfigureServices(services =>
             {
@@ -677,7 +682,7 @@ internal sealed class FaultyDemoShopRunner : IDemoShopRunner
 
     public int Attempts(string shellName) => _attempts.GetValueOrDefault(shellName);
 
-    public async Task ApplyAsync(string shellName)
+    public async Task ApplyAsync(string shellName, string demoShop)
     {
         _attempts.AddOrUpdate(shellName, 1, (_, n) => n + 1);
         if (_failures.TryGetValue(shellName, out var remaining) && remaining > 0)
@@ -686,6 +691,6 @@ internal sealed class FaultyDemoShopRunner : IDemoShopRunner
             throw new InvalidOperationException("Simulated demo shop failure.");
         }
 
-        await _inner!.ApplyAsync(shellName);
+        await _inner!.ApplyAsync(shellName, demoShop);
     }
 }

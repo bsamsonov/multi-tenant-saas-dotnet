@@ -7,10 +7,10 @@
     var emailOk = chrome.Email != null && new EmailAddressAttribute().IsValid(chrome.Email);
     var phoneDigits = chrome.Phone == null ? string.Empty : new string(chrome.Phone.Where(c => char.IsAsciiDigit(c) || c == '+').ToArray());
     var initial = chrome.BrandName.Length > 0 ? chrome.BrandName.Substring(0, 1).ToUpperInvariant() : "S";
-    var cssVersion = "2";
+    var cssVersion = "3";
 }
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-palette="@chrome.Palette">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />

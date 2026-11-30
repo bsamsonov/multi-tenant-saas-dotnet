@@ -17,7 +17,8 @@ public sealed record ShopChromeModel(
     IReadOnlyList<string> OpeningHours,
     string? Announcement,
     IReadOnlyList<StoreCategory> Categories,
-    int CartCount);
+    int CartCount,
+    string Palette = ShopPalettes.Default);
 
 /// <summary>
 /// Builds <see cref="ShopChromeModel"/> once per request. The categories come from the cached catalog; the layout must never wait
@@ -55,7 +56,8 @@ public sealed class ShopChrome(
                 .Split(" / ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             Clean(settings.Announcement),
             await GetCategoriesAsync(),
-            request is null ? 0 : ShopCookies.ReadCount(request));
+            request is null ? 0 : ShopCookies.ReadCount(request),
+            ShopPalettes.Resolve(settings.Palette));
     }
 
     private async Task<IReadOnlyList<StoreCategory>> GetCategoriesAsync()

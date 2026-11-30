@@ -115,6 +115,112 @@ public sealed class ShopBlockUnitTests
     }
 }
 
+/// <summary>The palette list, the demo content sets and their names, without a host.</summary>
+public sealed class DemoShopUnitTests
+{
+    [Theory]
+    [InlineData(null, "terracotta")]
+    [InlineData("", "terracotta")]
+    [InlineData("   ", "terracotta")]
+    [InlineData("terracotta", "terracotta")]
+    [InlineData("plum", "plum")]
+    [InlineData("PLUM", "plum")]
+    [InlineData("  plum ", "plum")]
+    [InlineData("red", "terracotta")]
+    [InlineData("plum;color:red", "terracotta")]
+    [InlineData("plum\"><script>alert(1)</script>", "terracotta")]
+    [InlineData("\" onload=\"x", "terracotta")]
+    public void OnlyAListedPaletteIsResolvedAndEverythingElseIsTheDefault(string? stored, string expected) =>
+        Assert.Equal(expected, ShopPalettes.Resolve(stored));
+
+    [Fact]
+    public void TheEditorRefusesAPaletteThatIsNotOnTheList()
+    {
+        Assert.Empty(ShopSettingsValidator.Validate(new ShopSettingsViewModel { Palette = "plum" }));
+        Assert.Empty(ShopSettingsValidator.Validate(new ShopSettingsViewModel { Palette = null }));
+        var errors = ShopSettingsValidator.Validate(new ShopSettingsViewModel { Palette = "neon" });
+
+        Assert.Equal(nameof(ShopSettingsViewModel.Palette), Assert.Single(errors).Field);
+    }
+
+    [Fact]
+    public void EveryDemoShopNameHasItsOwnContentAndAnUnknownNameHasNone()
+    {
+        foreach (var name in DemoShopNames.All)
+        {
+            var content = DemoShopContent.Find(name);
+
+            Assert.NotNull(content);
+            Assert.Equal(name, content.Name);
+            Assert.True(ShopPalettes.IsListed(content.Settings.Palette), name);
+        }
+
+        Assert.Null(DemoShopContent.Find("no-such-shop"));
+        Assert.Null(DemoShopContent.Find(null));
+        Assert.Null(DemoShopContent.Find("Golden-Crust"));
+        Assert.Equal("4onebizdemoshoplanding0001", DemoShopContent.Find(DemoShopNames.GoldenCrust)!.LandingContentItemId);
+        Assert.Equal(DemoShopNames.All.Count, DemoShopNames.All.Select(n => DemoShopContent.Find(n)!.LandingContentItemId).Distinct().Count());
+        Assert.Equal(DemoShopNames.All.Count, DemoShopNames.All.Select(n => DemoShopContent.Find(n)!.Settings.BrandName).Distinct().Count());
+    }
+
+    [Fact]
+    public void EachDemoShopWritesItsOwnBrandHeroAndPalette()
+    {
+        var golden = DemoShopContent.Find(DemoShopNames.GoldenCrust)!;
+        var plum = DemoShopContent.Find(DemoShopNames.PlumPraline)!;
+
+        Assert.Equal("Golden Crust", golden.Settings.BrandName);
+        Assert.Equal("terracotta", golden.Settings.Palette);
+        Assert.Equal("Slow bread, baked with patience", golden.Hero.Title);
+        Assert.Null(golden.Callout);
+        Assert.Equal("Plum & Praline", plum.Settings.BrandName);
+        Assert.Equal("Patisserie & chocolate", plum.Settings.Tagline);
+        Assert.Equal("plum", plum.Settings.Palette);
+        Assert.Equal("Cakes for the table, chocolate for later", plum.Hero.Title);
+        Assert.Equal("Planning a celebration?", plum.Callout!.Title);
+    }
+
+    [Fact]
+    public void EveryPhotoOfADemoShopIsAFileOfTheTheme()
+    {
+        var demo = FindDemoFolder();
+        foreach (var name in DemoShopNames.All)
+        {
+            var content = DemoShopContent.Find(name)!;
+            foreach (var url in new[] { content.Hero.ImageUrl, content.Story.ImageUrl })
+            {
+                Assert.StartsWith(DemoShopContent.PhotoBase, url, StringComparison.Ordinal);
+                Assert.True(File.Exists(Path.Combine(demo, url![DemoShopContent.PhotoBase.Length..])), $"{name}: {url}");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task AnUnknownNameStopsTheRunnerBeforeAnyShellIsTouched()
+    {
+        var runner = new DemoShopRunner(null!);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => runner.ApplyAsync("any_shell", "no-such-shop"));
+
+        Assert.Contains("no-such-shop", error.Message, StringComparison.Ordinal);
+        Assert.Contains("golden-crust, plum-praline", error.Message, StringComparison.Ordinal);
+    }
+
+    private static string FindDemoFolder()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "src", "OneBiz.Website.ShopTheme", "wwwroot", "demo");
+            if (Directory.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        throw new DirectoryNotFoundException("The demo photo folder of the shop theme was not found above the test output.");
+    }
+}
+
 /// <summary>The theme, the landing widgets, the shop settings and the demo shop on real sites.</summary>
 [Collection(StorefrontTestGroup.Name)]
 public sealed class StorefrontLandingTests(StorefrontFixture fixture)
@@ -412,6 +518,7 @@ public sealed class StorefrontLandingTests(StorefrontFixture fixture)
             Assert.True(site.TryGet<OneBizDemoShopSettings>(out var marker) && marker!.Applied);
             Assert.True(site.TryGet<ShopSettings>(out var shop));
             Assert.Equal("Golden Crust", shop!.BrandName);
+            Assert.Equal("terracotta", shop.Palette);
             Assert.Equal("Artisan bakery", shop.Tagline);
             Assert.Equal("Rruga e Kavajës 18, Tirana", shop.Address);
             Assert.Equal("+355 4 000 0000", shop.Phone);
@@ -419,7 +526,7 @@ public sealed class StorefrontLandingTests(StorefrontFixture fixture)
             Assert.Equal("Mon–Sat 7:00–19:00 / Sun 8:00–14:00", shop.OpeningHours);
             Assert.Equal("Baked at dawn. Same-day courier for €3.", shop.Announcement);
             Assert.Equal("OneBiz.Website.ShopTheme", await sp.GetRequiredService<ISiteThemeService>().GetSiteThemeNameAsync());
-            var landing = await sp.GetRequiredService<IContentManager>().GetAsync(DemoShopContent.LandingContentItemId);
+            var landing = await sp.GetRequiredService<IContentManager>().GetAsync(DemoShopContent.GoldenCrustLandingContentItemId);
             Assert.NotNull(landing);
         });
 
@@ -458,7 +565,7 @@ public sealed class StorefrontLandingTests(StorefrontFixture fixture)
             await siteService.UpdateSiteSettingsAsync(site);
 
             var contentManager = sp.GetRequiredService<IContentManager>();
-            var landing = (await contentManager.GetAsync(DemoShopContent.LandingContentItemId, VersionOptions.Latest))!;
+            var landing = (await contentManager.GetAsync(DemoShopContent.GoldenCrustLandingContentItemId, VersionOptions.Latest))!;
             landing.Alter<FlowPart>(part => part.Widgets.RemoveAll(w => w.ContentType == ShopBlocks.Highlights));
             await contentManager.UpdateAsync(landing);
             await contentManager.PublishAsync(landing);
@@ -474,7 +581,7 @@ public sealed class StorefrontLandingTests(StorefrontFixture fixture)
             var site = await sp.GetRequiredService<ISiteService>().GetSiteSettingsAsync();
             Assert.Equal("My Own Bakery", site.GetOrCreate<ShopSettings>().BrandName);
             Assert.Equal("TheTheme", await sp.GetRequiredService<ISiteThemeService>().GetSiteThemeNameAsync());
-            var landing = (await sp.GetRequiredService<IContentManager>().GetAsync(DemoShopContent.LandingContentItemId))!;
+            var landing = (await sp.GetRequiredService<IContentManager>().GetAsync(DemoShopContent.GoldenCrustLandingContentItemId))!;
             Assert.DoesNotContain(landing.GetOrCreate<FlowPart>().Widgets, w => w.ContentType == ShopBlocks.Highlights);
         });
     }
@@ -489,7 +596,7 @@ public sealed class StorefrontLandingTests(StorefrontFixture fixture)
             var site = await sp.GetRequiredService<ISiteService>().GetSiteSettingsAsync();
             Assert.False(site.TryGet<OneBizDemoShopSettings>(out _));
             Assert.False(site.TryGet<ShopSettings>(out _));
-            Assert.Null(await sp.GetRequiredService<IContentManager>().GetAsync(DemoShopContent.LandingContentItemId));
+            Assert.Null(await sp.GetRequiredService<IContentManager>().GetAsync(DemoShopContent.GoldenCrustLandingContentItemId));
         });
         var home = await browser.GetAsync("/");
 
@@ -522,5 +629,180 @@ public sealed class StorefrontLandingTests(StorefrontFixture fixture)
         var second = await browser.GetAsync("/");
         Assert.Contains("Slow bread, baked with patience", second.Body, StringComparison.Ordinal);
         Assert.Equal(2, fixture.DemoRunner.Attempts("demo_retry"));
+    }
+
+    [Fact]
+    public async Task EachDemoNameWritesItsOwnBrandHeroAndPaletteAndTwoSitesStaySeparate()
+    {
+        using var plum = await OpenAsync("demo-plum");
+        using var golden = await OpenAsync("demo-gold");
+
+        var plumHome = await plum.GetAsync("/");
+        var plumProducts = await plum.GetAsync("/products");
+        var goldenHome = await golden.GetAsync("/");
+        var hero = await plum.GetAsync("/OneBiz.Website.ShopTheme/demo/plum-praline/hero.jpg");
+        var story = await plum.GetAsync("/OneBiz.Website.ShopTheme/demo/plum-praline/story.jpg");
+        var goldenHero = await golden.GetAsync("/OneBiz.Website.ShopTheme/demo/hero.jpg");
+
+        Assert.Equal(HttpStatusCode.OK, plumHome.Status);
+        var text = Text(plumHome.Body);
+        foreach (var expected in new[]
+        {
+            "data-palette=\"plum\"", "Made in small batches", "Cakes for the table, chocolate for later",
+            "Layered cakes, hand-dipped pralines and a short breakfast menu, finished the same day they reach you.", "Shop the counter", "How we work",
+            "Why it tastes this way", "Small batches", "We make a few of each cake and start again the next morning.", "Chocolate by hand",
+            "Packed with care", "Pick a counter", "From the counter", "One bench, two crafts", "Cakes travel upright. Same-day courier for €3.",
+            "Planning a celebration?", "Order a whole cake a day ahead and we will have it boxed and ready.", "See the cakes", "href=\"/products?category=cakes-tarts\"",
+            "Plum & Praline", "Patisserie & chocolate", "Rruga Ibrahim Rugova 7, Tirana", "hello@plumandpraline.example", "Tue–Sat 9:00–20:00", "Sun 10:00–16:00",
+            "src=\"/OneBiz.Website.ShopTheme/demo/plum-praline/hero.jpg\"", "src=\"/OneBiz.Website.ShopTheme/demo/plum-praline/story.jpg\"",
+        })
+        {
+            Assert.Contains(expected, text, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("Golden Crust", plumHome.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("Slow bread, baked with patience", plumHome.Body, StringComparison.Ordinal);
+        Assert.Contains("data-palette=\"plum\"", plumProducts.Body, StringComparison.Ordinal);
+
+        Assert.Equal(HttpStatusCode.OK, goldenHome.Status);
+        Assert.Contains("data-palette=\"terracotta\"", goldenHome.Body, StringComparison.Ordinal);
+        Assert.Contains("Slow bread, baked with patience", goldenHome.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("Plum", goldenHome.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("Planning a celebration?", goldenHome.Body, StringComparison.Ordinal);
+
+        Assert.Equal(HttpStatusCode.OK, hero.Status);
+        Assert.Equal(HttpStatusCode.OK, story.Status);
+        Assert.Equal(HttpStatusCode.OK, goldenHero.Status);
+        Assert.Contains("image/jpeg", hero.Message.Content.Headers.ContentType?.ToString(), StringComparison.Ordinal);
+
+        await WithTenantAsync("demo-plum", async sp =>
+        {
+            var contentManager = sp.GetRequiredService<IContentManager>();
+            Assert.NotNull(await contentManager.GetAsync(DemoShopContent.PlumPralineLandingContentItemId));
+            Assert.Null(await contentManager.GetAsync(DemoShopContent.GoldenCrustLandingContentItemId));
+            var shop = (await sp.GetRequiredService<ISiteService>().GetSiteSettingsAsync()).GetOrCreate<ShopSettings>();
+            Assert.Equal("plum", shop.Palette);
+        });
+        await WithTenantAsync("demo-gold", async sp =>
+        {
+            var contentManager = sp.GetRequiredService<IContentManager>();
+            Assert.NotNull(await contentManager.GetAsync(DemoShopContent.GoldenCrustLandingContentItemId));
+            Assert.Null(await contentManager.GetAsync(DemoShopContent.PlumPralineLandingContentItemId));
+        });
+    }
+
+    [Fact]
+    public async Task ABrandWithAnAmpersandIsEncodedExactlyOnceInTitleHeaderAndFooter()
+    {
+        using var browser = await OpenAsync("demo-plum");
+
+        foreach (var path in new[] { "/", "/products" })
+        {
+            var page = await browser.GetAsync(path);
+
+            Assert.Equal(HttpStatusCode.OK, page.Status);
+            Assert.Contains("<span class=\"shop-brand-name\">Plum &amp; Praline</span>", page.Body, StringComparison.Ordinal);
+            Assert.Contains("<p class=\"shop-footer-brand\">Plum &amp; Praline</p>", page.Body, StringComparison.Ordinal);
+            Assert.Contains("<span class=\"shop-brand-tagline\">Patisserie &amp; chocolate</span>", page.Body, StringComparison.Ordinal);
+            Assert.Matches(path == "/" ? "<title>Plum &amp; Praline - Patisserie &amp; chocolate</title>" : "<title>[^<]*Plum &amp; Praline[^<]*</title>", page.Body);
+            Assert.DoesNotContain("&amp;amp;", page.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain("Plum & Praline", page.Body, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task ThePaletteIsTheDefaultPlumOrTheDefaultAgainForAStoredValueThatIsNotListed()
+    {
+        using var browser = await OpenAsync("land-palette");
+        var none = await browser.GetAsync("/products");
+
+        var rendered = new List<string>();
+        foreach (var stored in new[] { "plum", "", "<script>alert(1)</script>", "plum\" onclick=\"alert(2)", "plum;}body{display:none" })
+        {
+            await WithTenantAsync("land-palette", async sp =>
+            {
+                var siteService = sp.GetRequiredService<ISiteService>();
+                var site = await siteService.LoadSiteSettingsAsync();
+                site.Put(new ShopSettings { BrandName = "Palette test", Palette = stored });
+                await siteService.UpdateSiteSettingsAsync(site);
+            });
+            var page = await browser.GetAsync("/products");
+            rendered.Add(Palette(page.Body));
+            Assert.DoesNotContain("<script>alert(1)", page.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain("onclick=\"alert(2)", page.Body, StringComparison.Ordinal);
+            Assert.DoesNotContain("display:none", page.Body, StringComparison.Ordinal);
+        }
+
+        Assert.Equal("terracotta", Palette(none.Body));
+        Assert.Equal(["plum", "terracotta", "terracotta", "terracotta", "terracotta"], rendered);
+    }
+
+    [Fact]
+    public async Task AnUnknownDemoNameDoesNotFailThePutWritesNoMarkerAndIsTriedAgainByTheNextPut()
+    {
+        using var browser = await OpenAsync("demo-unknown");
+        var home = await browser.GetAsync("/");
+
+        await WithTenantAsync("demo-unknown", async sp =>
+        {
+            var site = await sp.GetRequiredService<ISiteService>().GetSiteSettingsAsync();
+            Assert.False(site.TryGet<OneBizDemoShopSettings>(out _));
+            Assert.False(site.TryGet<ShopSettings>(out _));
+        });
+        Assert.Equal(HttpStatusCode.OK, home.Status);
+        Assert.Equal(1, fixture.DemoRunner.Attempts("demo_unknown"));
+        Assert.Contains(
+            fixture.Logs.Entries,
+            e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning
+                && e.Message.Contains("demo shop of site demo-unknown", StringComparison.Ordinal)
+                && e.Message.Contains("no-such-shop", StringComparison.Ordinal));
+
+        await fixture.ProvisionSiteAsync("demo-unknown", "demo-unknown", fixture.StoreShop.Url, StorefrontFixture.KeyShop, Ct);
+
+        Assert.Equal(2, fixture.DemoRunner.Attempts("demo_unknown"));
+    }
+
+    [Fact]
+    public async Task TheSeederOfASiteRefusesAnUnknownNameAndWritesNothing()
+    {
+        using var browser = await OpenAsync("land-plain");
+
+        await WithTenantAsync("land-plain", async sp =>
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => sp.GetRequiredService<IDemoShopSeeder>().ApplyAsync("no-such-shop"));
+            Assert.Contains("golden-crust, plum-praline", error.Message, StringComparison.Ordinal);
+            var site = await sp.GetRequiredService<ISiteService>().GetSiteSettingsAsync();
+            Assert.False(site.TryGet<OneBizDemoShopSettings>(out _));
+            Assert.False(site.TryGet<ShopSettings>(out _));
+        });
+    }
+
+    [Fact]
+    public async Task ASecondPutOfAPlumSiteKeepsTheOwnersBrandAndPalette()
+    {
+        using var browser = await OpenAsync("demo-plum-edit");
+        await WithTenantAsync("demo-plum-edit", async sp =>
+        {
+            var siteService = sp.GetRequiredService<ISiteService>();
+            var site = await siteService.LoadSiteSettingsAsync();
+            var shop = site.GetOrCreate<ShopSettings>();
+            shop.BrandName = "Owner Sweets";
+            shop.Palette = "terracotta";
+            site.Put(shop);
+            await siteService.UpdateSiteSettingsAsync(site);
+        });
+
+        await fixture.ProvisionSiteAsync("demo-plum-edit", "demo-plum-edit", fixture.StoreShop.Url, StorefrontFixture.KeyShop, Ct);
+
+        var home = await browser.GetAsync("/");
+        Assert.Contains("<span class=\"shop-brand-name\">Owner Sweets</span>", home.Body, StringComparison.Ordinal);
+        Assert.Equal("terracotta", Palette(home.Body));
+    }
+
+    private static string Palette(string html)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(html, "<html[^>]* data-palette=\"([^\"]*)\"");
+        Assert.True(match.Success, "The html element has no data-palette attribute.");
+        return match.Groups[1].Value;
     }
 }

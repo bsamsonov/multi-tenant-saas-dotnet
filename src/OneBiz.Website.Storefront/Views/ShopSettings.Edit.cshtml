@@ -43,3 +43,14 @@
     <span class="hint">@T["Use / for a new line, for example Mon-Sat 7:00-19:00 / Sun 8:00-14:00."]</span>
     <span asp-validation-for="OpeningHours"></span>
 </div>
+<div class="mb-3">
+    <label asp-for="Palette" class="form-label">@T["Colour palette"]</label>
+    <select asp-for="Palette" class="form-select">
+        @foreach (var palette in OneBiz.Website.Storefront.ShopPalettes.All)
+        {
+            <option value="@palette" selected="@(palette == Model.Palette)">@T[OneBiz.Website.Storefront.ShopPalettes.Label(palette)]</option>
+        }
+    </select>
+    <span class="hint">@T["The colours of buttons, links and accents in the shop."]</span>
+    <span asp-validation-for="Palette"></span>
+</div>

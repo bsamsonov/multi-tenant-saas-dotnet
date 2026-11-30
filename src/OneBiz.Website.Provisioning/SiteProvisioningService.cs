@@ -434,32 +434,36 @@ internal sealed partial class SiteProvisioningService(
     }
 
     /// <summary>
-    /// For a slug listed in <c>OneBiz:DemoShop:Sites</c>: enables the shop theme and has the storefront module write the demo shop,
+    /// For a slug listed in <c>OneBiz:DemoShop:Sites</c> (slug to demo shop name): enables the shop theme and has the storefront module write the demo shop,
     /// exactly once (the seeder stores a marker in the site settings as its last step). A failure is logged and does not fail the
     /// PUT; the next PUT tries again because no marker was written.
     /// </summary>
     private async Task TryApplyDemoShopAsync(string slug, string shellName)
     {
-        if (!IsDemoShopSite(slug))
+        var demoShop = DemoShopOf(slug);
+        if (demoShop is null)
         {
             return;
         }
 
         try
         {
-            await demoShopRunner.ApplyAsync(shellName);
+            await demoShopRunner.ApplyAsync(shellName, demoShop);
         }
 #pragma warning disable CA1031 // A demo shop failure must never fail the provisioning call.
         catch (Exception ex)
 #pragma warning restore CA1031
         {
-            LogDemoShopFailed(logger, ex, slug, shellName);
+            LogDemoShopFailed(logger, ex, slug, shellName, demoShop);
         }
     }
 
-    private bool IsDemoShopSite(string slug) =>
-        (configuration.GetSection(DemoShopSitesConfigKey).Get<string[]>() ?? [])
-            .Any(s => string.Equals(s?.Trim(), slug, StringComparison.OrdinalIgnoreCase));
+    /// <summary>The demo shop name configured for the slug, or null when the slug is not listed. The name is not checked here.</summary>
+    private string? DemoShopOf(string slug) =>
+        configuration.GetSection(DemoShopSitesConfigKey).GetChildren()
+            .Where(entry => string.Equals(entry.Key, slug, StringComparison.OrdinalIgnoreCase))
+            .Select(entry => entry.Value?.Trim() ?? string.Empty)
+            .FirstOrDefault();
 
     private async Task EnsureStorefrontFeatureEnabledAsync(string shellName) =>
         await EnsureFeatureEnabledAsync(shellName, StorefrontFeatureId);
@@ -690,8 +694,8 @@ internal sealed partial class SiteProvisioningService(
     [LoggerMessage(Level = LogLevel.Error, Message = "Failed to allocate an unused table prefix for website tenant {Slug} (shell {ShellName}) after {MaxAttempts} attempts.")]
     private static partial void LogTablePrefixAttemptsExhausted(ILogger logger, string slug, string shellName, int maxAttempts);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "The demo shop of site {Slug} (shell {ShellName}) could not be applied; the next provisioning call tries again.")]
-    private static partial void LogDemoShopFailed(ILogger logger, Exception exception, string slug, string shellName);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "The demo shop of site {Slug} (shell {ShellName}, demo shop '{DemoShop}') could not be applied; the next provisioning call tries again.")]
+    private static partial void LogDemoShopFailed(ILogger logger, Exception exception, string slug, string shellName, string demoShop);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Setup recipe {RecipeName} was not found while provisioning tenant {Slug}.")]
     private static partial void LogRecipeMissing(ILogger logger, string recipeName, string slug);

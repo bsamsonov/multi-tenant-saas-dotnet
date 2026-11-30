@@ -12,64 +12,71 @@ using OrchardCore.Title.Models;
 namespace OneBiz.Website.Storefront;
 
 /// <summary>
-/// Writes the demo shop once: shop settings, the landing page (created only when its fixed content item id is missing), the home
+/// Writes the named demo shop once: shop settings, the landing page (created only when its fixed content item id is missing), the home
 /// route and the site theme. The marker is stored last, so a failed attempt is retried completely by the next call.
 /// </summary>
 public sealed class DemoShopSeeder(ISiteService siteService, IContentManager contentManager, ISiteThemeService themeService) : IDemoShopSeeder
 {
-    public async Task ApplyAsync()
+    public async Task ApplyAsync(string demoShop)
     {
+        var content = DemoShopContent.Find(demoShop)
+            ?? throw new InvalidOperationException($"Unknown demo shop '{demoShop}'. Known names: {DemoShopNames.Describe()}.");
+
         var site = await siteService.LoadSiteSettingsAsync();
         if (site.TryGet<OneBizDemoShopSettings>(out var marker) && marker is { Applied: true })
         {
             return;
         }
 
-        if (await contentManager.GetAsync(DemoShopContent.LandingContentItemId, VersionOptions.Latest) is null)
+        if (await contentManager.GetAsync(content.LandingContentItemId, VersionOptions.Latest) is null)
         {
-            await CreateLandingAsync();
+            await CreateLandingAsync(content);
         }
 
         await themeService.SetSiteThemeAsync(DemoShopContent.ThemeId);
 
         // Load again: the theme service writes the same settings document.
         site = await siteService.LoadSiteSettingsAsync();
-        site.Put(DemoShopContent.Settings());
+        site.Put(content.Settings);
         site.HomeRoute = new RouteValueDictionary
         {
             { "Action", "Display" },
             { "Controller", "Item" },
             { "Area", "OrchardCore.Contents" },
-            { "ContentItemId", DemoShopContent.LandingContentItemId },
+            { "ContentItemId", content.LandingContentItemId },
         };
         site.Put(new OneBizDemoShopSettings { Applied = true });
         await siteService.UpdateSiteSettingsAsync(site);
     }
 
-    private async Task CreateLandingAsync()
+    private async Task CreateLandingAsync(DemoShopContent content)
     {
         var page = await contentManager.NewAsync("Page");
-        page.ContentItemId = DemoShopContent.LandingContentItemId;
-        page.DisplayText = DemoShopContent.LandingTitle;
-        page.Alter<TitlePart>(part => part.Title = DemoShopContent.LandingTitle);
+        page.ContentItemId = content.LandingContentItemId;
+        page.DisplayText = content.LandingTitle;
+        page.Alter<TitlePart>(part => part.Title = content.LandingTitle);
         page.Alter<AutoroutePart>(part => part.Path = DemoShopContent.LandingPath);
         page.Alter<HtmlBodyPart>(part => part.Html = string.Empty);
 
         var widgets = new List<ContentItem>
         {
-            await BlockAsync(ShopBlocks.Hero, DemoShopContent.Hero()),
-            await BlockAsync(ShopBlocks.Highlights, DemoShopContent.Highlights()),
-            await BlockAsync(ShopBlocks.Categories, DemoShopContent.Categories()),
+            await BlockAsync(ShopBlocks.Hero, content.Hero),
+            await BlockAsync(ShopBlocks.Highlights, content.Highlights),
+            await BlockAsync(ShopBlocks.Categories, content.Categories),
         };
 
         var grid = await contentManager.NewAsync(Migrations.WidgetTypeName);
         grid.Alter<ProductGridPart>(part =>
         {
-            part.Heading = DemoShopContent.GridHeading;
-            part.Limit = DemoShopContent.GridLimit;
+            part.Heading = content.GridHeading;
+            part.Limit = content.GridLimit;
         });
         widgets.Add(grid);
-        widgets.Add(await BlockAsync(ShopBlocks.Story, DemoShopContent.Story()));
+        widgets.Add(await BlockAsync(ShopBlocks.Story, content.Story));
+        if (content.Callout is not null)
+        {
+            widgets.Add(await BlockAsync(ShopBlocks.Callout, content.Callout));
+        }
 
         page.Alter<FlowPart>(part => part.Widgets.AddRange(widgets));
         await contentManager.CreateAsync(page, VersionOptions.Published);

@@ -14,30 +14,49 @@ public sealed class OneBizDemoShopSettings
     public bool Applied { get; set; }
 }
 
+/// <summary>The names of the demo content sets. The storefront module owns the texts; a test keeps both sides in step.</summary>
+public static class DemoShopNames
+{
+    public const string GoldenCrust = "golden-crust";
+    public const string PlumPraline = "plum-praline";
+
+    public static IReadOnlyList<string> All { get; } = [GoldenCrust, PlumPraline];
+
+    public static bool IsKnown(string? name) => name is not null && All.Contains(name, StringComparer.Ordinal);
+
+    public static string Describe() => string.Join(", ", All);
+}
+
 /// <summary>
-/// Writes the demo shop (shop settings, landing page, home page, site theme) into the tenant it runs in. Implemented by the
+/// Writes the named demo shop (shop settings, landing page, home page, site theme) into the tenant it runs in. Implemented by the
 /// storefront module, resolved from the tenant container; provisioning enables the theme feature before it calls this.
 /// </summary>
 public interface IDemoShopSeeder
 {
-    Task ApplyAsync();
+    Task ApplyAsync(string demoShop);
 }
 
 /// <summary>
 /// Applies the demo shop to one running site shell: enables the shop theme, then calls the tenant's <see cref="IDemoShopSeeder"/>.
-/// A seam so that tests can make an attempt fail; the default does the real work.
+/// A seam so that tests can make an attempt fail; the default does the real work. An unknown demo shop name throws before
+/// anything is written.
 /// </summary>
 internal interface IDemoShopRunner
 {
-    Task ApplyAsync(string shellName);
+    Task ApplyAsync(string shellName, string demoShop);
 }
 
 internal sealed class DemoShopRunner(IShellHost shellHost) : IDemoShopRunner
 {
     public const string ShopThemeFeatureId = "OneBiz.Website.ShopTheme";
 
-    public async Task ApplyAsync(string shellName)
+    public async Task ApplyAsync(string shellName, string demoShop)
     {
+        if (!DemoShopNames.IsKnown(demoShop))
+        {
+            throw new InvalidOperationException($"Unknown demo shop '{demoShop}' for shell '{shellName}'. Known names: {DemoShopNames.Describe()}.");
+        }
+
         var applied = false;
         var shellScope = await shellHost.GetScopeAsync(shellName);
         await shellScope.UsingAsync(async scope =>
@@ -76,7 +95,7 @@ internal sealed class DemoShopRunner(IShellHost shellHost) : IDemoShopRunner
         {
             var seeder = scope.ServiceProvider.GetService<IDemoShopSeeder>()
                 ?? throw new InvalidOperationException($"The demo shop seeder is not available for shell '{shellName}'.");
-            await seeder.ApplyAsync();
+            await seeder.ApplyAsync(demoShop);
         });
     }
 }

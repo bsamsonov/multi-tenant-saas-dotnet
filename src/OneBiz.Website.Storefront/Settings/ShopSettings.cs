@@ -24,4 +24,7 @@ public sealed class ShopSettings
     public string? OpeningHours { get; set; }
 
     public string? Announcement { get; set; }
+
+    /// <summary>A name from <see cref="ShopPalettes.All"/>; empty or unknown values render as <see cref="ShopPalettes.Default"/>.</summary>
+    public string? Palette { get; set; }
 }
