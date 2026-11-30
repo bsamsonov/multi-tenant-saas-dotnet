@@ -96,9 +96,9 @@ public sealed class WebsiteProxyTests
     }
 
     [Fact]
-    public async Task SiteRouteAllowsAnonymousVisitorsAndUsesAnonymousRateLimit()
+    public async Task SiteRouteAllowsAnonymousVisitorsAndUsesTheSitesRateLimit()
     {
-        await using var gateway = GatewayHarness.Create(authenticated: false, anonymousLimit: 1);
+        await using var gateway = GatewayHarness.Create(authenticated: false, sitesLimit: 1);
         using var client = gateway.CreateSiteClient("bakery-a");
 
         using var first = await client.GetAsync("/", Ct);
@@ -114,7 +114,7 @@ public sealed class WebsiteProxyTests
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
         Assert.Equal("application/problem+json", limited.Content.Headers.ContentType?.MediaType);
         using var json = await JsonDocument.ParseAsync(await limited.Content.ReadAsStreamAsync(Ct), cancellationToken: Ct);
-        Assert.Equal("anonymous", json.RootElement.GetProperty("plan").GetString());
+        Assert.Equal("sites", json.RootElement.GetProperty("plan").GetString());
         Assert.Equal(1, json.RootElement.GetProperty("limit").GetInt32());
         Assert.Single(gateway.Upstream.Requests);
     }
@@ -338,9 +338,28 @@ public sealed class WebsiteProxyTests
     }
 
     [Fact]
-    public async Task LocalWebsiteNotFoundEndpointsBypassAnonymousRateLimit()
+    public async Task SiteWritesHaveANarrowBudgetOfTheirOwn()
     {
-        await using var gateway = GatewayHarness.Create(authenticated: false, anonymousLimit: 1);
+        await using var gateway = GatewayHarness.Create(authenticated: false, writeLimit: 1);
+        using var client = gateway.CreateSiteClient("bakery-a");
+
+        using var first = await client.PostAsync("/cart/items", new FormUrlEncodedContent([]), Ct);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        using var limited = await client.PostAsync("/cart/items", new FormUrlEncodedContent([]), Ct);
+        Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
+
+        // A whole page load (document, styles, photos) does not touch the write budget.
+        for (var i = 0; i < 40; i++)
+        {
+            using var read = await client.GetAsync("/products", Ct);
+            Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        }
+    }
+
+    [Fact]
+    public async Task LocalWebsiteNotFoundEndpointsBypassTheSitesRateLimit()
+    {
+        await using var gateway = GatewayHarness.Create(authenticated: false, sitesLimit: 1);
         using var client = gateway.CreateSiteClient("bakery-a");
         using var landing = gateway.CreateSitesClient();
 
@@ -642,7 +661,7 @@ public sealed class WebsiteProxyTests
     [Fact]
     public async Task ResponsesTheGatewayAnswersItselfOnTheAdminPathAreNotFrameableEither()
     {
-        await using var gateway = GatewayHarness.Create(authenticated: false, anonymousLimit: 1);
+        await using var gateway = GatewayHarness.Create(authenticated: false, sitesLimit: 1);
         using var client = gateway.CreateSiteClient("bakery-a");
 
         using var first = await client.GetAsync("/admin", Ct);
@@ -699,7 +718,8 @@ public sealed class WebsiteProxyTests
         public static GatewayHarness Create(
             bool authenticated,
             string plan = "growth",
-            int? anonymousLimit = null,
+            int? sitesLimit = null,
+            int? writeLimit = null,
             ITicketStore? ticketStore = null,
             string? publicOrigin = null,
             int? listenerPort = null,
@@ -735,9 +755,14 @@ public sealed class WebsiteProxyTests
                     builder.UseSetting("Website:SitesDomain", sitesDomain);
                 }
 
-                if (anonymousLimit is { } limit)
+                if (writeLimit is { } writes)
                 {
-                    builder.UseSetting("RateLimits:Anonymous", limit.ToString(CultureInfo.InvariantCulture));
+                    builder.UseSetting("RateLimits:Anonymous", writes.ToString(CultureInfo.InvariantCulture));
+                }
+
+                if (sitesLimit is { } limit)
+                {
+                    builder.UseSetting("RateLimits:Sites", limit.ToString(CultureInfo.InvariantCulture));
                 }
 
                 builder.ConfigureTestServices(services =>

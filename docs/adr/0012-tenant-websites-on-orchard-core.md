@@ -85,8 +85,8 @@ origin through `OneBiz.Gateway`, and patch vulnerable transitive dependencies wi
   `__Host-onebiz`, plus chunked `__Host-onebizC<n>` cookies — required because browsers do not isolate cookies by
   port), `Authorization`, `X-Tenant-Id`, and `X-CSRF`, while preserving Orchard Core's own cookies. It sets
   `X-Forwarded-Host`, `X-Forwarded-Proto`, and `X-Forwarded-For` (`UseDefaultForwarders = false`).
-- `AnonymousRateLimiterPolicy` (`src/OneBiz.Gateway/RateLimiting/AnonymousRateLimiterPolicy.cs`, per-IP token bucket
-  configured by `RateLimits:Anonymous`, default `30` requests/min) applies to forwarded website traffic only; local
+- `SitesRateLimiterPolicy` (`src/OneBiz.Gateway/RateLimiting/SitesRateLimiterPolicy.cs`, per-IP token buckets: reads by
+  `RateLimits:Sites`, default `600` requests/min; other methods by `RateLimits:Anonymous`, default `30`) applies to forwarded website traffic only; local
   `404` rejections bypass the rate limiter.
 - On the website host, `ForwardedHeadersConfiguration` (`src/OneBiz.Website/ForwardedHeadersConfiguration.cs`) keeps
   ASP.NET Core's loopback defaults (`127.0.0.0/8` and `::1`) and adds only explicitly configured

@@ -265,7 +265,7 @@ internal static class WebsiteProxy
         {
             endpoints.Map("/{**rest}", ForwardWebsiteAsync)
                 .AllowAnonymous()
-                .RequireRateLimiting(AnonymousRateLimiterPolicy.Name);
+                .RequireRateLimiting(SitesRateLimiterPolicy.Name);
         });
     }
 

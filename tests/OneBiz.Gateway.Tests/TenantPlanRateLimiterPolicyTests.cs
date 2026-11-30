@@ -126,6 +126,7 @@ public sealed class TenantPlanRateLimiterPolicyTests
     [InlineData("Enterprise", 0)]
     [InlineData("Anonymous", 0)]
     [InlineData("Billing", 0)]
+    [InlineData("Sites", 0)]
     [InlineData("Free", -1)]
     [InlineData("Growth", -1)]
     [InlineData("Pro", -1)]

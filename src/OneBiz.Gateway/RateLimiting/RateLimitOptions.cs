@@ -18,6 +18,9 @@ internal sealed class RateLimitOptions
 
     public int Anonymous { get; set; } = 30;
 
+    /// <summary>Per IP on the tenant sites: one shop page is an HTML document plus a dozen styles and photos.</summary>
+    public int Sites { get; set; } = 600;
+
     public int Billing { get; set; } = 5;
 
     public (string Plan, int Limit) Resolve(string? plan) => plan switch

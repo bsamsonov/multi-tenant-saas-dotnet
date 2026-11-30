@@ -9,6 +9,7 @@ internal static class RateLimitServices
             .Validate(options => options.Free > 0 && options.Growth > 0 && options.Pro > 0
                 && options.Business > 0 && options.Enterprise > 0 && options.Anonymous > 0,
                 "RateLimits must be positive requests per minute for every plan and anonymous callers.")
+            .Validate(options => options.Sites > 0, "RateLimits:Sites must be positive.")
             .Validate(options => options.Billing > 0, "RateLimits:Billing must be positive.")
             .Validate(options => options.FailureCooldown > TimeSpan.Zero, "RateLimits:FailureCooldown must be positive.")
             .ValidateOnStart();
@@ -16,7 +17,7 @@ internal static class RateLimitServices
         services.AddRateLimiter(options => options
             .AddPolicy<string, TenantPlanRateLimiterPolicy>(TenantPlanRateLimiterPolicy.Name)
             .AddPolicy<string, BillingRateLimiterPolicy>(BillingRateLimiterPolicy.Name)
-            .AddPolicy<string, AnonymousRateLimiterPolicy>(AnonymousRateLimiterPolicy.Name));
+            .AddPolicy<string, SitesRateLimiterPolicy>(SitesRateLimiterPolicy.Name));
         return services;
     }
 }
