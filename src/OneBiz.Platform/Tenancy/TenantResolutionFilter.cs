@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 using OneBiz.Platform.Data;
+using OneBiz.ServiceDefaults;
 
 namespace OneBiz.Platform.Tenancy;
 
@@ -52,6 +54,8 @@ internal sealed class TenantResolutionFilter : IEndpointFilter
         }
 
         http.RequestServices.GetRequiredService<TenantContext>().Set(requested, tenantId.Value);
+        // The id comes from the registry row found by the slug that the token's memberships confirmed.
+        TenantTelemetry.Tag(Activity.Current, tenantId.Value, requested);
         return await next(context);
     }
 }

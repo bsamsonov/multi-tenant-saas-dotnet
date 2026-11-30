@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using OneBiz.Platform.Data.Tenancy;
-using OneBiz.ServiceDefaults;
 
 namespace OneBiz.Platform.Tenancy;
 
@@ -34,8 +32,8 @@ internal sealed class TenantContext : ICurrentTenant
             throw new InvalidOperationException("Tenant is already resolved for this request.");
         }
 
+        // Not tagged on the span here: Set also takes values that are not yet confirmed by the registry. The trusted
+        // call sites tag the span after their own lookup (see TenantTelemetry.Tag).
         _tenant = (slug, id);
-        // The span of the request or message being handled carries the tenant; child spans inherit it on export.
-        TenantTelemetry.Tag(Activity.Current, id, slug);
     }
 }

@@ -50,10 +50,10 @@ internal sealed partial class OrderPlacedNotificationService(
         tenantContext.Set(message.TenantSlug, message.TenantId);
 
         // The address lives in a tenant-owned table with forced RLS; the tenant name comes from the catalog.
-        var tenantName = await db.Tenants
+        var tenant = await db.Tenants
             .AsNoTracking()
             .Where(t => t.Id == message.TenantId)
-            .Select(t => t.Name)
+            .Select(t => new { t.Name, t.Slug })
             .SingleOrDefaultAsync(cancellationToken);
         var notificationEmail = await db.TenantNotificationSettings
             .AsNoTracking()
@@ -61,13 +61,13 @@ internal sealed partial class OrderPlacedNotificationService(
             .Select(s => s.Email)
             .SingleOrDefaultAsync(cancellationToken);
 
-        if (tenantName is not null)
+        if (tenant is not null)
         {
-            // Confirmed by the registry lookup above; the same tags are also set by TenantContext.Set.
-            TenantTelemetry.Tag(Activity.Current, message.TenantId, message.TenantSlug);
+            // Registry values only: the message may be stale, or name a tenant that no longer exists.
+            TenantTelemetry.Tag(Activity.Current, message.TenantId, tenant.Slug);
         }
 
-        if (tenantName is null || string.IsNullOrWhiteSpace(notificationEmail))
+        if (tenant is null || string.IsNullOrWhiteSpace(notificationEmail))
         {
             LogMissingNotificationEmail(logger, message.OrderId, message.TenantSlug);
             return;
@@ -85,7 +85,7 @@ internal sealed partial class OrderPlacedNotificationService(
             return;
         }
 
-        var subject = FormattableString.Invariant($"New order #{order.DisplayId} in {tenantName}");
+        var subject = FormattableString.Invariant($"New order #{order.DisplayId} in {tenant.Name}");
         var amount = FormattableString.Invariant($"{order.Total:F2} {order.CurrencyCode.ToUpperInvariant()}");
         var customer = string.IsNullOrWhiteSpace(order.Email) ? "guest" : order.Email;
         var placedAt = order.PlacedAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
@@ -96,7 +96,7 @@ internal sealed partial class OrderPlacedNotificationService(
 
         var body = string.Create(CultureInfo.InvariantCulture,
             $"""
-            A new order has been placed in {tenantName}.
+            A new order has been placed in {tenant.Name}.
 
             Order: #{order.DisplayId}
             Total: {amount}
