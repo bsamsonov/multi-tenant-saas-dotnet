@@ -12,11 +12,15 @@ The commerce module of OneBiz. Every tenant gets its own instance of this app an
 | `RABBITMQ_URL` | AMQP connection URI used to publish events to `onebiz.events` |
 | `MEDUSA_ADMIN_EMAIL`, `MEDUSA_ADMIN_PASSWORD` | the store admin, created on first start |
 | `ONEBIZ_SSO_SECRET` | shared secret of the gateway's single sign-on call (see below); without it the endpoint answers 503 |
+| `ONEBIZ_DEMO_ASSETS_URL` | optional: public folder of the demo photos; when set, `src/scripts/seed-demo-shop.ts` runs after the base seed |
+| `ONEBIZ_DEMO_SHOP` | optional: name of the demo catalog in `src/scripts/demo-shops/` (`golden-crust` default, `plum-praline`); an unknown name stops the script and lists the names |
 | `MEDUSA_BACKEND_URL` | public API URL of the admin SPA (the gateway, e.g. `https://localhost:7008/apps/commerce`); a build argument of the image, baked in at `medusa build` |
 
 On start the container runs `medusa db:migrate`, then `src/scripts/seed-tenant.ts` (idempotent: admin user, EUR
 region, stock location, courier shipping, sales channel, three bakery products, and a publishable key titled
-`OneBiz storefront`), then `medusa start` on port 9000.
+`OneBiz storefront`), then (with `ONEBIZ_DEMO_ASSETS_URL`) the demo catalog once, then `medusa start` on port 9000. A store marked `onebiz_demo_shop` is
+never touched again; a failed run resumes. The catalogs are plain data; `npm test` checks them (unique handles and SKUs, existing
+categories, existing photo files).
 
 ## Events
 

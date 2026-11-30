@@ -8,6 +8,7 @@
     "build": "medusa build",
     "seed": "medusa exec ./src/scripts/seed-tenant.ts",
     "start": "medusa start",
+    "test": "node --test tests/demo-shops.test.ts",
     "dev": "medusa develop"
   },
   "dependencies": {
