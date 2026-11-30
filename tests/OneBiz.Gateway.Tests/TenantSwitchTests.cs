@@ -48,21 +48,54 @@ public sealed class TenantSwitchTests
     }
 
     [Fact]
-    public async Task UserTellsTheShellWhetherTheSessionsAccessTokenHasTheTenantAdminRole()
+    public async Task UserTellsTheShellWhetherTheUserIsTenantAdminInTheSelectedTenant()
     {
-        var admin = EntitlementTestSession.CreateAccessToken("""{"realm_access":{"roles":["offline_access","tenant-admin"]}}""");
-        var member = EntitlementTestSession.CreateAccessToken("""{"realm_access":{"roles":["offline_access"]}}""");
+        // The role is granted per organization: admin of bakery-a, plain member of bakery-b.
+        var adminOfA = EntitlementTestSession.CreateAccessToken(
+            """{"organization":{"bakery-a":{"realm_access":{"roles":["tenant-admin"]},"groups":["/admins"]},"bakery-b":{"groups":[]}}}""");
+        var member = EntitlementTestSession.CreateAccessToken("""{"organization":{"bakery-a":{"groups":[]},"bakery-b":{"groups":[]}}}""");
         await using var gateway = await SessionGateway.CreateAsync();
         using var client = gateway.CreateClient();
 
-        var adminCookie = await SessionGateway.LoginWithTokenAsync(client, admin, "bakery-a");
-        var memberCookie = await SessionGateway.LoginWithTokenAsync(client, member, "bakery-a");
+        var adminCookie = await SessionGateway.LoginWithTokenAsync(client, adminOfA, "bakery-a", "bakery-b");
+        var memberCookie = await SessionGateway.LoginWithTokenAsync(client, member, "bakery-a", "bakery-b");
         var noTokenCookie = await SessionGateway.LoginAsync(client, "bakery-a");
 
         Assert.True((await SessionGateway.GetUserAsync(client, adminCookie)).GetProperty("isTenantAdmin").GetBoolean());
         Assert.False((await SessionGateway.GetUserAsync(client, memberCookie)).GetProperty("isTenantAdmin").GetBoolean());
         // A session without a stored access token is no admin (never an error).
         Assert.False((await SessionGateway.GetUserAsync(client, noTokenCookie)).GetProperty("isTenantAdmin").GetBoolean());
+
+        // After a switch the same session answers for the new tenant: the shell has to refetch /bff/user.
+        using var switched = await SessionGateway.SwitchAsync(client, adminCookie, "bakery-b");
+        Assert.Equal(HttpStatusCode.NoContent, switched.StatusCode);
+        var inB = await SessionGateway.GetUserAsync(client, adminCookie);
+        Assert.Equal("bakery-b", inB.GetProperty("tenant").GetString());
+        Assert.False(inB.GetProperty("isTenantAdmin").GetBoolean());
+
+        using var back = await SessionGateway.SwitchAsync(client, adminCookie, "bakery-a");
+        Assert.Equal(HttpStatusCode.NoContent, back.StatusCode);
+        Assert.True((await SessionGateway.GetUserAsync(client, adminCookie)).GetProperty("isTenantAdmin").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("""{"organization":["bakery-a","bakery-b"],"realm_access":{"roles":["tenant-admin"]}}""")]
+    [InlineData("""{"organization":{"bakery-a":{"groups":[]}},"realm_access":{"roles":["tenant-admin"]}}""")]
+    public async Task TopLevelRealmRoleDoesNotMakeAnAdminAndNoSelectedTenantMeansNoAdmin(string payload)
+    {
+        await using var gateway = await SessionGateway.CreateAsync();
+        using var client = gateway.CreateClient();
+
+        var cookie = await SessionGateway.LoginWithTokenAsync(client, EntitlementTestSession.CreateAccessToken(payload), "bakery-a");
+        Assert.False((await SessionGateway.GetUserAsync(client, cookie)).GetProperty("isTenantAdmin").GetBoolean());
+
+        // No tenant selected (no membership in the cookie principal): false, even if the token carries the role.
+        var adminToken = EntitlementTestSession.CreateAccessToken(
+            """{"organization":{"bakery-a":{"realm_access":{"roles":["tenant-admin"]}}}}""");
+        var noTenantCookie = await SessionGateway.LoginWithTokenAsync(client, adminToken);
+        var user = await SessionGateway.GetUserAsync(client, noTenantCookie);
+        Assert.Equal(JsonValueKind.Null, user.GetProperty("tenant").ValueKind);
+        Assert.False(user.GetProperty("isTenantAdmin").GetBoolean());
     }
 
     [Fact]

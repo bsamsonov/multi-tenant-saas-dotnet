@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using OneBiz.Contracts;
 using OneBiz.Gateway.Auth;
 
 namespace OneBiz.Gateway.Bff;
@@ -60,16 +61,19 @@ internal static class BffEndpoints
         // Already done by the authentication middleware for this request; here we need its properties (tenant).
         var auth = await context.AuthenticateAsync();
         var sid = user.FindFirstValue(OidcClaims.SessionId);
+        var tenant = auth.Properties is null ? null : TenantSelection.Get(auth.Properties);
         return TypedResults.Ok(new BffUser(
             UserId: user.FindFirstValue(OidcClaims.Subject) ?? string.Empty,
             UserName: user.Identity?.Name,
             Email: user.FindFirstValue(OidcClaims.Email),
-            Tenant: auth.Properties is null ? null : TenantSelection.Get(auth.Properties),
+            Tenant: tenant,
             Tenants: TenantClaims.Tenants(user),
             LogoutUrl: $"{BffPaths.Logout}?sid={Uri.EscapeDataString(sid ?? string.Empty)}",
-            // A hint for the shell (which links to show), read from the server-side access token: the gateway, the store
-            // admin proxy and the site sign-in decide access on their own, whatever the shell shows.
-            IsTenantAdmin: RealmRoles.HasRole(auth.Properties?.GetTokenValue("access_token"), RealmRoles.TenantAdmin)));
+            // A hint for the shell (which links to show): the tenant-admin role in the currently selected tenant, read from
+            // the server-side access token (false without a selected tenant). The gateway, the store admin proxy and the
+            // site sign-in decide access on their own, whatever the shell shows.
+            IsTenantAdmin: tenant is not null
+                && TenantClaims.HasRole(auth.Properties?.GetTokenValue("access_token"), tenant, TenantRoles.TenantAdmin)));
     }
 
     // OpenID Connect Back-Channel Logout 1.0: Keycloak POSTs a signed logout_token when the user's

@@ -23,11 +23,20 @@ namespace OneBiz.Gateway.Tests;
 
 public sealed class CommerceAdminProxyTests
 {
+    // The object form Keycloak emits for the scope organization:*: the role is granted per organization.
     private static readonly string AdminToken = EntitlementTestSession.CreateAccessToken(
-        """{"organization":["bakery-a","bakery-b"],"realm_access":{"roles":["offline_access","tenant-admin"]}}""");
+        """
+        {"organization":{
+          "bakery-a":{"realm_access":{"roles":["tenant-admin"]},"groups":["/admins"]},
+          "bakery-b":{"realm_access":{"roles":["tenant-admin"]},"groups":["/admins"]}}}
+        """);
 
     private static readonly string MemberToken = EntitlementTestSession.CreateAccessToken(
-        """{"organization":["bakery-a","bakery-b"],"realm_access":{"roles":["offline_access"]}}""");
+        """{"organization":{"bakery-a":{"groups":[]},"bakery-b":{"groups":[]}}}""");
+
+    // Admin of bakery-a, plain member of bakery-b.
+    private static readonly string AdminOfAToken = EntitlementTestSession.CreateAccessToken(
+        """{"organization":{"bakery-a":{"realm_access":{"roles":["tenant-admin"]},"groups":["/admins"]},"bakery-b":{"groups":[]}}}""");
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -247,8 +256,56 @@ public sealed class CommerceAdminProxyTests
     public async Task AdminRoleOfAnotherTenantsTokenDoesNotHelpWithoutMembership()
     {
         var token = EntitlementTestSession.CreateAccessToken(
-            """{"organization":["bakery-b"],"realm_access":{"roles":["tenant-admin"]}}""");
+            """{"organization":{"bakery-b":{"realm_access":{"roles":["tenant-admin"]}}}}""");
         await using var fixture = await Fixture.StartAsync(accessToken: token);
+        using var client = fixture.CreateClient();
+
+        using var response = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task AdminOfOneTenantWhoIsAPlainMemberOfAnotherIsAdminOnlyInTheFirst()
+    {
+        await using var fixture = await Fixture.StartAsync(accessToken: AdminOfAToken, bakeryBStore: true);
+        using var client = fixture.CreateClient();
+
+        using var inA = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
+        Assert.Equal(HttpStatusCode.OK, inA.StatusCode);
+        var requestsInA = fixture.Store.Requests.Count;
+
+        // The same session and token after a switch: the role does not travel with the user.
+        fixture.Session.Properties.Items["onebiz.tenant"] = "bakery-b";
+        using var inB = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
+        using var pageInB = await client.GetAsync("/apps/commerce/app/", Ct);
+
+        Assert.Equal(HttpStatusCode.Forbidden, inB.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, pageInB.StatusCode);
+        Assert.Equal(requestsInA, fixture.Store.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("""{"organization":["bakery-a"],"realm_access":{"roles":["tenant-admin"]}}""")]
+    [InlineData("""{"organization":{"bakery-a":{"groups":[]}},"realm_access":{"roles":["tenant-admin"]}}""")]
+    [InlineData("""{"organization":{"bakery-a":{"realm_access":{"roles":["offline_access"]},"groups":[]}},"realm_access":{"roles":["tenant-admin"]}}""")]
+    [InlineData("""{"organization":["bakery-a"],"organization_roles":{"bakery-a":["tenant-admin"]}}""")]
+    public async Task TopLevelRealmRoleIsIgnoredWhateverTheFormOfTheOrganizationClaim(string payload)
+    {
+        await using var fixture = await Fixture.StartAsync(accessToken: EntitlementTestSession.CreateAccessToken(payload));
+        using var client = fixture.CreateClient();
+
+        using var response = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty(fixture.Store.Requests);
+    }
+
+    [Fact]
+    public async Task SessionWithoutASelectedTenantIsForbiddenEvenWithTheRoleInTheToken()
+    {
+        await using var fixture = await Fixture.StartAsync(tenant: null);
         using var client = fixture.CreateClient();
 
         using var response = await client.GetAsync("/apps/commerce/admin/users/me", Ct);
