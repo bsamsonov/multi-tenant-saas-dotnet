@@ -459,19 +459,25 @@ order data send `Cache-Control: no-store`.
 existing sites keep their theme) draws a top strip, a sticky header (brand, Shop, categories, Our story, cart counter), the content and a
 footer, with local CSS and system fonts only, skip link, focus styles, `aria-live` messages and `prefers-reduced-motion`. The
 **Shop** group of the site settings (Configuration, Settings, Shop; permission to manage settings) holds `ShopSettings`: brand name
-(falls back to the site name), tagline, about, email, phone, address, opening hours (lines separated by ` / `) and announcement;
+(falls back to the site name), tagline, about, email, phone, address, opening hours (lines separated by ` / `), announcement and colour palette (`terracotta`, the default, or `plum`; a fixed list, any
+other stored value renders as the default; the layout writes the name into `data-palette` on `<html>` and `shop.css` has a block per
+palette);
 empty blocks are not drawn. The landing page is made of widgets the owner can edit: `ShopHero`, `ShopHighlights` (`Title | Text`
 lines, at most four), `ShopCategories` (tiles with the first product's photo), `ShopStory` (anchor `#story`) and `ShopCallout`,
 plus the `ProductGrid` widget, which has an optional `Category` handle. Editor URLs must be site-relative (`/x`, not `//x`), a plain
 `#anchor` or absolute http(s); everything is HTML-encoded. The storefront views also render under `TheTheme`. Unknown addresses get
 a styled error page.
 
-**Demo shop:** `OneBiz:DemoShop:Sites` is an array of site slugs (empty by default). On a `PUT` for a listed slug, after the storefront
-feature is ensured, the demo ("Golden Crust" bakery: shop settings, a landing page with the fixed content item id
-`4onebizdemoshoplanding0001`, home route and the shop theme) is written exactly once: the marker `OneBizDemoShopSettings.Applied` is
-stored in the site settings as the last step, so owner edits are never overwritten and a failed attempt (logged as a warning, never a
-failed `PUT`) is retried by the next `PUT`. The old home page stays as a normal page. The photos are in
-`src/OneBiz.Website.ShopTheme/wwwroot/demo/` (served at `/OneBiz.Website.ShopTheme/demo/<name>.jpg`); their licenses and sources are in
+**Demo shop:** `OneBiz:DemoShop:Sites` maps a site slug to the name of a demo content set (empty by default), for example
+`OneBiz:DemoShop:Sites:bakery-a=golden-crust`. The names are `golden-crust` ("Golden Crust" bakery, terracotta palette, landing content
+item id `4onebizdemoshoplanding0001`) and `plum-praline` ("Plum & Praline" patisserie, plum palette, landing content item id
+`4onebizdemoshoplanding0002`). On a `PUT` for a listed slug, after the storefront feature is ensured, that content (shop settings, a landing
+page, home route and the shop theme) is written exactly once: the marker `OneBizDemoShopSettings.Applied` is stored in the site settings as
+the last step, so owner edits are never overwritten. A failed attempt, including an unknown name, is logged as a warning, never fails the
+`PUT`, writes no marker and is retried by the next `PUT`. The old home page stays as a normal page. The AppHost keeps one table
+(tenant, store name, demo shop name) that sets both this mapping and, for the store, `ONEBIZ_DEMO_SHOP` (bakery-a `golden-crust`,
+bakery-b `plum-praline`; see `apps/medusa/README.md`). The photos are in `src/OneBiz.Website.ShopTheme/wwwroot/demo/` (`golden-crust`) and
+`.../demo/plum-praline/`, served at `/OneBiz.Website.ShopTheme/demo/...`; their licenses and sources are in
 `src/OneBiz.Website.ShopTheme/CREDITS.md`.
 
 ### Plans and module access
