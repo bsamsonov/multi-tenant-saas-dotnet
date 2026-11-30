@@ -55,17 +55,17 @@ internal sealed partial class OrderPlacedNotificationService(
             .Where(t => t.Id == message.TenantId)
             .Select(t => new { t.Name, t.Slug })
             .SingleOrDefaultAsync(cancellationToken);
-        var notificationEmail = await db.TenantNotificationSettings
-            .AsNoTracking()
-            .Where(s => s.TenantId == message.TenantId)
-            .Select(s => s.Email)
-            .SingleOrDefaultAsync(cancellationToken);
-
         if (tenant is not null)
         {
             // Registry values only: the message may be stale, or name a tenant that no longer exists.
             TenantTelemetry.Tag(Activity.Current, message.TenantId, tenant.Slug);
         }
+
+        var notificationEmail = await db.TenantNotificationSettings
+            .AsNoTracking()
+            .Where(s => s.TenantId == message.TenantId)
+            .Select(s => s.Email)
+            .SingleOrDefaultAsync(cancellationToken);
 
         if (tenant is null || string.IsNullOrWhiteSpace(notificationEmail))
         {
