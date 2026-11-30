@@ -24,9 +24,10 @@ Start the stand (see "Local development"), open `https://localhost:7008` and log
 2. Log in once and move between the CRM, the Medusa store admin and the Orchard site admin without logging in again.
 3. In `bakery-a` on Free, open **Website** and get an upgrade prompt (its API answers `403`). Upgrade to **Growth** and the module
    opens at once; the platform provisions the tenant's site at `https://bakery-a.dev.localhost:7010/`.
-4. Buy something through the store API behind the gateway (`/apps/commerce/store`, cart and checkout; the site shows
-   products but has no cart). The `order.placed` event updates Customer 360, a captured payment adds a commission entry
-   at the plan's rate, and the owner gets an email (MailPit).
+4. Buy something on the tenant's site (`https://bakery-a.dev.localhost:7010/`: browse the catalog, add to the cart, check out; the
+   order lands in the tenant's Medusa store) or through the store API behind the gateway (`/apps/commerce/store`). The
+   `order.placed` event updates Customer 360, a captured payment adds a commission entry at the plan's rate, and the owner gets
+   an email (MailPit).
 5. Switch to `bakery-b`. None of A's data is visible. Comment out `ENABLE ROW LEVEL SECURITY` in the
    `RowLevelSecurity` migration and watch `tests/OneBiz.IsolationTests` fail.
 6. Open the Aspire dashboard: the trace of the captured payment runs from the Medusa store through RabbitMQ to the platform
@@ -324,7 +325,7 @@ On the sites listener (selected by port), the gateway picks the site by `Host`: 
 non-reserved slug and the configured port. It forwards the request path unchanged to the website host with
 `X-Forwarded-Host` (that host, lowercase) and `X-Forwarded-Proto` (dropping `X-Forwarded-Prefix`), bypasses BFF CSRF,
 session authentication and tenant-plan lookups, and still strips the gateway session cookie, `Authorization`,
-`X-Tenant-Id` and `X-CSRF` upstream. Anonymous rate limiting applies to forwarded site traffic only. On a site host
+`X-Tenant-Id` and `X-CSRF` upstream. The sites rate limits apply to forwarded site traffic only. On a site host
 `/host/**`, `/health`, `/alive` and `/bff/**` return `404` locally; a name below the sites domain that is no site
 (`host.dev.localhost`, `a.b.dev.localhost`) returns `404`, a foreign `Host` or the wrong port `400`. The bare
 `https://localhost:7010/` is a `404` landing, except that old links `https://localhost:7010/{slug}/{rest}` get a `302` to
@@ -424,6 +425,46 @@ retried too; `TransientRetryHandler` retries a GET twice (after 100 and 300 ms,
 2 seconds per attempt) on network errors, 408, 429 and 5xx. The host's standard resilience handler is not applied inside
 tenant containers (its pipeline registry belongs to the host), only service discovery is.
 
+**Shop on the site:** The same module serves a complete shop without JavaScript (forms and POST-redirect-GET; one small
+optional script only submits the sort form). Pages: `/products` (all products, `?category=<handle>` from the products' categories,
+unknown category `404`, `?sort=price-asc|price-desc|name`; the store is read once with up to 50 products), product pages with a variant
+select, quantity and "You may also like", `/cart`, `/checkout` and `/checkout/confirmation`. Cart and checkout talk to the store
+through `MedusaCartClient`, a typed client of its own whose writes are never retried (only GETs are, by `TransientRetryHandler`).
+The cart lives in the store, never in `IMemoryCache`; the browser holds three host-only, HttpOnly, Secure, SameSite=Lax cookies:
+`onebiz-cart` (the cart id protected with the site's own data protector, 30 days), `onebiz-cart-count` (digits, display only, so the
+header counter needs no store call) and `onebiz-order` (the order id, time-limited protector, 1 hour, read only by the confirmation
+page; no order id appears in any URL). A cookie that cannot be unprotected, does not hold a cart id, or belongs to another site is
+treated as no cart; a cart that is gone or already completed clears the cookies. Every POST (`/cart/items`, `/cart/items/{id}`,
+`/cart/items/{id}/remove`, `/checkout`) validates the antiforgery token (Orchard's own cookie, named `__orchantiforgery_<hash>`,
+so the gateway does not strip it), ids used in store URLs are matched against a pattern, quantity is 1 to 99, and a bad request is
+a message from a fixed list (`?m=<code>`), never raw store text and never a `500`. Store down: `503` page, cart cookie kept.
+Checkout is one page (contact, delivery address with the region's countries, delivery option with prices, payment, order summary).
+The POST runs update cart, list shipping options again (the chosen one must be among those listed for the saved address), set the
+shipping method, compare the total the visitor saw with the store's total (`409` and "The total has changed" on a difference),
+payment collection (reused when it exists) and session, then `complete`. A failed step redisplays the form with a generic message
+and charges nothing; the cart cookie stays until the order exists, and completing a completed cart returns the same order, so a retry
+or a double submit ends on one order. `pp_system_default` is labelled "Pay on delivery" (no card data is asked). Pages with cart or
+order data send `Cache-Control: no-store`.
+
+**Shop theme and landing page:** `OneBiz.Website.ShopTheme` (an Orchard theme, no base theme; new sites get it from the recipe,
+existing sites keep their theme) draws a top strip, a sticky header (brand, Shop, categories, Our story, cart counter), the content and a
+footer, with local CSS and system fonts only, skip link, focus styles, `aria-live` messages and `prefers-reduced-motion`. The
+**Shop** group of the site settings (Configuration, Settings, Shop; permission to manage settings) holds `ShopSettings`: brand name
+(falls back to the site name), tagline, about, email, phone, address, opening hours (lines separated by ` / `) and announcement;
+empty blocks are not drawn. The landing page is made of widgets the owner can edit: `ShopHero`, `ShopHighlights` (`Title | Text`
+lines, at most four), `ShopCategories` (tiles with the first product's photo), `ShopStory` (anchor `#story`) and `ShopCallout`,
+plus the `ProductGrid` widget, which has an optional `Category` handle. Editor URLs must be site-relative (`/x`, not `//x`), a plain
+`#anchor` or absolute http(s); everything is HTML-encoded. The storefront views also render under `TheTheme`. Unknown addresses get
+a styled error page.
+
+**Demo shop:** `OneBiz:DemoShop:Sites` is an array of site slugs (empty by default). On a `PUT` for a listed slug, after the storefront
+feature is ensured, the demo ("Golden Crust" bakery: shop settings, a landing page with the fixed content item id
+`4onebizdemoshoplanding0001`, home route and the shop theme) is written exactly once: the marker `OneBizDemoShopSettings.Applied` is
+stored in the site settings as the last step, so owner edits are never overwritten and a failed attempt (logged as a warning, never a
+failed `PUT`) is retried by the next `PUT`. The old home page stays as a normal page. The photos are in
+`src/OneBiz.Website.ShopTheme/wwwroot/demo/` (served at `/OneBiz.Website.ShopTheme/demo/<name>.jpg`); their licenses and sources are in
+`src/OneBiz.Website.ShopTheme/CREDITS.md`.
+
 ### Plans and module access
 
 The gateway checks named authorization policies on `/apps/{module}/**` placeholder routes.
@@ -493,7 +534,9 @@ summed together, and all queries run in one read-only `REPEATABLE READ` transact
 
 `/api/platform/**` and `/apps/**` (except the static admin SPA under `/apps/commerce/app/**`) share per-tenant token buckets: Free 60, Growth 300, Pro 1200,
 Business 3000 and Enterprise 10000 requests per minute. Callers without current membership in the selected
-tenant get 30 per user or IP. Configure these values in `RateLimits` (for example, `RateLimits:Free`).
+tenant get 30 per user or IP. Tenant sites have per-IP budgets of their own: 600 reads per minute (`RateLimits:Sites`; one shop
+page is a document plus its styles and photos) and 30 for every other method (`RateLimits:Anonymous`: cart, checkout, sign-in
+forms). Configure these values in `RateLimits` (for example, `RateLimits:Free`).
 Unknown or unavailable plans use Free. After a failed plan lookup, `RateLimits:FailureCooldown` (default
 `00:00:05`) controls how long each gateway uses Free before retrying plan resolution for that tenant.
 Module authorization can still check entitlements during the cooldown.
@@ -520,6 +563,7 @@ src/
   OneBiz.MigrationService/ applies migrations (and dev seed data), then exits
   OneBiz.Gateway/          YARP BFF
   OneBiz.Website/          Orchard Core multi-tenant website host (Bridge model)
+  OneBiz.Website.ShopTheme/ Orchard Core shop theme (layout, styles, demo photos)
   OneBiz.Contracts/        integration event schemas
   OneBiz.Storefront/       Orchard Core module (planned)
 apps/medusa/               Medusa store app (one container per tenant) and RabbitMQ event subscribers

@@ -153,6 +153,13 @@ Medusa store server-side using the `OneBizCommerceSettings` stored on that tenan
 - **Process-local cache (accepted risk).** `IMemoryCache` is local to one `OneBiz.Website` instance; scaling out to
   multiple website replicas would multiply cache misses until replaced with a distributed cache.
 
+## Update 2026-11-30: cart and checkout
+
+The storefront now also writes to the store, still server-side only. `MedusaCartClient` (`src/OneBiz.Website.Storefront/Cart/`)
+calls the Store API cart, shipping, payment and completion endpoints without retrying writes; the browser holds only the cart
+id, protected with the site's data protection keys, in an `HttpOnly` cookie, so a cart of one site is not readable on another.
+Completing a cart is idempotent in Medusa: the cookie is kept until the order exists, so a repeated submit ends on the same order.
+
 ## Alternatives considered
 
 - **Client-side JavaScript calling the Medusa Store API through `OneBiz.Gateway`.** Would require exposing Store API
