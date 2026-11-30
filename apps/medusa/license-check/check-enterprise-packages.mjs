@@ -1,5 +1,6 @@
 // Fails when a Medusa Enterprise package (proprietary, see docs/oss-license-register.md) could reach the build.
 // Plain Node ESM, no dependencies. Usage: node license-check/check-enterprise-packages.mjs [projectDir] [--require-installed]
+import { createHash } from "node:crypto"
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -14,6 +15,11 @@ export const NO_LICENSE_ALLOWED = [
   "@medusajs/admin-vite-plugin",
 ]
 export const ENTERPRISE_LICENSE_PHRASE = "Medusa Enterprise Edition"
+export const STUB_NAME = "@onebiz/medusa-enterprise-stub"
+// sha256 of stubs/medusa-enterprise/index.js; change it together with the stub, after reading the stub diff.
+export const STUB_INDEX_SHA256 = "04f72e419c648036faa9afae6a82f42cdb7e2a96a6052310806af954d8b31a39"
+export const STUB_PACKAGE_KEYS = ["name", "version", "private", "description", "license", "main"]
+export const STUB_SPEC = `file:${STUB_DIR}`
 
 const MARKER = "node_modules/"
 
@@ -40,8 +46,24 @@ export function checkLock(lock) {
     }
   }
 
+  const stubEntry = packages[STUB_DIR]
+  if (!stubEntry || typeof stubEntry !== "object") {
+    violations.push(`lock file: the entry ${STUB_DIR} is missing`)
+  } else {
+    if (stubEntry.name !== STUB_NAME) violations.push(`lock file: ${STUB_DIR} must be named ${STUB_NAME}, found ${JSON.stringify(stubEntry.name)}`)
+    if (stubEntry.license !== "MIT") violations.push(`lock file: ${STUB_DIR} must have license MIT, found ${JSON.stringify(stubEntry.license)}`)
+    if (stubEntry.resolved !== undefined) violations.push(`lock file: ${STUB_DIR} must not have a resolved field`)
+    for (const k of ["dependencies", "optionalDependencies", "peerDependencies", "bin", "link"]) {
+      if (stubEntry[k] !== undefined) violations.push(`lock file: ${STUB_DIR} must not have ${k}`)
+    }
+  }
+
   for (const [key, entry] of Object.entries(packages)) {
     if (key === "") continue
+    if (key !== STUB_DIR && !key.startsWith(MARKER)) {
+      violations.push(`lock file: unexpected entry ${key} (only "", ${STUB_DIR} and node_modules/ paths are allowed)`)
+      continue
+    }
     const entryObj = entry && typeof entry === "object" ? entry : {}
     const keyName = nameFromLockKey(key)
     const isTopLevelStubLink = ENTERPRISE_PACKAGES.some((n) => key === `node_modules/${n}`)
@@ -62,6 +84,7 @@ export function checkLock(lock) {
       }
     }
 
+    if (entryObj.link === true && !isTopLevelStubLink) violations.push(`lock file: ${key} is a link (only the three top-level stub links are allowed)`)
     if (isTopLevelStubLink || isStubItself || entryObj.link === true) continue
     const pkgName = entryObj.name ?? keyName
     if (pkgName.startsWith("@medusajs/")) {
@@ -107,7 +130,8 @@ function licenseFileHasPhrase(dir, entries) {
   for (const e of entries) {
     if (!e.isFile() || !/^(licen[sc]e|licen[sc]ing)/i.test(e.name)) continue
     try {
-      if (readFileSync(path.join(dir, e.name), "utf8").includes(ENTERPRISE_LICENSE_PHRASE)) found.push(e.name)
+      const text = readFileSync(path.join(dir, e.name), "utf8").replace(/\s+/g, " ").toLowerCase()
+      if (text.includes(ENTERPRISE_LICENSE_PHRASE.toLowerCase())) found.push(e.name)
     } catch {
       // unreadable file: ignore
     }
@@ -140,7 +164,7 @@ export function checkInstalled(projectDir, { requireInstalled = false } = {}) {
       violations.push(`installed tree: ${name} is not installed (it must resolve to the stub)`)
       continue
     }
-    if (!stubReal || (real !== stubReal && !real.startsWith(stubReal + path.sep))) {
+    if (!stubReal || real !== stubReal) {
       violations.push(`installed tree: ${name} resolves to ${real}, not to ${STUB_DIR}`)
     }
   }
@@ -173,18 +197,99 @@ export function checkInstalled(projectDir, { requireInstalled = false } = {}) {
   return violations
 }
 
+const lstatOrUndefined = (p) => {
+  try {
+    return lstatSync(p)
+  } catch {
+    return undefined
+  }
+}
+
+// The stub is the only thing standing in for the proprietary packages, so it must be exactly the reviewed one.
+export function checkStub(projectDir) {
+  const violations = []
+  const stubsDir = path.join(projectDir, "stubs")
+  const stubDir = path.join(projectDir, STUB_DIR)
+  const stubsStat = lstatOrUndefined(stubsDir)
+  if (!stubsStat) return [`stub: ${stubsDir} is missing`]
+  if (stubsStat.isSymbolicLink() || !stubsStat.isDirectory()) return [`stub: ${stubsDir} must be a real directory, not a symlink`]
+  const names = readdirSync(stubsDir).sort()
+  if (names.length !== 1 || names[0] !== "medusa-enterprise") {
+    violations.push(`stub: stubs/ must contain only medusa-enterprise, found ${JSON.stringify(names)}`)
+  }
+  const stat = lstatOrUndefined(stubDir)
+  if (!stat) return [...violations, `stub: ${STUB_DIR} is missing`]
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return [...violations, `stub: ${STUB_DIR} must be a real directory, not a symlink`]
+  const files = readdirSync(stubDir).sort()
+  if (files.length !== 2 || files[0] !== "index.js" || files[1] !== "package.json") {
+    violations.push(`stub: ${STUB_DIR} must contain exactly index.js and package.json, found ${JSON.stringify(files)}`)
+  }
+  const regular = {}
+  for (const f of ["index.js", "package.json"]) {
+    const st = lstatOrUndefined(path.join(stubDir, f))
+    if (!st) violations.push(`stub: ${STUB_DIR}/${f} is missing`)
+    else if (!st.isFile()) violations.push(`stub: ${STUB_DIR}/${f} must be a regular file`)
+    else regular[f] = true
+  }
+  if (regular["index.js"]) {
+    const hash = createHash("sha256").update(readFileSync(path.join(stubDir, "index.js"))).digest("hex")
+    if (hash !== STUB_INDEX_SHA256) violations.push(`stub: ${STUB_DIR}/index.js has sha256 ${hash}, expected ${STUB_INDEX_SHA256}`)
+  }
+  if (regular["package.json"]) {
+    const pkg = readJson(path.join(stubDir, "package.json"))
+    if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) {
+      violations.push(`stub: ${STUB_DIR}/package.json is not a JSON object`)
+    } else {
+      for (const k of Object.keys(pkg)) {
+        if (!STUB_PACKAGE_KEYS.includes(k)) violations.push(`stub: ${STUB_DIR}/package.json has an unexpected key ${JSON.stringify(k)}`)
+      }
+      if (pkg.name !== STUB_NAME) violations.push(`stub: package.json name must be ${STUB_NAME}, found ${JSON.stringify(pkg.name)}`)
+      if (pkg.license !== "MIT") violations.push(`stub: package.json license must be MIT, found ${JSON.stringify(pkg.license)}`)
+      if (pkg.private !== true) violations.push("stub: package.json must have private: true")
+      if (pkg.main !== "index.js") violations.push(`stub: package.json main must be index.js, found ${JSON.stringify(pkg.main)}`)
+    }
+  }
+  return violations
+}
+
+// The three names must stay mapped to the stub as direct dependencies and as overrides, or a regenerated lock loses them.
+export function checkPackageJson(projectDir) {
+  const file = path.join(projectDir, "package.json")
+  const pkg = existsSync(file) ? readJson(file) : undefined
+  if (!pkg || typeof pkg !== "object") return [`package.json: ${file} not found or not valid JSON`]
+  const violations = []
+  for (const name of ENTERPRISE_PACKAGES) {
+    if (pkg.dependencies?.[name] !== STUB_SPEC) {
+      violations.push(`package.json: dependencies["${name}"] must be "${STUB_SPEC}", found ${JSON.stringify(pkg.dependencies?.[name])}`)
+    }
+    if (pkg.overrides?.[name] !== `$${name}`) {
+      violations.push(`package.json: overrides["${name}"] must be "$${name}", found ${JSON.stringify(pkg.overrides?.[name])}`)
+    }
+  }
+  return violations
+}
+
 export function checkProject(projectDir, options = {}) {
   const violations = []
   const { lock, violations: lockProblems } = readLock(projectDir)
   if (lockProblems) violations.push(...lockProblems)
   else violations.push(...checkLock(lock))
+  violations.push(...checkPackageJson(projectDir))
+  violations.push(...checkStub(projectDir))
   violations.push(...checkInstalled(projectDir, options))
   return violations
 }
 
 export function main(argv) {
+  const flags = argv.filter((a) => a.startsWith("--"))
+  const unknown = flags.filter((f) => f !== "--require-installed")
   const args = argv.filter((a) => !a.startsWith("--"))
-  const requireInstalled = argv.includes("--require-installed")
+  if (unknown.length > 0 || args.length > 1) {
+    console.error(`Unknown or extra arguments: ${[...unknown, ...args.slice(1)].join(" ")}`)
+    console.error("Usage: node license-check/check-enterprise-packages.mjs [projectDir] [--require-installed]")
+    return 2
+  }
+  const requireInstalled = flags.length > 0
   const projectDir = path.resolve(args[0] ?? path.join(path.dirname(fileURLToPath(import.meta.url)), ".."))
   const violations = checkProject(projectDir, { requireInstalled })
   if (violations.length > 0) {
@@ -196,6 +301,14 @@ export function main(argv) {
   return 0
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Compare real paths: running through a symlinked directory must not skip the check silently.
+const isEntryPoint = () => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+if (isEntryPoint()) {
   process.exitCode = main(process.argv.slice(2))
 }
