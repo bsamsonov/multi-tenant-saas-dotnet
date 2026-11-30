@@ -46,25 +46,25 @@
       },
       "WolverineFx.EntityFrameworkCore": {
         "type": "Direct",
-        "requested": "[6.66.0, )",
-        "resolved": "6.66.0",
-        "contentHash": "Omtdzd0BMVP0SbnmRMb4KA95D7L5C/k+eGkTGBD64pfWBymGn+A/aKudSBIRCUChLaJ9lZhFu5lAL+gTKyfAcA==",
+        "requested": "[6.66.1, )",
+        "resolved": "6.66.1",
+        "contentHash": "zRHZB115Lp8no+rD1yt4x7YuCNrpJu7Dcywfl/bjmobiaREaWKBO2IVL5WStnxz/TvIj3h5pFoa8i9pA6UoDyw==",
         "dependencies": {
           "Microsoft.EntityFrameworkCore": "10.0.4",
           "Microsoft.EntityFrameworkCore.Design": "10.0.4",
           "Microsoft.EntityFrameworkCore.Relational": "10.0.4",
           "Weasel.EntityFrameworkCore": "9.50.0",
-          "WolverineFx.RDBMS": "6.66.0"
+          "WolverineFx.RDBMS": "6.66.1"
         }
       },
       "WolverineFx.Postgresql": {
         "type": "Direct",
-        "requested": "[6.66.0, )",
-        "resolved": "6.66.0",
-        "contentHash": "oobtAeDYrzfr2u02GenpAZKOSXpF68Z06NQ2iffS1a7vMwaBdw9fOYBLNhhpBOcCxXWX1u3saLu7mcQT0sLNnA==",
+        "requested": "[6.66.1, )",
+        "resolved": "6.66.1",
+        "contentHash": "ll5qzRDDS4WQ7WEZ79NuCPgS1nYj0FqsJ2BLLYJEUcu8YOdjb/mREY0VUg6VzyF8c0c5lB60fDtEDfbAludPGQ==",
         "dependencies": {
           "Weasel.Postgresql": "9.50.0",
-          "WolverineFx.RDBMS": "6.66.0"
+          "WolverineFx.RDBMS": "6.66.1"
         }
       },
       "Cronos": {
@@ -689,11 +689,11 @@
       },
       "WolverineFx.RDBMS": {
         "type": "Transitive",
-        "resolved": "6.66.0",
-        "contentHash": "lif/H90tK0EDo9DjhXN4TE8aKtwEN82HZKFgG7Nimhl9cTE292jFEMLA+7mlP+ip31MKqqdapKz6JzRj1rp0Vw==",
+        "resolved": "6.66.1",
+        "contentHash": "+MiWw0jZazV6ah7eaWwZ82WFwdDiRiFphn4krvjuiFStFOqFdlXXQy0iqRojf2Nti7ifaXt34LRcYh6FaVvwgg==",
         "dependencies": {
           "Weasel.Core": "9.50.0",
-          "WolverineFx": "6.66.0"
+          "WolverineFx": "6.66.1"
         }
       },
       "Microsoft.Extensions.Hosting": {
@@ -728,9 +728,9 @@
       },
       "WolverineFx": {
         "type": "CentralTransitive",
-        "requested": "[6.66.0, )",
-        "resolved": "6.66.0",
-        "contentHash": "xhkFc5TD5FfEsV1KH9SCeTmRkHti6v4dob7gIEpoo//oBwusEwQ/5KrNwGs1r1X4DKyLY/jaggt5NDA/WiD1Dw==",
+        "requested": "[6.66.1, )",
+        "resolved": "6.66.1",
+        "contentHash": "DHx/zR3dKd3GMB9CwBTf5Nj75AlHwh+cBLyXX2JaDFS/p7XVPwPoC4OasfiwMNBOQvdk5PC8W5VjqOxKBB7SRw==",
         "dependencies": {
           "Cronos": "0.11.0",
           "JasperFx": "2.102.0",

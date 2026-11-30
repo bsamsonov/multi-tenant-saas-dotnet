@@ -34,7 +34,7 @@ is not open source; **high** = an obligation or fee we cannot meet as built.
 | Name | Version | License (SPDX) | How used | Delivery | Risk | Source |
 |---|---|---|---|---|---|---|
 | YARP `Yarp.ReverseProxy` | 2.3.0 | MIT | gateway / BFF | in process | low | [LICENSE.txt](https://github.com/dotnet/yarp/blob/main/LICENSE.txt) |
-| WolverineFx (+ EntityFrameworkCore, Postgresql, RabbitMQ, RuntimeCompilation) | 6.66.0 | MIT | outbox, inbox, messaging | in process | low | [LICENSE](https://github.com/JasperFx/wolverine/blob/main/LICENSE) |
+| WolverineFx (+ EntityFrameworkCore, Postgresql, RabbitMQ, RuntimeCompilation) | 6.66.1 | MIT | outbox, inbox, messaging | in process | low | [LICENSE](https://github.com/JasperFx/wolverine/blob/main/LICENSE) |
 | Npgsql.EntityFrameworkCore.PostgreSQL | 10.0.4 | PostgreSQL | EF Core provider | in process | low | [LICENSE](https://github.com/npgsql/efcore.pg/blob/main/LICENSE) |
 | EFCore.NamingConventions | 10.0.1 | Apache-2.0 | snake_case naming | in process | low: keep NOTICE if present | [LICENSE.txt](https://github.com/efcore/EFCore.NamingConventions/blob/main/LICENSE.txt) |
 | StackExchange.Redis (via `Aspire.StackExchange.Redis.*`) | transitive | MIT | Redis client | in process | low | [LICENSE](https://github.com/StackExchange/StackExchange.Redis/blob/main/LICENSE) |
@@ -42,7 +42,7 @@ is not open source; **high** = an obligation or fee we cannot meet as built.
 | HtmlSanitizer | 9.1.982 | MIT | Orchard dependency, version pinned | in process | low | [LICENSE.md](https://github.com/mganss/HtmlSanitizer/blob/master/LICENSE.md) |
 | MySqlConnector | 2.6.2 | MIT | Orchard dependency, version pinned, not used at run time (PostgreSQL) | in process | low | [LICENSE](https://github.com/mysql-net/MySqlConnector/blob/master/LICENSE) |
 | SixLabors.ImageSharp (and ImageSharp.Web via Orchard) | 3.2.1 | LicenseRef-SixLabors-Split-1.0 (Apache-2.0 under conditions) | Orchard media dependency, transitive; version raised by central transitive pinning, no `PackageReference` | in process | medium: Apache-2.0 only while the conditions hold, see finding 3 | [LICENSE@v3.2.1](https://github.com/SixLabors/ImageSharp/blob/v3.2.1/LICENSE), [ImageSharp.Web](https://github.com/SixLabors/ImageSharp.Web/blob/main/LICENSE) |
-| OpenTelemetry .NET | 1.18.0 | Apache-2.0 | traces, metrics, logs | in process | low | [LICENSE.TXT](https://github.com/open-telemetry/opentelemetry-dotnet/blob/main/LICENSE.TXT) |
+| OpenTelemetry .NET | 1.21.0 | Apache-2.0 | traces, metrics, logs | in process | low | [LICENSE.TXT](https://github.com/open-telemetry/opentelemetry-dotnet/blob/main/LICENSE.TXT) |
 | Testcontainers for .NET | 4.17.0 | MIT | tests only | test process | low: not shipped | [LICENSE](https://github.com/testcontainers/testcontainers-dotnet/blob/develop/LICENSE) |
 | xunit.v3 | 4.0.3 | Apache-2.0 (one file MIT) | tests only | test process | low: not shipped | [LICENSE](https://github.com/xunit/xunit/blob/main/LICENSE) |
 | amqplib | 2.4.2 | MIT | RabbitMQ client in our Medusa plugin | inside the Medusa image | low | [LICENSE](https://github.com/amqp-node/amqplib/blob/main/LICENSE) |
