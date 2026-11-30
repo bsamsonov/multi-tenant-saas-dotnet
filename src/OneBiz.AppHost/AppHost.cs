@@ -75,6 +75,8 @@ var mailpit = builder.AddMailPit("mailpit");
 // The admin SPA bakes the public API URL at build time. It is the gateway's https port from its "https" launch profile
 // (src/OneBiz.Gateway/Properties/launchSettings.json), which is also the origin the browser uses.
 const string MedusaBackendUrl = "https://localhost:7008/apps/commerce";
+// The store and the site that show a complete demo shop: product catalog with photos (served by the site theme) and landing page.
+const string DemoShopTenant = "bakery-a";
 (string Tenant, string Name)[] storeTenants = [("bakery-a", "Bakery A"), ("bakery-b", "Bakery B")];
 var stores = storeTenants.Select(t =>
 {
@@ -113,6 +115,13 @@ var stores = storeTenants.Select(t =>
         .WithVolume($"{service}-static", "/app/.medusa/server/static")
         .WaitFor(database)
         .WaitFor(rabbitmq);
+    if (t.Tenant == DemoShopTenant)
+    {
+        store.WithEnvironment(
+            "ONEBIZ_DEMO_ASSETS_URL",
+            sitesOriginTemplate.Replace("{slug}", t.Tenant, StringComparison.Ordinal) + "/OneBiz.Website.ShopTheme/demo");
+    }
+
     return (t.Tenant, Service: service, Store: store, AdminEmail: adminEmail, AdminPassword: adminPassword, SsoSecret: ssoSecret);
 }).ToArray();
 
@@ -180,6 +189,7 @@ var website = builder.AddDotnetProject("website", "../OneBiz.Website/OneBiz.Webs
     .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__RecipeName", "SaaS")
     .WithEnvironment("OrchardCore__OrchardCore_AutoSetup__Tenants__0__RequestUrlPrefix", "host")
     .WithEnvironment("OneBiz__Sites__Domain", SitesDomain)
+    .WithEnvironment("OneBiz__DemoShop__Sites__0", DemoShopTenant)
     .WithEnvironment("OneBiz__Provisioning__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
     .WithEnvironment("OneBiz__SiteSso__Authority", ReferenceExpression.Create($"{keycloakUrl}/realms/{Realm}"))
     .WithEnvironment("OneBiz__SiteSso__ClientId", "onebiz-sites")
