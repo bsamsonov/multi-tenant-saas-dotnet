@@ -2,6 +2,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using OneBiz.Contracts;
 
 namespace OneBiz.Website.Sso;
 
@@ -38,13 +39,13 @@ internal readonly record struct SiteAdminAccessDecision(
 /// <summary>
 /// Decides whether an externally authenticated Keycloak user may enter the Orchard Core admin of a tenant site.
 /// Requires membership in the Keycloak organization whose alias equals the site slug (ordinal), the
-/// <c>tenant-admin</c> realm role in the access token, and a verified non-empty e-mail in the ID token.
+/// <c>tenant-admin</c> role granted inside that organization (<c>organization.{slug}.realm_access.roles</c> of the
+/// access token; the top-level <c>realm_access</c> claim is ignored), and a verified non-empty e-mail in the ID token.
 /// </summary>
 internal static class SiteAdminAccess
 {
-    public const string TenantAdminRole = "tenant-admin";
+    public const string TenantAdminRole = TenantRoles.TenantAdmin;
     private const string OrganizationClaim = "organization";
-    private const string RealmAccessClaim = "realm_access";
 
     private static readonly JsonWebTokenHandler TokenHandler = new();
 
@@ -89,12 +90,14 @@ internal static class SiteAdminAccess
             return SiteAdminAccessDecision.Deny("email_not_verified", subject);
         }
 
-        if (!HasOrganizationMembership(token, siteSlug))
+        if (!HasOrganizationMembership(token, siteSlug, out var organizations))
         {
             return SiteAdminAccessDecision.Deny("missing_organization_membership", subject);
         }
 
-        if (!HasRealmRole(token, TenantAdminRole))
+        // The role counts only inside the organization of this site: the object form of the claim carries it per
+        // organization, the array form (aliases only) is membership without a role.
+        if (!TenantRoles.HasRole(organizations, siteSlug, TenantAdminRole))
         {
             return SiteAdminAccessDecision.Deny("missing_tenant_admin_role", subject);
         }
@@ -102,13 +105,14 @@ internal static class SiteAdminAccess
         return SiteAdminAccessDecision.Allow(subject);
     }
 
-    private static bool HasOrganizationMembership(JsonWebToken token, string siteSlug)
+    private static bool HasOrganizationMembership(JsonWebToken token, string siteSlug, out JsonElement organizations)
     {
-        if (token.TryGetPayloadValue<JsonElement>(OrganizationClaim, out var organizations))
+        if (token.TryGetPayloadValue<JsonElement>(OrganizationClaim, out organizations))
         {
             return ExtractAliases(organizations).Contains(siteSlug, StringComparer.Ordinal);
         }
 
+        organizations = default;
         return token.TryGetClaim(OrganizationClaim, out var claim)
             && claim.ValueType == ClaimValueTypes.String
             && string.Equals(claim.Value, siteSlug, StringComparison.Ordinal);
@@ -124,13 +128,4 @@ internal static class SiteAdminAccess
             .ToArray(),
         _ => [],
     };
-
-    private static bool HasRealmRole(JsonWebToken token, string role) =>
-        token.TryGetPayloadValue<JsonElement>(RealmAccessClaim, out var access)
-        && access.ValueKind == JsonValueKind.Object
-        && access.TryGetProperty("roles", out var roles)
-        && roles.ValueKind == JsonValueKind.Array
-        && roles.EnumerateArray().Any(item =>
-            item.ValueKind == JsonValueKind.String
-            && string.Equals(item.GetString(), role, StringComparison.Ordinal));
 }

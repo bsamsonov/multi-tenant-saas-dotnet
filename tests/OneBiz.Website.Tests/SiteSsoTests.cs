@@ -310,7 +310,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Email: "alice@onebiz.test",
             EmailVerified: true,
             Organizations: [slug, "bakery-other"],
-            RealmRoles: ["tenant-admin"]);
+            AdminOf: [slug]);
 
         var (aliceCode, aliceState) = fixture.Idp.IssueAuthorizationCode(aliceAuthUri, alice);
         using var signinResponse = await PostOidcCallbackAsync(aliceClient, aliceCode, aliceState);
@@ -370,7 +370,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Email: "bob@onebiz.test",
             EmailVerified: true,
             Organizations: [slug],
-            RealmRoles: []);
+            AdminOf: []);
 
         using var bobClient = fixture.CreateSiteClient(slug, handleCookies: true);
         var (bobAuthUri, _) = await StartAdminChallengeAsync(bobClient);
@@ -387,7 +387,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Email: "carol@onebiz.test",
             EmailVerified: true,
             Organizations: ["other-bakery"],
-            RealmRoles: ["tenant-admin"]);
+            AdminOf: ["other-bakery"]);
 
         using var carolClient = fixture.CreateSiteClient(slug, handleCookies: true);
         var (carolAuthUri, _) = await StartAdminChallengeAsync(carolClient);
@@ -395,10 +395,43 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         using var carolSignin = await PostOidcCallbackAsync(carolClient, carolCode, carolState);
         Assert.Equal(HttpStatusCode.Forbidden, carolSignin.StatusCode);
 
+        // 5. Denied user (member of this organization, tenant-admin of another one): the role does not travel.
+        var adminElsewhere = new StubOidcUser(
+            Subject: "44444444-4444-4444-8444-444444444444",
+            PreferredUsername: "dave",
+            Email: "dave@onebiz.test",
+            EmailVerified: true,
+            Organizations: [slug, "other-bakery"],
+            AdminOf: ["other-bakery"]);
+
+        using var daveClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (daveAuthUri, _) = await StartAdminChallengeAsync(daveClient);
+        var (daveCode, daveState) = fixture.Idp.IssueAuthorizationCode(daveAuthUri, adminElsewhere);
+        using var daveSignin = await PostOidcCallbackAsync(daveClient, daveCode, daveState);
+        Assert.Equal(HttpStatusCode.Forbidden, daveSignin.StatusCode);
+
+        // 6. Denied user (member of this organization, tenant-admin only in the top-level realm_access): ignored.
+        var realmRoleOnly = new StubOidcUser(
+            Subject: "55555555-5555-4555-8555-555555555555",
+            PreferredUsername: "erin",
+            Email: "erin@onebiz.test",
+            EmailVerified: true,
+            Organizations: [slug],
+            AdminOf: [],
+            TopLevelRealmRoles: ["tenant-admin"]);
+
+        using var erinClient = fixture.CreateSiteClient(slug, handleCookies: true);
+        var (erinAuthUri, _) = await StartAdminChallengeAsync(erinClient);
+        var (erinCode, erinState) = fixture.Idp.IssueAuthorizationCode(erinAuthUri, realmRoleOnly);
+        using var erinSignin = await PostOidcCallbackAsync(erinClient, erinCode, erinState);
+        Assert.Equal(HttpStatusCode.Forbidden, erinSignin.StatusCode);
+
         var verifyScope = await shellHost.GetScopeAsync(shellName);
         await verifyScope.UsingAsync(async tenantScope =>
         {
             var userManager = tenantScope.ServiceProvider.GetRequiredService<UserManager<IUser>>();
+            Assert.Null(await userManager.FindByNameAsync("dave"));
+            Assert.Null(await userManager.FindByNameAsync("erin"));
             Assert.Null(await userManager.FindByLoginAsync(SiteSsoOptions.Scheme, bob.Subject));
             Assert.Null(await userManager.FindByNameAsync("bob"));
             Assert.Null(await userManager.FindByEmailAsync("bob@onebiz.test"));
@@ -531,7 +564,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Email: "pam@onebiz.test",
             EmailVerified: true,
             Organizations: [slug],
-            RealmRoles: ["tenant-admin"]);
+            AdminOf: [slug]);
 
         // The next PUT moves the shell to its host; from then on the stored slug applies and the prefix is gone.
         await fixture.ProvisionSiteAsync(slug, "SSO Prefix Fallback", Ct);
@@ -552,7 +585,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
         // The access rule keeps using the slug: a member of another organization is still denied on the moved site.
         using var outsiderClient = fixture.CreateSiteClient(slug, handleCookies: true);
         var (outsiderUri, _) = await StartAdminChallengeAsync(outsiderClient);
-        var outsider = member with { Subject = "88888888-8888-4888-8888-888888888888", PreferredUsername = "otto", Email = "otto@onebiz.test", Organizations = ["bakery-other"] };
+        var outsider = member with { Subject = "88888888-8888-4888-8888-888888888888", PreferredUsername = "otto", Email = "otto@onebiz.test", Organizations = ["bakery-other"], AdminOf = ["bakery-other"] };
         var (outsiderCode, outsiderState) = fixture.Idp.IssueAuthorizationCode(outsiderUri, outsider);
         using var denied = await PostOidcCallbackAsync(outsiderClient, outsiderCode, outsiderState);
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
@@ -776,7 +809,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Email: "alice-override@onebiz.test",
             EmailVerified: true,
             Organizations: [slug],
-            RealmRoles: ["tenant-admin"]);
+            AdminOf: [slug]);
 
         using var firstSsoClient = fixture.CreateSiteClient(slug, handleCookies: true);
         var firstCallbackCookies = await CompleteOidcAdminSignInAsync(firstSsoClient, fixture.Idp, slug, alice);
@@ -827,7 +860,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Email: "alice-session@onebiz.test",
             EmailVerified: true,
             Organizations: [slug],
-            RealmRoles: ["tenant-admin"]);
+            AdminOf: [slug]);
 
         using var client = fixture.CreateSiteClient(slug, handleCookies: true);
         var callbackSetCookies = await CompleteOidcAdminSignInAsync(client, fixture.Idp, slug, alice);
@@ -855,7 +888,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Email: "alice-failure@onebiz.test",
             EmailVerified: true,
             Organizations: [slug],
-            RealmRoles: ["tenant-admin"]);
+            AdminOf: [slug]);
 
         // 1. Missing correlation cookie on callback -> 400 with retry link (not 403).
         using var challengeClient = fixture.CreateSiteClient(slug, handleCookies: true);
@@ -932,7 +965,7 @@ public sealed class SiteSsoTests(SiteSsoFixture fixture) : IClassFixture<SiteSso
             Email: "alice-missing-token@onebiz.test",
             EmailVerified: true,
             Organizations: [slug],
-            RealmRoles: ["tenant-admin"]);
+            AdminOf: [slug]);
 
         // 1. Token endpoint omits access_token -> 400 sign-in failure with retry link (not 403).
         using var missingClient = fixture.CreateSiteClient(slug, handleCookies: true);
@@ -1091,7 +1124,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
             Email: "alice-expiring@onebiz.test",
             EmailVerified: true,
             Organizations: [slug],
-            RealmRoles: ["tenant-admin"]);
+            AdminOf: [slug]);
 
         var signInTime = fixture.Clock.GetUtcNow();
         using var client = fixture.CreateSiteClient(slug, handleCookies: true);
@@ -1134,7 +1167,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
         Assert.Equal(HttpStatusCode.Found, loginRedirect.StatusCode);
         Assert.NotNull(loginRedirect.Headers.Location);
 
-        var aliceRevoked = aliceAllowed with { RealmRoles = [] };
+        var aliceRevoked = aliceAllowed with { AdminOf = [] };
         var (revokedCode, revokedState) = fixture.Idp.IssueAuthorizationCode(loginRedirect.Headers.Location, aliceRevoked);
         using var revokedSignin = await SiteSsoTests.PostOidcCallbackAsync(client, revokedCode, revokedState);
         Assert.Equal(HttpStatusCode.Forbidden, revokedSignin.StatusCode);
@@ -1159,7 +1192,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
             Email: "alice-reissue@onebiz.test",
             EmailVerified: true,
             Organizations: [slug],
-            RealmRoles: ["tenant-admin"]);
+            AdminOf: [slug]);
 
         var originalSignInTime = fixture.Clock.GetUtcNow();
         using var client = fixture.CreateSiteClient(slug, handleCookies: true);
@@ -1259,7 +1292,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
             Email: "alice-precise@onebiz.test",
             EmailVerified: true,
             Organizations: [slug],
-            RealmRoles: ["tenant-admin"]);
+            AdminOf: [slug]);
 
         var signInTime = fixture.Clock.GetUtcNow();
         Assert.NotEqual(0, signInTime.Ticks % TimeSpan.TicksPerSecond);
@@ -1313,7 +1346,7 @@ public sealed class SiteSsoSessionExpiryTests(ControllableClockSiteSsoFixture fi
             Email: "alice-delayed@onebiz.test",
             EmailVerified: true,
             Organizations: [slug],
-            RealmRoles: ["tenant-admin"]);
+            AdminOf: [slug]);
 
         using var client = fixture.CreateSiteClient(slug, handleCookies: true);
         var (authUri, _) = await SiteSsoTests.StartAdminChallengeAsync(client);
@@ -1619,7 +1652,8 @@ internal sealed record StubOidcUser(
     string Email,
     bool EmailVerified,
     string[] Organizations,
-    string[] RealmRoles);
+    string[] AdminOf,
+    string[]? TopLevelRealmRoles = null);
 
 internal sealed class StubOidcIdp : IDisposable
 {
@@ -1771,10 +1805,11 @@ internal sealed class StubOidcIdp : IDisposable
                 Claims = new Dictionary<string, object>
                 {
                     ["sub"] = issued.User.Subject,
-                    ["organization"] = issued.User.Organizations,
+                    ["organization"] = OrganizationClaim(issued.User),
+                    // The claim of a realm role assigned to the user directly; the site sign-in must ignore it.
                     ["realm_access"] = new Dictionary<string, object>
                     {
-                        ["roles"] = issued.User.RealmRoles,
+                        ["roles"] = issued.User.TopLevelRealmRoles ?? [],
                     },
                 },
             });
@@ -1790,6 +1825,25 @@ internal sealed class StubOidcIdp : IDisposable
 
         return new HttpResponseMessage(HttpStatusCode.NotFound);
     }
+
+    /// <summary>
+    /// The object form Keycloak emits for the scope <c>organization:*</c>: one entry per organization, with the
+    /// role in <c>realm_access.roles</c> only in the organizations whose group grants it.
+    /// </summary>
+    private static readonly string[] TenantAdminRoles = ["tenant-admin"];
+    private static readonly string[] AdminGroups = ["/admins"];
+
+    private static Dictionary<string, object> OrganizationClaim(StubOidcUser user) =>
+        user.Organizations.Concat(user.AdminOf).Distinct(StringComparer.Ordinal).ToDictionary(
+            slug => slug,
+            slug => user.AdminOf.Contains(slug, StringComparer.Ordinal)
+                ? (object)new Dictionary<string, object>
+                {
+                    ["realm_access"] = new Dictionary<string, object> { ["roles"] = TenantAdminRoles },
+                    ["groups"] = AdminGroups,
+                }
+                : new Dictionary<string, object> { ["groups"] = Array.Empty<string>() },
+            StringComparer.Ordinal);
 
     private static HttpResponseMessage JsonResponse(object payload) =>
         new(HttpStatusCode.OK)
