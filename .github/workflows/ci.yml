@@ -112,8 +112,11 @@ jobs:
           cache: npm
           cache-dependency-path: apps/medusa/package-lock.json
 
-      # Only checks that the lock file installs cleanly; the image build and Medusa itself need services.
+      # Checks that the lock file installs cleanly and that no Medusa Enterprise package (proprietary) is installed;
+      # the image build and Medusa itself need services.
       - run: npm ci --ignore-scripts
+      - run: node --test license-check/*.test.mjs
+      - run: node license-check/check-enterprise-packages.mjs . --require-installed
 
   security:
     name: Trivy, SBOM, licenses
