@@ -117,11 +117,11 @@ is not open source; **high** = an obligation or fee we cannot meet as built.
 
 ## Not used / rejected
 
-Listed in `README.md` as considered and rejected for license or fit. Licenses re-checked at the primary source:
+Considered and rejected for license or fit. Licenses re-checked at the primary source:
 
 | Project | License found | Why rejected |
 |---|---|---|
-| nopCommerce | nopCommerce Public License 4.0 = AGPL-3.0 plus a mandatory visible "powered by nopCommerce" link on each UI screen ([LICENSE.md](https://github.com/nopSolutions/nopCommerce/blob/develop/LICENSE.md)); commercial license available | network copyleft and a branding duty in a white-label SaaS. (The README still says "GPLv3"; the current license is AGPL-based.) |
+| nopCommerce | nopCommerce Public License 4.0 = AGPL-3.0 plus a mandatory visible "powered by nopCommerce" link on each UI screen ([LICENSE.md](https://github.com/nopSolutions/nopCommerce/blob/develop/LICENSE.md)); commercial license available | network copyleft and a branding duty in a white-label SaaS. |
 | Smartstore | AGPL-3.0 ([repository](https://github.com/smartstore/Smartstore)) | network copyleft |
 | GrandNode | GPL-3.0 ([repository](https://github.com/grandnode/grandnode2)) | copyleft on any distributed modification |
 | Twenty CRM | AGPL-3.0, with files marked Enterprise under a commercial license ([LICENSE](https://github.com/twentyhq/twenty/blob/main/LICENSE)) | AGPL network clause on a modified hosted CRM |
