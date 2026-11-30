@@ -14,7 +14,8 @@ namespace OneBiz.Platform.Endpoints;
 
 /// <summary>
 /// Self-service signup: a logged-in user creates a business. The result is a Keycloak organization with the user
-/// as a member, a tenant row with a <c>free</c> subscription, and <c>tenant.created</c> in the outbox.
+/// as its admin (a member of the organization group <c>admins</c>, which carries the tenant-admin role), a tenant row
+/// with a <c>free</c> subscription, and <c>tenant.created</c> in the outbox.
 /// </summary>
 /// <remarks>
 /// There is no distributed transaction across Keycloak and PostgreSQL, so the order decides what a failure leaves
@@ -82,7 +83,7 @@ internal static partial class SignupEndpoints
 
         try
         {
-            await organizations.AddMemberAsync(organizationId, userId, cancellationToken);
+            await organizations.AddAdminAsync(organizationId, userId, cancellationToken);
         }
         catch (Exception exception)
         {
@@ -92,7 +93,7 @@ internal static partial class SignupEndpoints
                 throw;
             }
 
-            LogAddMemberFailed(logger, exception, slug);
+            LogAddAdminFailed(logger, exception, slug);
             return IdentityProviderFailed();
         }
 
@@ -241,8 +242,8 @@ internal static partial class SignupEndpoints
     [LoggerMessage(Level = LogLevel.Error, Message = "Creating the organization for tenant {Slug} failed")]
     private static partial void LogCreateOrganizationFailed(ILogger logger, Exception exception, string slug);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Adding the user to the organization of tenant {Slug} failed")]
-    private static partial void LogAddMemberFailed(ILogger logger, Exception exception, string slug);
+    [LoggerMessage(Level = LogLevel.Error, Message = "Making the user the admin of the organization of tenant {Slug} failed")]
+    private static partial void LogAddAdminFailed(ILogger logger, Exception exception, string slug);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Provisioning tenant {Slug} in the database failed")]
     private static partial void LogProvisionTenantFailed(ILogger logger, Exception exception, string slug);

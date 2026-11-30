@@ -3,7 +3,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using OneBiz.Contracts;
-using OneBiz.Platform.Auth;
 using OneBiz.Platform.Billing;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Entities;
@@ -18,7 +17,7 @@ internal static class SubscriptionEndpoints
 {
     public static IEndpointRouteBuilder MapSubscriptionEndpoints(this IEndpointRouteBuilder routes)
     {
-        routes.MapPost("/subscription", ChangePlanAsync).RequireAuthorization(RealmRoles.TenantAdmin)
+        routes.MapPost("/subscription", ChangePlanAsync).RequireTenantAdmin()
             .WithName("ChangePlan");
         return routes;
     }

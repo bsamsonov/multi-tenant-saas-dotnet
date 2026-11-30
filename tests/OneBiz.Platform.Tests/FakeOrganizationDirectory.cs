@@ -4,17 +4,26 @@ namespace OneBiz.Platform.Tests;
 
 /// <summary>
 /// Thread-safe stand-in for Keycloak's organization API. Records every call and lets tests inject failures.
+/// With a <see cref="Backend"/> it records the same calls and forwards them, so a test can run the real
+/// <see cref="KeycloakOrganizations"/> client against <see cref="FakeKeycloak"/> behind the signup endpoint.
 /// </summary>
 internal sealed class FakeOrganizationDirectory : IOrganizationDirectory
 {
     private readonly Lock _gate = new();
     private readonly List<CreatedOrganization> _created = [];
-    private readonly List<AddedMember> _addedMembers = [];
+    private readonly List<AddedAdmin> _addedAdmins = [];
     private readonly List<string> _deleted = [];
 
+    private IOrganizationDirectory? _backend;
     private Exception? _createThrows;
-    private Exception? _addMemberThrows;
+    private Exception? _addAdminThrows;
     private Exception? _deleteThrows;
+
+    public IOrganizationDirectory? Backend
+    {
+        get { lock (_gate) return _backend; }
+        set { lock (_gate) _backend = value; }
+    }
 
     public Exception? CreateThrows
     {
@@ -22,10 +31,10 @@ internal sealed class FakeOrganizationDirectory : IOrganizationDirectory
         set { lock (_gate) _createThrows = value; }
     }
 
-    public Exception? AddMemberThrows
+    public Exception? AddAdminThrows
     {
-        get { lock (_gate) return _addMemberThrows; }
-        set { lock (_gate) _addMemberThrows = value; }
+        get { lock (_gate) return _addAdminThrows; }
+        set { lock (_gate) _addAdminThrows = value; }
     }
 
     public Exception? DeleteThrows
@@ -39,9 +48,9 @@ internal sealed class FakeOrganizationDirectory : IOrganizationDirectory
         get { lock (_gate) return [.. _created]; }
     }
 
-    public IReadOnlyList<AddedMember> AddedMembers
+    public IReadOnlyList<AddedAdmin> AddedAdmins
     {
-        get { lock (_gate) return [.. _addedMembers]; }
+        get { lock (_gate) return [.. _addedAdmins]; }
     }
 
     public IReadOnlyList<string> Deleted
@@ -49,49 +58,72 @@ internal sealed class FakeOrganizationDirectory : IOrganizationDirectory
         get { lock (_gate) return [.. _deleted]; }
     }
 
-    public Task<string> CreateAsync(string slug, string name, CancellationToken cancellationToken)
+    public async Task<string> CreateAsync(string slug, string name, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        IOrganizationDirectory? backend;
         lock (_gate)
         {
             if (_createThrows is not null)
             {
-                return Task.FromException<string>(_createThrows);
+                throw _createThrows;
             }
 
-            var id = Guid.NewGuid().ToString();
-            _created.Add(new CreatedOrganization(id, slug, name));
-            return Task.FromResult(id);
+            backend = _backend;
         }
-    }
 
-    public Task AddMemberAsync(string organizationId, string userId, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
+        var id = backend is null ? Guid.NewGuid().ToString() : await backend.CreateAsync(slug, name, cancellationToken);
         lock (_gate)
         {
-            if (_addMemberThrows is not null)
+            _created.Add(new CreatedOrganization(id, slug, name));
+        }
+
+        return id;
+    }
+
+    public async Task AddAdminAsync(string organizationId, string userId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        IOrganizationDirectory? backend;
+        lock (_gate)
+        {
+            if (_addAdminThrows is not null)
             {
-                return Task.FromException(_addMemberThrows);
+                throw _addAdminThrows;
             }
 
-            _addedMembers.Add(new AddedMember(organizationId, userId));
-            return Task.CompletedTask;
+            backend = _backend;
+        }
+
+        if (backend is not null)
+        {
+            await backend.AddAdminAsync(organizationId, userId, cancellationToken);
+        }
+
+        lock (_gate)
+        {
+            _addedAdmins.Add(new AddedAdmin(organizationId, userId));
         }
     }
 
-    public Task DeleteAsync(string organizationId, CancellationToken cancellationToken)
+    public async Task DeleteAsync(string organizationId, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        IOrganizationDirectory? backend;
         lock (_gate)
         {
             _deleted.Add(organizationId);
             if (_deleteThrows is not null)
             {
-                return Task.FromException(_deleteThrows);
+                throw _deleteThrows;
             }
 
-            return Task.CompletedTask;
+            backend = _backend;
+        }
+
+        if (backend is not null)
+        {
+            await backend.DeleteAsync(organizationId, cancellationToken);
         }
     }
 
@@ -100,15 +132,16 @@ internal sealed class FakeOrganizationDirectory : IOrganizationDirectory
         lock (_gate)
         {
             _created.Clear();
-            _addedMembers.Clear();
+            _addedAdmins.Clear();
             _deleted.Clear();
+            _backend = null;
             _createThrows = null;
-            _addMemberThrows = null;
+            _addAdminThrows = null;
             _deleteThrows = null;
         }
     }
 
     internal sealed record CreatedOrganization(string Id, string Slug, string Name);
 
-    internal sealed record AddedMember(string OrganizationId, string UserId);
+    internal sealed record AddedAdmin(string OrganizationId, string UserId);
 }

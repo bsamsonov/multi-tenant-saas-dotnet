@@ -1,8 +1,8 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
-using OneBiz.Platform.Auth;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Entities;
+using OneBiz.Platform.Tenancy;
 
 namespace OneBiz.Platform.Endpoints;
 
@@ -14,7 +14,7 @@ internal static class CommerceEndpoints
     public static IEndpointRouteBuilder MapCommerceEndpoints(this IEndpointRouteBuilder routes)
     {
         // Customer emails are personal data; restrict read models to tenant administrators.
-        var commerce = routes.MapGroup("/commerce").RequireAuthorization(RealmRoles.TenantAdmin);
+        var commerce = routes.MapGroup("/commerce").RequireTenantAdmin();
         commerce.MapGet("/orders", GetOrdersAsync).WithName("GetCommerceOrders");
         commerce.MapGet("/customers", GetCustomersAsync).WithName("GetCommerceCustomers");
         return routes;

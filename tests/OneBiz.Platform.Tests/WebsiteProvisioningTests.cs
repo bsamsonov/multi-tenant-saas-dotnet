@@ -242,7 +242,7 @@ public sealed class WebsiteProvisioningTests : IClassFixture<PlatformApiFactory>
 
         // 2. End-to-end proof via HTTP endpoints: publishing does not execute SiteProvisioningHandlers in-process.
         var tenant = await CreateTenantAsync(PlanCatalog.Free, withStore: false);
-        using var adminClient = _factory.CreateClientFor([tenant.Slug], roles: ["tenant-admin"]);
+        using var adminClient = _factory.CreateClientFor([tenant.Slug], adminOf: [tenant.Slug]);
         adminClient.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.Slug);
 
         var subTracked = await _factory.Services.TrackActivity()

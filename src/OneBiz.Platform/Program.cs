@@ -3,7 +3,6 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
-using OneBiz.Platform.Auth;
 using OneBiz.Platform.Billing;
 using OneBiz.Platform.Commerce;
 using OneBiz.Platform.Crm;
@@ -32,8 +31,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         options.MapInboundClaims = false;
         options.TokenValidationParameters.NameClaimType = "preferred_username";
     });
-builder.Services.AddAuthorization(options => options.AddPolicy(RealmRoles.TenantAdmin, policy =>
-    policy.RequireAuthenticatedUser().RequireAssertion(context => RealmRoles.HasRole(context.User, "tenant-admin"))));
+builder.Services.AddAuthorization();
 builder.Services.TryAddSingleton(TimeProvider.System);
 
 // Connects as the least-privilege role onebiz_app (see the AppHost), so PostgreSQL RLS applies.
@@ -80,7 +78,9 @@ api.MapPlanEndpoints();
 api.MapSignupEndpoints();
 
 // Everything below runs inside a tenant. The filter rejects the request before the handler
-// if the tenant is missing or the caller is not a member of it.
+// if the tenant is missing or the caller is not a member of it. Endpoints that need the tenant-admin role add
+// RequireTenantAdmin() on their own group, which runs after this filter (outer group filters run first) and checks the
+// role in the tenant resolved here.
 var tenantApi = api.MapGroup("").AddEndpointFilter<TenantResolutionFilter>();
 tenantApi.MapMeEndpoints();
 tenantApi.MapTenantEndpoints();

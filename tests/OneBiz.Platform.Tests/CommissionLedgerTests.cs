@@ -157,7 +157,7 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
             new CommercePaymentCapturedPayload("pay_before", orderId, 100.00m, "eur", beforeChangeAt)));
 
         // Change plan Free -> Growth at PlatformApiFactory.Now (2026-11-28T12:00:00Z).
-        using var adminClient = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var adminClient = factory.CreateClientFor([slug], adminOf: [slug]);
         using var changeResponse = await adminClient.PostAsJsonAsync(
             new Uri("/api/subscription", UriKind.Relative),
             new { planCode = PlanCatalog.Growth }, Ct);
@@ -202,7 +202,7 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
         var (tenantId, slug) = await CreateTenantAsync(PlanCatalog.Free, new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero));
 
         // Change plan Free -> Growth before the predating capture arrives; fallback must still use the earliest plan.
-        using var adminClient = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var adminClient = factory.CreateClientFor([slug], adminOf: [slug]);
         using var changeResponse = await adminClient.PostAsJsonAsync(
             new Uri("/api/subscription", UriKind.Relative),
             new { planCode = PlanCatalog.Growth }, Ct);
@@ -345,7 +345,7 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
             Guid.CreateVersion7(), slug, decFirstSecond,
             new CommercePaymentCapturedPayload("pay_dec", "ord_dec", 50.00m, "eur", decFirstSecond)));
 
-        using var client = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor([slug], adminOf: [slug]);
 
         // Default period uses TimeProvider (2026-11).
         var novStatement = await client.GetFromJsonAsync<StatementDto>(
@@ -396,7 +396,7 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
     [InlineData("")]
     public async Task StatementRejectsInvalidPeriodWithValidationProblem(string period)
     {
-        using var client = factory.CreateClientFor(["bakery-a"], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor(["bakery-a"], adminOf: ["bakery-a"]);
 
         using var response = await client.GetAsync(
             new Uri($"/api/billing/statement?period={Uri.EscapeDataString(period)}", UriKind.Relative), Ct);
@@ -430,7 +430,7 @@ public sealed class CommissionLedgerTests(PlatformApiFactory factory) : IClassFi
             Guid.CreateVersion7(), slugA, capturedAt,
             new CommercePaymentCapturedPayload("pay_tenant_a", "ord_tenant_a", 40.00m, "eur", capturedAt)));
 
-        using var clientB = factory.CreateClientFor([slugA, slugB], roles: ["tenant-admin"]);
+        using var clientB = factory.CreateClientFor([slugA, slugB], adminOf: [slugA, slugB]);
         clientB.DefaultRequestHeaders.Add("X-Tenant-Id", slugB);
 
         var statementB = await clientB.GetFromJsonAsync<StatementDto>(

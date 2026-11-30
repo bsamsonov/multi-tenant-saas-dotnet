@@ -394,7 +394,7 @@ public sealed class CommerceEndpointTests(PlatformApiFactory factory) : IClassFi
             Guid.CreateVersion7(), "bakery-b", baseTime.AddMinutes(9),
             new CommerceCustomerCreatedPayload("cus_b_1", "b1@example.test", true)));
 
-        using var clientA = factory.CreateClientFor(["bakery-a", "bakery-b"], roles: ["tenant-admin"]);
+        using var clientA = factory.CreateClientFor(["bakery-a", "bakery-b"], adminOf: ["bakery-a", "bakery-b"]);
         clientA.DefaultRequestHeaders.Add("X-Tenant-Id", "bakery-a");
 
         var ordersA = await clientA.GetFromJsonAsync<OrdersResponseDto>(new Uri("/api/commerce/orders", UriKind.Relative), Ct);
@@ -412,7 +412,7 @@ public sealed class CommerceEndpointTests(PlatformApiFactory factory) : IClassFi
         Assert.True(customersA.Customers[0].HasAccount);
         Assert.False(customersA.Customers[1].HasAccount);
 
-        using var clientB = factory.CreateClientFor(["bakery-a", "bakery-b"], roles: ["tenant-admin"]);
+        using var clientB = factory.CreateClientFor(["bakery-a", "bakery-b"], adminOf: ["bakery-a", "bakery-b"]);
         clientB.DefaultRequestHeaders.Add("X-Tenant-Id", "bakery-b");
 
         var ordersB = await clientB.GetFromJsonAsync<OrdersResponseDto>(new Uri("/api/commerce/orders", UriKind.Relative), Ct);
@@ -444,7 +444,7 @@ public sealed class CommerceEndpointTests(PlatformApiFactory factory) : IClassFi
     [InlineData("/api/commerce/customers")]
     public async Task MissingTenantWithMultipleMembershipsReceivesBadRequest(string path)
     {
-        using var client = factory.CreateClientFor(["bakery-a", "bakery-b"], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor(["bakery-a", "bakery-b"], adminOf: ["bakery-a", "bakery-b"]);
 
         using var response = await client.GetAsync(new Uri(path, UriKind.Relative), Ct);
 

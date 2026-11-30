@@ -1,7 +1,7 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Http.HttpResults;
-using OneBiz.Platform.Auth;
 using OneBiz.Platform.Crm;
+using OneBiz.Platform.Tenancy;
 
 namespace OneBiz.Platform.Endpoints;
 
@@ -14,7 +14,7 @@ internal static class CrmEndpoints
     public static IEndpointRouteBuilder MapCrmEndpoints(this IEndpointRouteBuilder routes)
     {
         // Customer emails are personal data; restrict CRM read models to tenant administrators.
-        var crm = routes.MapGroup("/crm").RequireAuthorization(RealmRoles.TenantAdmin);
+        var crm = routes.MapGroup("/crm").RequireTenantAdmin();
         crm.MapGet("/customers", ListCustomersAsync).WithName("GetCrmCustomers");
         crm.MapGet("/customers/{customerId}", GetCustomerAsync).WithName("GetCrmCustomer");
         return routes;

@@ -1,9 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
-using DotNet.Testcontainers.Builders;
-using DotNet.Testcontainers.Containers;
-using DotNet.Testcontainers.Configurations;
 using Microsoft.Extensions.Options;
 using OneBiz.Platform.Provisioning;
 using OneBiz.Platform.Websites;
@@ -15,45 +12,12 @@ namespace OneBiz.Platform.Tests;
 /// the provisioner's service account may manage the sites client, the client starts without site URIs, and Keycloak accepts a
 /// site's redirect URI at its authorization endpoint only after the platform registered it.
 /// </summary>
-public sealed class KeycloakSiteSsoIntegrationTests : IAsyncLifetime
+[Collection(KeycloakRealmCollectionDefinition.Name)]
+public sealed class KeycloakSiteSsoIntegrationTests(KeycloakRealmFixture keycloak)
 {
-    private const string Image = "quay.io/keycloak/keycloak:26.8";
-    private const string ProvisionerSecret = "provisioner-it-secret";
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private IContainer? _keycloak;
-
-    private Uri BaseUri => new($"http://{_keycloak!.Hostname}:{_keycloak.GetMappedPublicPort(8080)}");
-
-    public async ValueTask InitializeAsync()
-    {
-        var realmFile = FindRealmFile();
-        _keycloak = new ContainerBuilder(Image)
-            .WithCommand("start-dev", "--import-realm")
-            .WithEnvironment("KC_BOOTSTRAP_ADMIN_USERNAME", "admin")
-            .WithEnvironment("KC_BOOTSTRAP_ADMIN_PASSWORD", "admin")
-            .WithEnvironment("ONEBIZ_GATEWAY_CLIENT_SECRET", "gateway-it-secret")
-            .WithEnvironment("ONEBIZ_PROVISIONER_CLIENT_SECRET", ProvisionerSecret)
-            .WithEnvironment("ONEBIZ_SITE_PROVISIONER_CLIENT_SECRET", "site-provisioner-it-secret")
-            .WithEnvironment("ONEBIZ_SITES_CLIENT_SECRET", "sites-it-secret")
-            .WithEnvironment("ONEBIZ_GATEWAY_URL", "https://localhost:7008")
-            .WithEnvironment("ONEBIZ_GATEWAY_BACKCHANNEL_URL", "http://gateway:8080")
-            .WithBindMount(realmFile, "/opt/keycloak/data/import/onebiz-realm.json", AccessMode.ReadOnly)
-            .WithPortBinding(8080, true)
-            .WithWaitStrategy(Wait.ForUnixContainer().UntilHttpRequestIsSucceeded(
-                request => request.ForPort(8080).ForPath("/realms/onebiz/.well-known/openid-configuration"),
-                strategy => strategy.WithTimeout(TimeSpan.FromMinutes(3))))
-            .Build();
-        await _keycloak.StartAsync(Ct);
-    }
-
-    public async ValueTask DisposeAsync()
-    {
-        if (_keycloak is not null)
-        {
-            await _keycloak.DisposeAsync();
-        }
-    }
+    private Uri BaseUri => keycloak.BaseUri;
 
     [Fact]
     public async Task ProvisionerRegistersSiteUrisThatKeycloakThenAcceptsAndKeepsTheClientSecret()
@@ -68,7 +32,7 @@ public sealed class KeycloakSiteSsoIntegrationTests : IAsyncLifetime
                 AdminUrl = BaseUri,
                 Realm = "onebiz",
                 ClientId = "onebiz-provisioner",
-                ClientSecret = ProvisionerSecret,
+                ClientSecret = KeycloakRealmFixture.ProvisionerSecret,
             }),
             Options.Create(new SiteSsoOptions { SitesOrigin = "https://{slug}.dev.localhost:7010" }));
 
@@ -148,19 +112,5 @@ public sealed class KeycloakSiteSsoIntegrationTests : IAsyncLifetime
         using var response = await http.SendAsync(request, Ct);
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<JsonObject>(Ct))!["value"]!.GetValue<string>();
-    }
-
-    private static string FindRealmFile()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            var candidate = Path.Combine(directory.FullName, "infra", "keycloak", "onebiz-realm.json");
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        throw new FileNotFoundException("infra/keycloak/onebiz-realm.json was not found above the test output directory.");
     }
 }

@@ -190,7 +190,7 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
     public async Task InvalidPeriodReturnsValidationProblemOnPeriod(string period)
     {
         var slug = await CreateTenantAsync();
-        using var client = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor([slug], adminOf: [slug]);
 
         using var response = await client.GetAsync(
             new Uri($"/api/reports/summary?period={Uri.EscapeDataString(period)}", UriKind.Relative), Ct);
@@ -205,7 +205,7 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
     public async Task MaxMonth999912ReturnsOkWithEmptyArrays()
     {
         var slug = await CreateTenantAsync();
-        using var client = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor([slug], adminOf: [slug]);
 
         using var response = await client.GetAsync(new Uri("/api/reports/summary?period=9999-12", UriKind.Relative), Ct);
 
@@ -290,7 +290,7 @@ public sealed class ReportSummaryTests(PlatformApiFactory factory) : IClassFixtu
     public async Task EmptyMonthReturnsEmptyArraysAndDefaultsToTheCurrentUtcMonth()
     {
         var slug = await CreateTenantAsync();
-        using var client = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor([slug], adminOf: [slug]);
 
         var report = await client.GetFromJsonAsync<ReportDto>(new Uri("/api/reports/summary", UriKind.Relative), Ct);
 
@@ -405,7 +405,7 @@ internal static class ReportSummaryTestHelpers
     public static async Task<ReportDto> GetReportAsync(
         PlatformApiFactory factory, string slug, string period, CancellationToken ct, string[]? memberOf = null)
     {
-        using var client = factory.CreateClientFor(memberOf ?? [slug], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor(memberOf ?? [slug], adminOf: memberOf ?? [slug]);
         client.DefaultRequestHeaders.Add("X-Tenant-Id", slug);
         var report = await client.GetFromJsonAsync<ReportDto>(
             new Uri($"/api/reports/summary?period={period}", UriKind.Relative), ct);

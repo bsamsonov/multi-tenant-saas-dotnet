@@ -11,8 +11,13 @@ internal interface IOrganizationDirectory
     /// <exception cref="OrganizationDirectoryException">The identity provider rejected the request.</exception>
     Task<string> CreateAsync(string slug, string name, CancellationToken cancellationToken);
 
-    /// <summary>Adds a user. A user who is already a member counts as success, so the call is safe to repeat.</summary>
-    Task AddMemberAsync(string organizationId, string userId, CancellationToken cancellationToken);
+    /// <summary>
+    /// Makes a user the admin of a new organization: adds the user as a member, creates the organization group
+    /// <c>admins</c>, maps the realm role <c>tenant-admin</c> to it and puts the user into it. The role then reaches
+    /// the user's token only inside this organization. Already being a member or a group member counts as success.
+    /// </summary>
+    /// <exception cref="OrganizationDirectoryException">The identity provider rejected a step; the organization is then unusable.</exception>
+    Task AddAdminAsync(string organizationId, string userId, CancellationToken cancellationToken);
 
     /// <summary>Deletes an organization. A missing organization counts as success.</summary>
     Task DeleteAsync(string organizationId, CancellationToken cancellationToken);

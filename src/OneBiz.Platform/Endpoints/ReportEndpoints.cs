@@ -1,6 +1,6 @@
 using Microsoft.AspNetCore.Http.HttpResults;
-using OneBiz.Platform.Auth;
 using OneBiz.Platform.Reports;
+using OneBiz.Platform.Tenancy;
 
 namespace OneBiz.Platform.Endpoints;
 
@@ -9,7 +9,7 @@ internal static class ReportEndpoints
 {
     public static IEndpointRouteBuilder MapReportEndpoints(this IEndpointRouteBuilder routes)
     {
-        var reports = routes.MapGroup("/reports").RequireAuthorization(RealmRoles.TenantAdmin);
+        var reports = routes.MapGroup("/reports").RequireTenantAdmin();
         reports.MapGet("/summary", GetSummaryAsync).WithName("GetReportSummary");
         return routes;
     }

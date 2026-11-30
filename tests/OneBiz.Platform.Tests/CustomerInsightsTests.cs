@@ -51,7 +51,7 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
         await SeedOrderAsync(slug, "ord_null_cus", 99, null, "eur", 999.00m, baseTime.AddHours(7));
         await SeedCaptureAsync(slug, "pay_null_cus", "ord_null_cus", "eur", 999.00m, baseTime.AddHours(7).AddMinutes(1));
 
-        using var client = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor([slug], adminOf: [slug]);
         var list = await client.GetFromJsonAsync<CustomerListDto>(new Uri("/api/crm/customers", UriKind.Relative), Ct);
 
         Assert.NotNull(list);
@@ -118,7 +118,7 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
         await SeedOrderAsync(slug, "ord_one_vip_usd", 7, "cus_one_currency_vip", "usd", 1.00m, baseTime.AddMinutes(33));
         await SeedCaptureAsync(slug, "pay_one_vip_usd", "ord_one_vip_usd", "usd", 1.00m, baseTime.AddMinutes(34));
 
-        using var client = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor([slug], adminOf: [slug]);
         var list = await client.GetFromJsonAsync<CustomerListDto>(new Uri("/api/crm/customers", UriKind.Relative), Ct);
 
         Assert.NotNull(list);
@@ -171,7 +171,7 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
         await SeedOrderAsync(slug, "ord_rb_1", 5, "cus_rep_b", "eur", 10.00m, baseTime.AddMinutes(25));
         await SeedOrderAsync(slug, "ord_rb_2", 6, "cus_rep_b", "eur", 10.00m, baseTime.AddMinutes(30));
 
-        using var client = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor([slug], adminOf: [slug]);
 
         var all = await client.GetFromJsonAsync<CustomerListDto>(new Uri("/api/crm/customers", UriKind.Relative), Ct);
         Assert.NotNull(all);
@@ -233,7 +233,7 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
     [InlineData("/api/crm/customers?offset=-1")]
     public async Task ListRejectsInvalidQueryParametersWithValidationProblem(string path)
     {
-        using var client = factory.CreateClientFor(["bakery-a"], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor(["bakery-a"], adminOf: ["bakery-a"]);
 
         using var response = await client.GetAsync(new Uri(path, UriKind.Relative), Ct);
 
@@ -244,7 +244,7 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
     [Fact]
     public async Task ListReportsAllInvalidQueryParametersInOneValidationProblem()
     {
-        using var client = factory.CreateClientFor(["bakery-a"], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor(["bakery-a"], adminOf: ["bakery-a"]);
 
         using var response = await client.GetAsync(
             new Uri("/api/crm/customers?segment=gold&limit=abc&offset=x", UriKind.Relative), Ct);
@@ -278,7 +278,7 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
         // An order whose customer event has not arrived yet must still return 404 on profile lookup.
         await SeedOrderAsync(slug, "ord_orphan", 104, "cus_order_only", "eur", 50.00m, baseTime.AddMinutes(40));
 
-        using var client = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor([slug], adminOf: [slug]);
 
         var profile = await client.GetFromJsonAsync<CustomerProfileDto>(
             new Uri("/api/crm/customers/cus_profile", UriKind.Relative), Ct);
@@ -332,7 +332,7 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
         await SeedCaptureAsync(slugB, "pay_b_big", "ord_cus_shared_0", "eur", 600.00m, baseTime.AddMinutes(15));
         await SeedCustomerAsync(slugB, "cus_only_b", "onlyb@example.test", true, baseTime.AddMinutes(20));
 
-        using var clientA = factory.CreateClientFor([slugA, slugB], roles: ["tenant-admin"]);
+        using var clientA = factory.CreateClientFor([slugA, slugB], adminOf: [slugA, slugB]);
         clientA.DefaultRequestHeaders.Add("X-Tenant-Id", slugA);
 
         var listA = await clientA.GetFromJsonAsync<CustomerListDto>(new Uri("/api/crm/customers", UriKind.Relative), Ct);
@@ -382,7 +382,7 @@ public sealed class CustomerInsightsTests(PlatformApiFactory factory) : IClassFi
         await SeedOrdersAsync(slug, "cus_three", 3, baseTime.AddMinutes(5), 10.00m);
 
         // Under default thresholds (VipMinOrders = 5), 3 orders is "repeat".
-        using var defaultClient = factory.CreateClientFor([slug], roles: ["tenant-admin"]);
+        using var defaultClient = factory.CreateClientFor([slug], adminOf: [slug]);
         var defaultProfile = await defaultClient.GetFromJsonAsync<CustomerProfileDto>(
             new Uri("/api/crm/customers/cus_three", UriKind.Relative), Ct);
         Assert.NotNull(defaultProfile);

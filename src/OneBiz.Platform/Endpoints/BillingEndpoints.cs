@@ -2,9 +2,9 @@ using System.Data;
 using System.Globalization;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
-using OneBiz.Platform.Auth;
 using OneBiz.Platform.Data;
 using OneBiz.Platform.Data.Entities;
+using OneBiz.Platform.Tenancy;
 
 namespace OneBiz.Platform.Endpoints;
 
@@ -15,7 +15,7 @@ internal static class BillingEndpoints
 
     public static IEndpointRouteBuilder MapBillingEndpoints(this IEndpointRouteBuilder routes)
     {
-        var billing = routes.MapGroup("/billing").RequireAuthorization(RealmRoles.TenantAdmin);
+        var billing = routes.MapGroup("/billing").RequireTenantAdmin();
         billing.MapGet("/statement", GetStatementAsync).WithName("GetBillingStatement");
         return routes;
     }

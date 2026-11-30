@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Options;
 using OneBiz.Contracts;
 using OneBiz.Platform.Data.Entities;
 using OneBiz.Platform.Provisioning;
@@ -23,7 +24,11 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
         _factory.Organizations.Reset();
     }
 
-    public void Dispose() => _factory.Organizations.Reset();
+    public void Dispose()
+    {
+        _factory.Organizations.Reset();
+        _factory.Keycloak.Reset();
+    }
 
     public static TheoryData<string?> InvalidSlugs => new()
     {
@@ -92,9 +97,9 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
         var org = Assert.Single(_factory.Organizations.Created);
         Assert.Equal(slug, org.Slug);
         Assert.Equal("Acme Coffee", org.Name);
-        var member = Assert.Single(_factory.Organizations.AddedMembers);
-        Assert.Equal(org.Id, member.OrganizationId);
-        Assert.Equal("user-1", member.UserId);
+        var admin = Assert.Single(_factory.Organizations.AddedAdmins);
+        Assert.Equal(org.Id, admin.OrganizationId);
+        Assert.Equal("user-1", admin.UserId);
         Assert.Empty(_factory.Organizations.Deleted);
 
         var envelope = Assert.Single(tracked.Sent.Envelopes(), e => e.Message is TenantCreated);
@@ -219,10 +224,10 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
     }
 
     [Fact]
-    public async Task AddMemberFailureCompensatesOrganizationAndReturnsBadGateway()
+    public async Task AddAdminFailureCompensatesOrganizationAndReturnsBadGateway()
     {
         var slug = NewSlug();
-        _factory.Organizations.AddMemberThrows = new OrganizationDirectoryException("Keycloak failed to add member");
+        _factory.Organizations.AddAdminThrows = new OrganizationDirectoryException("Keycloak failed to add the admin");
         using var client = _factory.CreateClientFor([]);
 
         var (tracked, result) = await TrackSignUpAsync(client, slug, "Acme Coffee");
@@ -231,7 +236,7 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
         Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
         var org = Assert.Single(_factory.Organizations.Created);
-        Assert.Empty(_factory.Organizations.AddedMembers);
+        Assert.Empty(_factory.Organizations.AddedAdmins);
         Assert.Equal([org.Id], _factory.Organizations.Deleted);
         Assert.Empty(tracked.Sent.MessagesOf<TenantCreated>());
 
@@ -297,10 +302,10 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
     }
 
     [Fact]
-    public async Task CompensationFailureStillReturnsBadGatewayWhenAddMemberFails()
+    public async Task CompensationFailureStillReturnsBadGatewayWhenAddAdminFails()
     {
         var slug = NewSlug();
-        _factory.Organizations.AddMemberThrows = new OrganizationDirectoryException("add member failed");
+        _factory.Organizations.AddAdminThrows = new OrganizationDirectoryException("add admin failed");
         _factory.Organizations.DeleteThrows = new OrganizationDirectoryException("delete failed");
         using var client = _factory.CreateClientFor([]);
 
@@ -388,10 +393,93 @@ public sealed class SignupTests : IClassFixture<PlatformApiFactory>, IDisposable
         Assert.False(await db.TenantNotificationSettings.IgnoreQueryFilters().AnyAsync(s => s.TenantId == tenantId, Ct));
     }
 
+    [Fact]
+    public async Task CreatorBecomesAdminThroughTheAdminsGroupOfTheirOrganizationOnly()
+    {
+        var slug = NewSlug();
+        UseKeycloakDirectory();
+        using var client = _factory.CreateClientFor([]);
+
+        var (tracked, result) = await TrackSignUpAsync(client, slug, "Acme Coffee");
+        using var response = result;
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Single(tracked.Sent.MessagesOf<TenantCreated>());
+        var organization = Assert.Single(_factory.Keycloak.Organizations.Values);
+        Assert.Equal(slug, organization.Alias);
+        Assert.Equal(["user-1"], organization.Members);
+        var group = Assert.Single(organization.Groups.Values);
+        Assert.Equal("admins", group.Name);
+        Assert.Equal(["tenant-admin"], group.RealmRoles);
+        Assert.Equal(["user-1"], group.Members);
+        Assert.Empty(_factory.Organizations.Deleted);
+    }
+
+    public static TheoryData<string, string> FailingAdminSteps => new()
+    {
+        { "POST", "/members" },
+        { "POST", "/groups" },
+        { "GET", "/roles/tenant-admin" },
+        { "POST", "/role-mappings/realm" },
+        { "PUT", "/groups/" },
+    };
+
+    [Theory]
+    [MemberData(nameof(FailingAdminSteps))]
+    public async Task FailureAtAnyAdminStepDeletesTheOrganizationAndReturnsBadGateway(string method, string pathPart)
+    {
+        var slug = NewSlug();
+        UseKeycloakDirectory();
+        _factory.Keycloak.FailAdminCalls(
+            call => call.Method.Method == method && call.Path.Contains(pathPart, StringComparison.Ordinal),
+            HttpStatusCode.InternalServerError);
+        using var client = _factory.CreateClientFor([]);
+
+        var (tracked, result) = await TrackSignUpAsync(client, slug, "Acme Coffee");
+        using var response = result;
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        var created = Assert.Single(_factory.Organizations.Created);
+        Assert.Equal([created.Id], _factory.Organizations.Deleted);
+        Assert.Empty(_factory.Keycloak.Organizations);
+        Assert.Empty(tracked.Sent.MessagesOf<TenantCreated>());
+        await using var db = _factory.CreateOwnerContext();
+        Assert.False(await db.Tenants.AnyAsync(t => t.Slug == slug, Ct));
+    }
+
+    [Fact]
+    public async Task ConflictOnTheGroupMemberStepCountsAsSuccess()
+    {
+        var slug = NewSlug();
+        UseKeycloakDirectory();
+        _factory.Keycloak.FailAdminCalls(
+            call => call.Method == HttpMethod.Put && call.Path.Contains("/groups/", StringComparison.Ordinal),
+            HttpStatusCode.Conflict);
+        using var client = _factory.CreateClientFor([]);
+
+        var (_, result) = await TrackSignUpAsync(client, slug, "Acme Coffee");
+        using var response = result;
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Empty(_factory.Organizations.Deleted);
+    }
+
+    /// <summary>Runs the real Keycloak client against <see cref="FakeKeycloak"/> behind the signup endpoint.</summary>
+    private void UseKeycloakDirectory() => _factory.Organizations.Backend = new KeycloakOrganizations(
+        new HttpClient(_factory.Keycloak),
+        new KeycloakTokenCache(TimeProvider.System),
+        Options.Create(new KeycloakProvisionerOptions
+        {
+            AdminUrl = new Uri("https://keycloak.test"),
+            Realm = FakeKeycloak.Realm,
+            ClientId = "onebiz-provisioner",
+            ClientSecret = "provisioner-test-secret",
+        }));
+
     private void AssertNoDirectoryCalls()
     {
         Assert.Empty(_factory.Organizations.Created);
-        Assert.Empty(_factory.Organizations.AddedMembers);
+        Assert.Empty(_factory.Organizations.AddedAdmins);
         Assert.Empty(_factory.Organizations.Deleted);
     }
 

@@ -159,25 +159,44 @@ public class PlatformApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         });
     }
 
+    /// <summary>
+    /// A client whose token carries the "organization" claim in the object form Keycloak emits for <c>organization:*</c>:
+    /// one entry per tenant, with <c>realm_access.roles = ["tenant-admin"]</c> only in the tenants listed in
+    /// <paramref name="adminOf"/> (a tenant not in <paramref name="tenants"/> is added, as membership is implied).
+    /// </summary>
+    /// <param name="adminOf">Tenants in which the user holds the <c>tenant-admin</c> role.</param>
+    /// <param name="topLevelRoles">Roles for the token's top-level <c>realm_access</c>, which the platform must ignore.</param>
     /// <param name="subject">The <c>sub</c> claim; null leaves it out of the token.</param>
     public HttpClient CreateClientFor(
-        string[] tenants, string audience = Audience, string[]? roles = null, string? subject = "user-1",
-        string? email = null, bool? emailVerified = null)
+        string[] tenants, string audience = Audience, string[]? adminOf = null, string? subject = "user-1",
+        string? email = null, bool? emailVerified = null, string[]? topLevelRoles = null)
     {
         var client = CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-            "Bearer", CreateToken(tenants, audience, roles ?? [], subject, email, emailVerified));
+            "Bearer", CreateToken(tenants, audience, adminOf ?? [], topLevelRoles ?? [], subject, email, emailVerified));
         return client;
     }
 
     private static string CreateToken(
-        string[] tenants, string audience, string[] roles, string? subject, string? email, bool? emailVerified)
+        string[] tenants, string audience, string[] adminOf, string[] topLevelRoles, string? subject, string? email, bool? emailVerified)
     {
+        var organizations = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var tenant in tenants.Concat(adminOf).Distinct(StringComparer.Ordinal))
+        {
+            organizations[tenant] = adminOf.Contains(tenant, StringComparer.Ordinal)
+                ? new Dictionary<string, object>
+                {
+                    ["realm_access"] = new Dictionary<string, object> { ["roles"] = new[] { "tenant-admin" } },
+                    ["groups"] = new[] { "/admins" },
+                }
+                : new Dictionary<string, object> { ["groups"] = Array.Empty<string>() };
+        }
+
         var claims = new Dictionary<string, object>
         {
             ["preferred_username"] = "alice",
-            ["organization"] = tenants,
-            ["realm_access"] = new Dictionary<string, object> { ["roles"] = roles },
+            ["organization"] = organizations,
+            ["realm_access"] = new Dictionary<string, object> { ["roles"] = topLevelRoles },
         };
         if (subject is not null)
         {

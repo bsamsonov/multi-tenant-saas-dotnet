@@ -114,7 +114,7 @@ public sealed class ChangePlanTests(PlatformApiFactory factory) : IClassFixture<
     {
         var tenant = await CreateTenantAsync();
         var other = await CreateTenantAsync();
-        using var client = factory.CreateClientFor([tenant.Slug, other.Slug], roles: ["tenant-admin"]);
+        using var client = factory.CreateClientFor([tenant.Slug, other.Slug], adminOf: [tenant.Slug, other.Slug]);
         client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.Slug);
 
         using var response = await ChangeAsync(client, "growth");
@@ -163,7 +163,7 @@ public sealed class ChangePlanTests(PlatformApiFactory factory) : IClassFixture<
         }
     }
 
-    private HttpClient AdminClient(string tenant) => factory.CreateClientFor([tenant], roles: ["tenant-admin"]);
+    private HttpClient AdminClient(string tenant) => factory.CreateClientFor([tenant], adminOf: [tenant]);
 
     private static Task<HttpResponseMessage> ChangeAsync(HttpClient client, string plan) =>
         client.PostAsJsonAsync(new Uri("/api/subscription", UriKind.Relative), new { planCode = plan }, Ct);

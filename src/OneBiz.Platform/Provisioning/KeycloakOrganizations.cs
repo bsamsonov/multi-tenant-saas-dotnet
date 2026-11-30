@@ -1,15 +1,19 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Options;
+using OneBiz.Contracts;
 
 namespace OneBiz.Platform.Provisioning;
 
 /// <summary>
 /// Keycloak Admin REST API client for organizations, authenticated as the service account of the confidential
 /// client <c>onebiz-provisioner</c> (client credentials grant). Keycloak enforces unique organization names, so the
-/// slug is both name and alias; the display name goes to the description.
+/// slug is both name and alias; the display name goes to the description. The creator becomes the tenant admin through
+/// the organization group <c>admins</c>, which carries the realm role <c>tenant-admin</c> (the role counts only inside
+/// that organization).
 /// </summary>
 /// <remarks>
 /// Response bodies are never copied into exceptions or logs: they are Keycloak internals, not caller information.
@@ -20,6 +24,9 @@ namespace OneBiz.Platform.Provisioning;
 internal sealed class KeycloakOrganizations(
     HttpClient http, KeycloakTokenCache tokens, IOptions<KeycloakProvisionerOptions> options) : IOrganizationDirectory
 {
+    /// <summary>The organization group that carries the <c>tenant-admin</c> role.</summary>
+    internal const string AdminGroupName = "admins";
+
     private readonly KeycloakProvisionerOptions _options = options.Value;
 
     public async Task<string> CreateAsync(string slug, string name, CancellationToken cancellationToken)
@@ -39,18 +46,66 @@ internal sealed class KeycloakOrganizations(
             ?? throw new OrganizationDirectoryException("Keycloak created the organization but returned no usable Location.");
     }
 
-    public async Task AddMemberAsync(string organizationId, string userId, CancellationToken cancellationToken)
+    public async Task AddAdminAsync(string organizationId, string userId, CancellationToken cancellationToken)
     {
-        // The body is the bare user id as a JSON string.
-        using var response = await SendAsync(() => new HttpRequestMessage(
-            HttpMethod.Post, Admin($"organizations/{Uri.EscapeDataString(organizationId)}/members"))
+        var organization = Uri.EscapeDataString(organizationId);
+
+        // 1. The member. The body is the bare user id as a JSON string. A user who is already a member (409) is fine.
+        using (var response = await SendAsync(() => new HttpRequestMessage(
+            HttpMethod.Post, Admin($"organizations/{organization}/members"))
         {
             Content = JsonContent.Create(userId),
-        }, cancellationToken);
-
-        if (response.StatusCode != HttpStatusCode.Conflict)
+        }, cancellationToken))
         {
-            EnsureSuccess(response, "add organization member");
+            if (response.StatusCode != HttpStatusCode.Conflict)
+            {
+                EnsureSuccess(response, "add organization member");
+            }
+        }
+
+        // 2. The group. The organization is new, so a 409 is a failure, not "already there". The role cannot be
+        // given inline: Keycloak ignores realmRoles on creation, it is mapped in step 4.
+        string groupId;
+        using (var response = await SendAsync(() => new HttpRequestMessage(
+            HttpMethod.Post, Admin($"organizations/{organization}/groups"))
+        {
+            Content = JsonContent.Create(new GroupRepresentation(AdminGroupName)),
+        }, cancellationToken))
+        {
+            EnsureSuccess(response, "create organization group");
+            groupId = await ReadGroupIdAsync(response, cancellationToken)
+                ?? throw new OrganizationDirectoryException("Keycloak created the organization group but returned no usable id.");
+        }
+
+        // 3. The realm role to map; only its id and name are needed.
+        RoleRepresentation role;
+        using (var response = await SendAsync(() => new HttpRequestMessage(
+            HttpMethod.Get, Admin($"roles/{Uri.EscapeDataString(TenantRoles.TenantAdmin)}")), cancellationToken))
+        {
+            EnsureSuccess(response, "read the tenant-admin role");
+            role = await ReadRoleAsync(response, cancellationToken)
+                ?? throw new OrganizationDirectoryException("Keycloak returned an unusable role representation.");
+        }
+
+        // 4. Map the role to the group (not to the user): it counts only in this organization.
+        using (var response = await SendAsync(() => new HttpRequestMessage(
+            HttpMethod.Post, Admin($"organizations/{organization}/groups/{Uri.EscapeDataString(groupId)}/role-mappings/realm"))
+        {
+            Content = JsonContent.Create(new[] { role }),
+        }, cancellationToken))
+        {
+            EnsureSuccess(response, "map the tenant-admin role to the organization group");
+        }
+
+        // 5. The user joins the group. PUT is idempotent and may be retried, so a 409 means it already happened.
+        using (var response = await SendAsync(() => new HttpRequestMessage(
+            HttpMethod.Put, Admin($"organizations/{organization}/groups/{Uri.EscapeDataString(groupId)}/members/{Uri.EscapeDataString(userId)}")),
+            cancellationToken))
+        {
+            if (response.StatusCode != HttpStatusCode.Conflict)
+            {
+                EnsureSuccess(response, "add the user to the organization group");
+            }
         }
     }
 
@@ -121,6 +176,46 @@ internal sealed class KeycloakOrganizations(
         return (token.AccessToken, TimeSpan.FromSeconds(token.ExpiresIn));
     }
 
+    /// <summary>The id from the response body, or from the Location header if the body has none. Never throws on content.</summary>
+    private static async Task<string?> ReadGroupIdAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var group = await response.Content.ReadFromJsonAsync<GroupRepresentation>(cancellationToken);
+            if (!string.IsNullOrWhiteSpace(group?.Id))
+            {
+                return group.Id;
+            }
+        }
+        catch (Exception exception) when (exception is JsonException or NotSupportedException)
+        {
+            // Fall back to Location; the body is never copied into the error.
+        }
+
+        var location = response.Headers.Location;
+        if (location is null)
+        {
+            return null;
+        }
+
+        var path = (location.IsAbsoluteUri ? location.AbsolutePath : location.OriginalString.Split('?', '#')[0]).TrimEnd('/');
+        var id = Uri.UnescapeDataString(path[(path.LastIndexOf('/') + 1)..]);
+        return string.IsNullOrWhiteSpace(id) ? null : id;
+    }
+
+    private static async Task<RoleRepresentation?> ReadRoleAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var role = await response.Content.ReadFromJsonAsync<RoleRepresentation>(cancellationToken);
+            return string.IsNullOrWhiteSpace(role?.Id) || string.IsNullOrWhiteSpace(role.Name) ? null : role;
+        }
+        catch (Exception exception) when (exception is JsonException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
     private static void EnsureSuccess(HttpResponseMessage response, string operation)
     {
         if (!response.IsSuccessStatusCode)
@@ -144,6 +239,14 @@ internal sealed class KeycloakOrganizations(
         [property: JsonPropertyName("alias")] string Alias,
         [property: JsonPropertyName("enabled")] bool Enabled,
         [property: JsonPropertyName("description")] string Description);
+
+    private sealed record GroupRepresentation(
+        [property: JsonPropertyName("name")] string? Name,
+        [property: JsonPropertyName("id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Id = null);
+
+    private sealed record RoleRepresentation(
+        [property: JsonPropertyName("id")] string? Id,
+        [property: JsonPropertyName("name")] string? Name);
 
     private sealed record TokenResponse(
         [property: JsonPropertyName("access_token")] string? AccessToken,
