@@ -305,7 +305,7 @@ public sealed class TenantSwitchTests
         {
             using var response = await SendAsync(client, HttpMethod.Get, "/bff/user", cookie);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            return JsonDocument.Parse(await response.Content.ReadAsStringAsync(Ct)).RootElement.Clone();
+            return JsonElement.Parse(await response.Content.ReadAsStringAsync(Ct));
         }
 
         public static Task<HttpResponseMessage> SendAsync(
