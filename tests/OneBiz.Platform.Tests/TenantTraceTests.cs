@@ -47,6 +47,8 @@ public sealed class TenantTraceTests(PlatformApiFactory factory) : IClassFixture
         var response = await client.SendAsync(request, Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        // The client gets the response before the host stops the request span, so the span may still be open here.
+        await spans.WaitForAsync(s => s.TraceId.ToHexString() == probe, Ct);
         var span = Assert.Single(spans.Stopped, s => s.TraceId.ToHexString() == probe);
         Assert.Equal(tenantId.ToString("D"), span.GetTagItem(TenantTelemetry.TenantIdAttribute));
         Assert.Equal("bakery-b", span.GetTagItem(TenantTelemetry.TenantSlugAttribute));
@@ -263,6 +265,16 @@ public sealed class TenantTraceTests(PlatformApiFactory factory) : IClassFixture
         }
 
         public IReadOnlyCollection<Activity> Stopped => _stopped;
+
+        /// <summary>Returns when a matching span has stopped, or after five seconds; the caller asserts the outcome.</summary>
+        public async Task WaitForAsync(Func<Activity, bool> match, CancellationToken cancellationToken)
+        {
+            var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+            while (!_stopped.Any(match) && DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(10, cancellationToken);
+            }
+        }
 
         public void Dispose() => _listener.Dispose();
     }
