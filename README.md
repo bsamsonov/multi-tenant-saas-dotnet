@@ -111,7 +111,7 @@ GitHub Actions · Trivy · Syft.
 
 ## Running locally
 
-Prerequisites: .NET 10 SDK, Docker with the `buildx` plugin (Aspire builds a small network tunnel image),
+Prerequisites: .NET 10 SDK (10.0.4xx, pinned in `global.json`), Docker with the `buildx` plugin (Aspire builds a small network tunnel image),
 Node.js 22.22+ or 24.15+ (Medusa from step 3, the React shell from step 6; the shell's toolchain needs these lines).
 
 ```bash
